@@ -2,7 +2,7 @@
 const { ethers } = require("hardhat");
 
 const abi = ethers.AbiCoder.defaultAbiCoder();
-const T = { NONE: 0, DELIVERED: 1, MISS_FINISHED: 2, MISS_FAILED: 3, NOCOMMIT_FAILED: 4 };
+const T = { NONE: 0, DELIVERED: 1, MISS_FINISHED: 2, MISS_FAILED: 3, NOCOMMIT_FAILED: 4, NOCOMMIT_FINISHED: 5 };
 const Q = { NONE: 0, CLOSE: 1, OFF: 2, FAR: 3 };
 const COMMITTED = 0x80;
 const code = (t, q = 0, committed = false) => t | (q << 4) | (committed ? COMMITTED : 0);

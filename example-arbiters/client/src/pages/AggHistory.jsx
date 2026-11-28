@@ -436,7 +436,7 @@ function AggHistory() {
                   <th>Revealed</th>
                   <th>Counted</th>
                   <th>Quality</th>
-                  <th title={points ? `What settlement reports to the keeper for the slot, as score changes (T = timeliness, Q = quality; points: gain +${points.gain}, minor −${points.minor}, major −${points.major}, fail −${points.fail}, nocommit −${points.nocommit}). A score that reaches 0 restarts at ${points.start} and blocks the arbiter.` : undefined}>Expected outcome</th>
+                  <th title={points ? `What settlement reports to the keeper for the slot, as score changes (T = timeliness, Q = quality; points: gain +${points.gain}, minor −${points.minor}, major −${points.major}, fail −${points.fail}, nocommit −${points.nocommit}, idle −${points.idle ?? 0}). A score that reaches 0 restarts at ${points.start} and blocks the arbiter.` : undefined}>Expected outcome</th>
                   <th title="The keeper's new scores, from its events in the settle transaction">After settlement</th>
                   <th>Note</th>
                 </tr>

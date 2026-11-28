@@ -152,7 +152,7 @@ const KEEPER_ABI = [
   "function shortlistSize() view returns (uint16)",
   "function maxScan() view returns (uint16)",
   "function liveRandom() view returns (uint8)",
-  "function points() view returns (uint16 gain, uint16 minor, uint16 major, uint16 fail, uint16 nocommit, uint16 start, uint16 cap)",
+  "function points() view returns (uint16 gain, uint16 minor, uint16 major, uint16 fail, uint16 nocommit, uint16 start, uint16 cap, uint16 idle)",
   "function scansAll(uint64 cls) view returns (bool)",
   "function classStats(uint64 cls) view returns (uint256 slots, uint256 listed, uint256 ghosts)",
   // Emitted by applyOutcomes inside the aggregator's settle transaction, so the
@@ -498,7 +498,7 @@ class VerdiktaService {
       num(() => keeper.liveRandom()),
       withRetry(() => keeper.points()).then((p) => ({
         gain: Number(p.gain), minor: Number(p.minor), major: Number(p.major), fail: Number(p.fail),
-        nocommit: Number(p.nocommit), start: Number(p.start), cap: Number(p.cap),
+        nocommit: Number(p.nocommit), start: Number(p.start), cap: Number(p.cap), idle: Number(p.idle),
       })).catch(() => null),
       withRetry(() => keeper.owner()).then(String).catch(() => null),
     ]);
@@ -519,7 +519,7 @@ class VerdiktaService {
     const [points, callDeadline, stakeRequirement, unbondingPeriod, maxOracleFee] = await Promise.all([
       withRetry(() => keeper.points()).then((p) => ({
         gain: Number(p.gain), minor: Number(p.minor), major: Number(p.major), fail: Number(p.fail),
-        nocommit: Number(p.nocommit), start: Number(p.start), cap: Number(p.cap),
+        nocommit: Number(p.nocommit), start: Number(p.start), cap: Number(p.cap), idle: Number(p.idle),
       })).catch(() => DEFAULT_POINTS),
       withRetry(() => keeper.callDeadline()).then(Number).catch(() => DEFAULT_CALL_DEADLINE),
       withRetry(() => keeper.stakeRequirement()).catch(() => null),

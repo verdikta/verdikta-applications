@@ -52,7 +52,7 @@ const KEEPER_ABI = [
   'function scansAll(uint64 cls) view returns (bool)',
   'function classStats(uint64 cls) view returns (uint256 slots, uint256 listed, uint256 ghosts)',
   'function maxScan() view returns (uint16)',
-  'function points() view returns (uint16 gain, uint16 minor, uint16 major, uint16 fail, uint16 nocommit, uint16 start, uint16 cap)',
+  'function points() view returns (uint16 gain, uint16 minor, uint16 major, uint16 fail, uint16 nocommit, uint16 start, uint16 cap, uint16 idle)',
   'function stakeRequirement() view returns (uint256)',
   'function callDeadline() view returns (uint40)',
   'function verdiktaToken() view returns (address)'

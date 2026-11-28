@@ -32,7 +32,7 @@ const STATUSES = Object.freeze(['active', 'new', 'atRisk', 'frozen', 'blocked', 
 const SELECTABLE = new Set(['active', 'new', 'atRisk']);
 
 /** Keeper defaults (Points struct, callDeadline) for when the config read fails. */
-const DEFAULT_POINTS = Object.freeze({ gain: 20, minor: 50, major: 200, fail: 500, nocommit: 400, start: 500, cap: 1000 });
+const DEFAULT_POINTS = Object.freeze({ gain: 20, minor: 50, major: 200, fail: 500, nocommit: 400, start: 500, cap: 1000, idle: 50 });
 const DEFAULT_CALL_DEADLINE = 60;
 
 function flagNames(flags) {

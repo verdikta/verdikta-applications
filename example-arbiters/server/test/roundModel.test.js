@@ -123,9 +123,17 @@ test('slotOutcome: finished round', () => {
   const miss = so({ settlePhase: PHASE.FINAL, flags: D | C | P });
   assert.equal(miss.code, CODE.MISS_FINISHED | CODE.COMMITTED);
   assert.equal(miss.tDelta, -pts.major);
-  // committed but not promoted, or never committed: nothing
+  // committed but not promoted: nothing
   assert.equal(so({ settlePhase: PHASE.FINAL, flags: D | C }).scored, false);
-  assert.equal(so({ settlePhase: PHASE.FINAL, flags: D }).scored, false);
+  // sent the job, never committed, round finished: -idle (owner decision 2026-11-28), skipped if frozen
+  const idle = so({ settlePhase: PHASE.FINAL, flags: D });
+  assert.equal(idle.code, CODE.NOCOMMIT_FINISHED);
+  assert.equal(idle.tDelta, -pts.idle);
+  assert.equal(pts.idle, 50);
+  assert.equal(idle.frozenSkip, true);
+  // never dispatched: nothing; and nothing in a round that failed at reveal
+  assert.equal(so({ settlePhase: PHASE.FINAL, flags: 0 }).scored, false);
+  assert.equal(so({ settlePhase: PHASE.REVEAL, flags: D }).scored, false);
 });
 
 test('slotOutcome: failed in the reveal phase', () => {

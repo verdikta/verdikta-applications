@@ -46,9 +46,9 @@ function mPlus(K, M) {
 }
 
 /** Keeper outcome codes (ReputationKeeper T_* / C_COMMITTED, ReputationAggregator._settle). */
-const CODE = Object.freeze({ NONE: 0, DELIVERED: 1, MISS_FINISHED: 2, MISS_FAILED: 3, NOCOMMIT_FAILED: 4, COMMITTED: 0x80 });
+const CODE = Object.freeze({ NONE: 0, DELIVERED: 1, MISS_FINISHED: 2, MISS_FAILED: 3, NOCOMMIT_FAILED: 4, NOCOMMIT_FINISHED: 5, COMMITTED: 0x80 });
 const CODE_NAMES = Object.freeze({
-  0: 'none', 1: 'delivered', 2: 'promoted miss (round finished)', 3: 'promoted miss (round failed)', 4: 'no commit (round failed)',
+  0: 'none', 1: 'delivered', 2: 'promoted miss (round finished)', 3: 'promoted miss (round failed)', 4: 'no commit (round failed)', 5: 'no commit (round finished)',
 });
 
 /**
@@ -216,12 +216,16 @@ function slotOutcome({ settlePhase, commits, M, K, flags, qcode = 0, points }) {
   } else if (f.promoted) {
     if (f.revealed) code = failed ? CODE.DELIVERED : CODE.DELIVERED | ((Number(qcode) & 3) << 4);
     else code = failed ? CODE.MISS_FAILED : CODE.MISS_FINISHED;
+  } else if (!failed && f.dispatched && !f.committed) {
+    // the round finished and this seat, sent the job, never committed: the keeper's small `idle`
+    // points (owner decision 2026-11-28; the base fee is paid at the draw)
+    code = CODE.NOCOMMIT_FINISHED;
   }
   if (code !== CODE.NONE && f.committed) code |= CODE.COMMITTED;
 
   const te = code & 0x0f;
   const qe = (code >> 4) & 0x03;
-  const tDelta = { 1: points.gain, 2: -points.major, 3: -points.fail, 4: -points.nocommit }[te] ?? 0;
+  const tDelta = { 1: points.gain, 2: -points.major, 3: -points.fail, 4: -points.nocommit, 5: -(points.idle ?? 0) }[te] ?? 0;
   const qDelta = { 1: points.gain, 2: -points.minor, 3: -points.major }[qe] ?? 0;
   const scored = code !== CODE.NONE;
   const frozenSkip = scored && !f.committed;

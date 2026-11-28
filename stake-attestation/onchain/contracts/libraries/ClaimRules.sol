@@ -40,15 +40,21 @@ library ClaimRules {
     uint256 internal constant MAX_ALPHA = 1000;
     uint256 internal constant MAX_FEE_SCALING_FACTOR = 1000;
 
-    /// @notice Settlement (design §8.7): the jury's vector over [INVALID, DUPLICATE, LOW, MEDIUM,
-    ///         HIGH, CRITICAL] sums to SCORE_SCALE, less the aggregator's flooring loss (it
-    ///         averages the clustered reveals with integer division, losing under one unit on
-    ///         each of six components: at most 5, erratum E4), so MIN_SCORE_SUM..SCORE_SCALE is
-    ///         a verdict. THRESHOLD is a strict majority (T = 500,001). The same numbers as the
-    ///         common package's OUTCOME_MASS_TOTAL, OUTCOME_MASS_MIN_TOTAL and
-    ///         DEFAULT_SETTLEMENT_THRESHOLD; the tests hold them equal.
+    /// @notice Settlement (design §8.7): each juror's vector over [INVALID, DUPLICATE, LOW, MEDIUM,
+    ///         HIGH, CRITICAL] sums to SCORE_SCALE (the arbiter node refuses any other total), and
+    ///         the aggregator averages the clustered reveals. The average is a verdict when its
+    ///         sum is within 1% of SCORE_SCALE: MIN_SCORE_SUM..MAX_SCORE_SUM. The band was
+    ///         999,995..1,000,000 (the average's flooring loss alone, erratum E4) until
+    ///         2026-11-28: one clustered juror whose own vector was 16 units short (P = 3), far
+    ///         too little to leave the cluster, then made the round "no verdict" at no cost to
+    ///         itself. At 1% one juror must be off by 10,000 * P (3% of the scale at P = 3, 17% at
+    ///         P = 17) while still among the P closest. THRESHOLD is a strict majority of
+    ///         SCORE_SCALE (T = 500,001), whatever the sum. The same numbers as the common
+    ///         package's OUTCOME_MASS_TOTAL, OUTCOME_MASS_MIN_TOTAL, OUTCOME_MASS_MAX_TOTAL and
+    ///         DEFAULT_SETTLEMENT_THRESHOLD.
     uint256 internal constant SCORE_SCALE = 1_000_000;
-    uint256 internal constant MIN_SCORE_SUM = SCORE_SCALE - 5;
+    uint256 internal constant MIN_SCORE_SUM = 990_000;
+    uint256 internal constant MAX_SCORE_SUM = 1_010_000;
     uint256 internal constant THRESHOLD = 500_001;
     uint256 internal constant OUTCOMES = 6;
     uint8 internal constant INVALID = 0;
@@ -158,7 +164,7 @@ library ClaimRules {
     ///            running mass never reaches it the valid mass is below T.
     ///         2. Otherwise DUPLICATE when its mass is at least INVALID's, else INVALID.
     /// @return wellFormed false for a vector that is no verdict: a length other than OUTCOMES, a
-    ///         component above SCORE_SCALE, or a sum outside MIN_SCORE_SUM..SCORE_SCALE (a failed
+    ///         component above SCORE_SCALE, or a sum outside MIN_SCORE_SUM..MAX_SCORE_SUM (a failed
     ///         round, never a revert; the component check comes first so the sum cannot wrap)
     /// @return outcome    the index into the outcome order (0 when not wellFormed)
     function judge(uint256[] memory v) internal pure returns (bool wellFormed, uint8 outcome) {
@@ -170,7 +176,7 @@ library ClaimRules {
             sum += x; // at most 6 * SCORE_SCALE
             unchecked { ++i; }
         }
-        if (sum < MIN_SCORE_SUM || sum > SCORE_SCALE) return (false, 0);
+        if (sum < MIN_SCORE_SUM || sum > MAX_SCORE_SUM) return (false, 0);
         uint256 mass; // at or above class i
         for (uint256 i = OUTCOMES; i > LOW; ) {
             unchecked { --i; }

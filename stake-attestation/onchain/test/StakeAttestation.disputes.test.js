@@ -388,7 +388,7 @@ describe("StakeAttestation: disputes, failed rounds, re-trigger and leftover rec
         if (how === "timeout") await expireRound(sa, aggregator, claimId);
         else {
           await drawAs(sa, aggregator, claimId);
-          await aggregator.scriptResult(requestId, [0n, 0n, 0n, 0n, 0n, 999_000n], JUSTIFICATION_2); // a sum short of a verdict
+          await aggregator.scriptResult(requestId, [0n, 0n, 0n, 0n, 0n, 900_000n], JUSTIFICATION_2); // a sum short of a verdict (below 990,000)
         }
         const tx = sa.connect(other).finalize(claimId);
         await expect(tx, how).to.emit(sa, "DisputeFailed").withArgs(claimId, id, requestId, how === "malformed");

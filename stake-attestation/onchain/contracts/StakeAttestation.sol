@@ -462,8 +462,9 @@ contract StakeAttestation is Ownable2Step {
     //                     program values (fixed per deployment)
     // ------------------------------------------------------------------
 
-    /// @notice The jury's vector sums to SCORE_SCALE, less the aggregator's flooring loss: a sum
-    ///         from MIN_SCORE_SUM to SCORE_SCALE is a verdict (erratum E4). Settlement uses
+    /// @notice Each juror's vector sums to SCORE_SCALE; the jury's averaged vector is a verdict
+    ///         when its sum is within 1% of that, MIN_SCORE_SUM to MAX_SCORE_SUM (read at the lens), so that one
+    ///         clustered juror slightly off cannot void a round (ClaimRules). Settlement uses
     ///         THRESHOLD, a strict majority (design §8.7, T = 500,001), so a 50/50 split on
     ///         validity is not valid and an exact tie between two classes settles to the lower.
     ///         Constants: no setter exists. The rule itself is ClaimRules.judge.

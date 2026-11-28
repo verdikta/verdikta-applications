@@ -191,7 +191,7 @@ describe("StakeAttestation: judgement and settlement (P2c)", function () {
       }
     });
 
-    it("a vector whose length is not 6 or whose sum is outside 999,995-1,000,000 is a failed round, never a revert", async function () {
+    it("a vector whose length is not 6 or whose sum is outside 990,000-1,010,000 is a failed round, never a revert", async function () {
       const { sa, aggregator, maker, hunter } = await loadFixture(deploy);
       // One counted reveal (N = 1, P = 1), so the mock averages nothing and a vector reaches the
       // contract as scripted: the extreme components below would overflow its sum of N reveals
@@ -206,8 +206,9 @@ describe("StakeAttestation: judgement and settlement (P2c)", function () {
         [0, 0, 0, 0, 1000000],                              // five
         [0, 0, 0, 0, 0, 1000000, 0],                        // seven
         Array.from({ length: 20 }, (_, i) => (i === 5 ? 1000000 : 0)), // MAX_LIKELIHOOD_LENGTH
-        [0, 0, 0, 0, 0, 999994],                            // one unit below the flooring loss
-        [0, 0, 0, 0, 1, 1000000],                           // one above 1,000,000
+        [0, 0, 0, 0, 0, 989999],                            // one unit below the band
+        [0, 0, 0, 0, 10001, 1000000],                       // one above it
+        [505000, 505001, 0, 0, 0, 0],                       // one above it, every component in scale
         [0, 0, 0, 0, 0, 0],
         [1000001, 0, 0, 0, 0, 0],                           // one component above the scale
         [MAX, 1n, 0n, 0n, 0n, 0n],                          // would overflow a plain sum
@@ -228,12 +229,40 @@ describe("StakeAttestation: judgement and settlement (P2c)", function () {
       }
     });
 
+    it("accepts every sum within 1% of the scale, so one clustered juror slightly off cannot void a round (review 2026-11-28, blocker 3)", async function () {
+      const { sa, aggregator, maker, hunter } = await loadFixture(deploy);
+      const id = await openListing(sa, maker);
+      const { claimId, requestId } = await revealedClaim(sa, hunter, id);
+      await drawAs(sa, aggregator, claimId);
+      expect(await sa.MIN_SCORE_SUM()).to.equal(990_000n);
+      expect(await sa.MAX_SCORE_SUM()).to.equal(1_010_000n);
+      // the mean of P = 3 clustered reveals, two honest ([0,0,0,0,0,1e6]) and one off by `d`
+      const mean = (d) => [0, 0, 0, 0, 0, Math.floor((3_000_000 + d) / 3)];
+      const cases = [
+        [mean(-16), true],        // voided the round under the old 999,995 floor
+        [mean(-30_000), true],    // 3% short: the edge (sum 990,000)
+        [mean(-30_003), false],   // 989,999
+        [[0, 0, 0, 0, 10_000, 1_000_000], true],   // the upper edge (sum 1,010,000)
+        [[0, 0, 0, 0, 10_001, 1_000_000], false],
+      ];
+      for (const [vector, ok] of cases) {
+        const snap = await snapshot();
+        await aggregator.scriptResult(requestId, vector, JUSTIFICATION);
+        await expect(sa.finalize(claimId), `[${vector}]`).to.emit(sa, ok ? "Judged" : "EvaluationFailed");
+        if (ok) expect((await sa.getClaim(claimId)).outcome).to.equal(Outcome.CRITICAL);
+        await restore(snap);
+      }
+      // the threshold stays 500,001 of the scale whatever the sum: 500,000 valid of 990,000 is not valid
+      await aggregator.scriptResult(requestId, [490_000, 0, 500_000, 0, 0, 0], JUSTIFICATION);
+      await sa.finalize(claimId);
+      expect((await sa.getClaim(claimId)).outcome).to.equal(Outcome.INVALID);
+    });
+
     it("accepts every sum from 999,995 to 1,000,000 (the aggregator floors each averaged component)", async function () {
       const { sa, aggregator, maker, hunter } = await loadFixture(deploy);
       const id = await openListing(sa, maker);
       const { claimId, requestId } = await revealedClaim(sa, hunter, id);
       await drawAs(sa, aggregator, claimId);
-      expect(await sa.MIN_SCORE_SUM()).to.equal(999_995n);
       for (let loss = 0; loss <= 5; loss++) {
         const snap = await snapshot();
         const vector = [0, 0, 0, 333333, 333333, 333334 - loss]; // three arbiters' floored average

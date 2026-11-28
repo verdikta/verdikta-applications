@@ -18,6 +18,7 @@ const { Outcome, ClaimState, SCALE, T, AWARDS, BOND, TOP, JUSTIFICATION } = H;
 const { parseEther } = ethers;
 const OUTCOMES = codeReview.BUG_OUTCOMES;
 const MIN_SUM = SCALE - 5;
+const BAND_MIN = 990_000, BAND_MAX = 1_010_000; // the contract's verdict band; malformed sums lie outside it
 
 // common's fixture vectors: test/unit/codeReviewFixtures.test.js (the catalogue cases with a
 // settleBugOutcome helper) and test/unit/codeReviewSettlement.test.js, verdikta-common 49a99fa.
@@ -45,13 +46,14 @@ const COMMON_FIXTURE_VECTORS = [
   [300000, 0, 0, 250000, 450000, 0],
   [0, 0, 0, 333333, 333333, 333333],
   [100000, 100000, 100000, 100000, 100000, 499995],
-  // and the ones common rejects
+  // and the ones common rejects (outside 990,000..1,010,000, the band since 2026-11-28, so an
+  // older installed common and the contract both refuse them)
   [1000000],
   [1000000, 0, 0, 0, 0],
-  [999994, 0, 0, 0, 0, 0],
+  [989999, 0, 0, 0, 0, 0],
   [1000001, 0, 0, 0, 0, 0],
-  [0, 0, 0, 0, 0, 999994],
-  [0, 0, 0, 0, 1, 1000000],
+  [0, 0, 0, 0, 0, 989999],
+  [0, 0, 0, 0, 10001, 1000000],
 ];
 
 const sumOf = (r) => SCALE - r.int(0, 5); // 999,995..1,000,000: the aggregator's flooring loss
@@ -120,11 +122,11 @@ function malformed(r) {
     case 0: // a length other than 6
       return split(r, SCALE, r.pick([1, 2, 3, 4, 5, 7, 8, 10, 20]));
     case 1: // the sum just outside the range
-      return split(r, r.pick([MIN_SUM - 1, MIN_SUM - r.int(2, 1000), SCALE + 1, SCALE + r.int(2, 1000)]), 6);
+      return split(r, r.pick([BAND_MIN - 1, BAND_MIN - r.int(2, 1000), BAND_MAX + 1, BAND_MAX + r.int(2, 1000)]), 6);
     case 2: // one component above the scale
       return split(r, SCALE, 6).map((x, i, a) => (i === 0 ? SCALE + 1 + r.int(0, 10) : x));
     case 3: // far from the scale
-      return split(r, r.int(0, MIN_SUM - 1), 6);
+      return split(r, r.int(0, BAND_MIN - 1), 6);
     default: // empty
       return [];
   }
@@ -211,7 +213,11 @@ describe("StakeAttestation: settlement equals @verdikta/common settleBugOutcome 
   it("on common's fixture vectors, under five award tables and four floors, and on each floor's edges", async function () {
     const { sa, ids } = await loadFixture(deployWithStakes);
     expect(await sa.THRESHOLD()).to.equal(BigInt(codeReview.DEFAULT_SETTLEMENT_THRESHOLD));
-    expect(await sa.MIN_SCORE_SUM()).to.equal(BigInt(codeReview.OUTCOME_MASS_MIN_TOTAL));
+    // The band is 1% each way since 2026-11-28 (review blocker 3). The installed common may be
+    // older (999,995..1,000,000): the vectors compared here stay inside that narrower band, where
+    // the two rules are the same, and the wider edges are tested in the settlement tests.
+    expect(await sa.MIN_SCORE_SUM()).to.equal(BigInt(codeReview.OUTCOME_MASS_MAX_TOTAL ? codeReview.OUTCOME_MASS_MIN_TOTAL : 990_000));
+    expect(await sa.MAX_SCORE_SUM()).to.equal(BigInt(codeReview.OUTCOME_MASS_MAX_TOTAL ?? 1_010_000));
     expect(await sa.MIN_NARROW_INVALID_FLOOR()).to.equal(BigInt(codeReview.NARROW_INVALID_FLOOR_MIN));
     for (const v of COMMON_FIXTURE_VECTORS) await compare(sa, ids, v, "fixture");
     const narrow = STAKES.map(() => 0);

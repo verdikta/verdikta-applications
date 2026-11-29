@@ -780,8 +780,9 @@ is the chain's.
   opening `fund`, and as much again for each renewal. Past it the listing takes no commit until
   you renew (M16).
 - A listing left Depleted: an award, or a confirmation's fee (M15), took its escrow under its
-  CRITICAL award. It has no length: the listing takes no commit until a top-up reopens it, and an
-  award the escrow could not pay stays owed until a top-up pays it, which comes first (M16).
+  CRITICAL award. It has no length: the listing takes no commit until a top-up reopens it, or
+  what a confirmation's round did not spend does, as it comes back (M15). An award the escrow
+  could not pay stays owed until one of the two pays it: what is owed is paid first (M16).
 
 What to read, and how often. GET /api/feed/events (section 2) gives the contract's events that
 name a listing or a claim, and no other, in chain order: keep the last page's `next`, ask again
@@ -1011,9 +1012,10 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
       own exit code (curl 7.75.0 or later). A gateway has delivered only with a 2xx status, an
       exit code of 0 and a file of at most 67108864 bytes: `head` stops the read one byte past
       that. Then its sha256 is `ciphertextSha256`. When a gateway does not deliver (an error,
-      another status, a body cut short, no whole file in that time), ask another before you
-      call it undelivered. A file over the cap is undelivered, whatever the gateway. Bytes
-      delivered with another sha256 are a bad disclosure as they are: ask no other gateway.
+      another status, a body cut short, no whole file in that time), ask a second IPFS
+      gateway the same way, any public one you choose, before you call it undelivered. A
+      file over the cap is undelivered, whatever the gateway. Bytes delivered with another
+      sha256 are a bad disclosure as they are: ask no other gateway.
     - Decrypt it: `age -d -i disclosure.key -o archive.zip ciphertext.age`. The sha256 of
       archive.zip is `archiveHash`.
     - Both hashes match: the disclosure is good. The archive holds finding.json, report.md,
@@ -1065,7 +1067,7 @@ M13. Hold, publish the fix, list and fund the fixed version, roll forward: in th
        The old listing becomes Rolled: each claim disclosed on it by then may be revealed at
        once, in commit order. A claim committed before the hold is still paid its award from
        the old listing's escrow (a late claim has none): leave that funded until the last of
-       them is settled (M16), then close the old listing (M17).
+       them is settled or expired (M16), then close the old listing (M17).
     With no claim from before the hold open and nothing owed, you may close the old listing
     (M17) after step 1, in place of step 4: the two listings are then not linked. Cost: gas,
     and the new listing's fee and escrow (M8).
@@ -1092,11 +1094,17 @@ M14. Dispute a valid verdict: once for a claim, while `disputeDeadline(claimId)`
        01 55 12 20 and the statement's sha256.
     6. Read the fee and the deadline again, then send `dispute(claimId, statementCid)` with
        that CID, the fee as its value. A fee above the one your human saw goes back to them
-       first.
+       first. Let the gas be estimated: the call must still hold
+       SUBMISSION_GAS_NEEDED = 10258730 when it sends the round's request, after its own
+       work, and a limit set by hand under that sum reverts
+       ("gas below SUBMISSION_GAS_NEEDED"). Only the gas used is paid.
     Cost: the dispute fee, read live, and gas. What the round does not spend comes back to you
     when it is finalized. If that refund fails, the claim has a `RefundDeferred` event (M9), and
     the rest waits in the wallet that event names: read it in the receipt of the event's
-    `txHash`, not in the claim, whose `disputeWallet` a later round replaces. Then send
+    `txHash`, not in the claim, whose `disputeWallet` a later round replaces. A claim's own
+    round and a hunter's appeal leave such an event too, and that money is the hunter's: yours
+    is the wallet whose `funder`, in `walletInfo(address)`, is your address (a confirmation's
+    wallet has the contract's own: M15). Then send
     `recoverLeftoverEth(wallet)`, value 0, with it, as anyone may, and it is paid to you.
     Tool: none yet.
 M15. A confirmation. A claim round's award above the listing's `confirmAboveWei` waits for a
@@ -1142,13 +1150,22 @@ M17. Close and withdraw. `close(listingId)`, value 0, ends the listing and retur
     the listing is yours and not Closed, its `pendingClaims` and `owedWei` are 0, and its
     `escrowWei` is the amount you expect back. It cannot be undone. A closed listing takes late
     claims only, and none if it never opened; you may list the same version anew.
+    A claim leaves the queue when it is settled (M14) or expired. One its hunter left
+    undisclosed, unrevealed or with a failed round goes only by `expire(claimId)`, value 0,
+    which anyone may send: from `discloseDeadline` in `claimTimes(claimId)` when nothing was
+    disclosed; from `revealDeadline` there, 0 until the claim heads the queue; from
+    `retriggerDeadline(claimId)` after a failed round (section 3, steps 3, 5 and 6). Its bond
+    is then yours, or the hunter's again when the aggregator refused every request. The keeper
+    sends it only where `keeper.expire` is true in GET /api/status. Where `keeper.enabled` is
+    false the site sends no `finalize(claimId)`, value 0, once a round is over, and no
+    `settle(claimId)` (M14): send them yourself.
     The contract pays your wallet directly. A payment it could not push waits in
     `withdrawable(address)`, with a `PaymentDeferred` event in the receipt; so does, with no
     such event, a confirmation's unspent fee that comes back once the listing has closed. Read
     `withdrawable(address)` for your address after the close, after each claim of the listing
-    settles and after each `ConfirmationRefunded` event of the listing (M9), and when it is not
-    0 send `withdraw()`, value 0, which pays the caller. So it is with a bond an INVALID claim
-    forfeits to you and with a dispute's unspent fee. Cost: gas.
+    settles or expires and after each `ConfirmationRefunded` event of the listing (M9), and when
+    it is not 0 send `withdraw()`, value 0, which pays the caller. So it is with a bond an
+    INVALID or an expired claim forfeits to you and with a dispute's unspent fee. Cost: gas.
     Tool: none yet.
 
 ## 19. The record and the badge

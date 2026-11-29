@@ -59,6 +59,8 @@ relisted lib-from 'changed(); f.from = "package/" + path.relative(path.join(onch
 expect 1 "^PROBLEM: @openzeppelin/contracts/access/Ownable.sol: source openzeppelin, from package/\.\./" "the same, with a from that climbs out to the file itself" node "$here/check-vendored-sources.js" --lib "$tmp/lib-from" --installed
 relisted lib-source 'f.source = "forge-std"; f.from = "src/access/Ownable.sol"'
 expect 1 "^PROBLEM: @openzeppelin/contracts/access/Ownable.sol: source forge-std, from src/" "a file listed under another source than its folder's" node "$here/check-vendored-sources.js" --lib "$tmp/lib-source"
+relisted lib-notice 'fs.rmSync(path.join(lib, "@openzeppelin/contracts/LICENSE")); manifest.files = manifest.files.filter((x) => x.source !== "openzeppelin-license"); manifest.sources = manifest.sources.filter((x) => x.id !== "openzeppelin-license")'
+expect 1 "^PROBLEM: @openzeppelin/contracts/LICENSE: " "a licence gone with its entry and its source" node "$here/check-vendored-sources.js" --lib "$tmp/lib-notice"
 relisted lib-named 'manifest.sources.push({ id: "constructor", kind: "git" })'
 expect 1 "^PROBLEM: constructor: not a source this script names" "a source the script does not name, with the name of something every object has" node "$here/check-vendored-sources.js" --lib "$tmp/lib-named"
 
@@ -176,6 +178,21 @@ ln -s ../../foundry/test/a/R.sol "$tree/contracts/interfaces/R.sol" && linked ..
 expect 1 "^PROBLEM: an import through a symbolic link: .*Linked.t.sol -> .*contracts/interfaces/R.sol\$" "a link in contracts/interfaces to a test file that imports ../StakeAttestation.sol" node "$here/check-test-imports.js" --root "$tmp/tree"
 rm "$tree/contracts/interfaces/R.sol" && linked './..\x2f..\x2fcontracts\x2fStakeAttestation.sol'
 expect 1 "^PROBLEM: an import path with a backslash, in .*Linked.t.sol: " "an import path that names StakeAttestation.sol with escapes" node "$here/check-test-imports.js" --root "$tmp/tree"
+
+# A link where the check starts: the test folder itself, a probe, the file given with --with. Each is refused
+# before anything is listed or read through it: a link to nothing is named, not an error, and a link to
+# something is the one problem, whatever it leads to (the test folder here still has the import above).
+mv "$tree/foundry/test" "$tree/foundry/test-real" && ln -s nowhere "$tree/foundry/test"
+expect 1 "^PROBLEM: .*foundry/test is a symbolic link" "the test folder as a link to nothing" node "$here/check-test-imports.js" --root "$tmp/tree"
+ln -sfn test-real "$tree/foundry/test"
+expect 1 "^FAIL: 1 problem\(s\)\$" "the test folder as a link to a folder of tests: nothing in it is read" node "$here/check-test-imports.js" --root "$tmp/tree"
+rm "$tree/foundry/test" && mv "$tree/foundry/test-real" "$tree/foundry/test" && rm "$tree/foundry/test/Linked.t.sol"
+ln -s nowhere.sol "$tree/foundry/ci/probe/Gone.t.sol"
+expect 1 "^PROBLEM: .*foundry/ci/probe/Gone.t.sol is a symbolic link" "a probe that is a link to nothing" node "$here/check-test-imports.js" --root "$tmp/tree"
+ln -sfn ../../../contracts/StakeAttestation.sol "$tree/foundry/ci/probe/Gone.t.sol"
+expect 1 "^FAIL: 1 problem\(s\)\$" "a probe that is a link to StakeAttestation.sol: it is not read" node "$here/check-test-imports.js" --root "$tmp/tree"
+ln -s "$onchain/contracts/StakeAttestation.sol" "$tmp/With.t.sol"
+expect 1 "^FAIL: 1 problem\(s\)\$" "a --with file that is a link to StakeAttestation.sol: it is not read" node "$here/check-test-imports.js" --with "$tmp/With.t.sol"
 
 # One byte of runtime code: Hardhat's artifact of StakeAttestation with its first opcode changed, so the length,
 # the settings and every reference's position stay what they were.

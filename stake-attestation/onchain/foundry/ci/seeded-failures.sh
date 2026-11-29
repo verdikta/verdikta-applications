@@ -19,7 +19,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 onchain="$(cd "$here/../.." && pwd)"
 root="$(cd "$onchain/../.." && pwd)"
-tmp="$(mktemp -d)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)" # its real path: check-test-imports.js reads no --with file through a link
 trap 'rm -rf "$tmp"' EXIT
 
 expect() { # expect EXIT REASON WHAT COMMAND...: the command must exit EXIT and print a line matching REASON
@@ -195,6 +195,9 @@ rm "$tree/foundry/ci/probe/Gone.t.sol" && mv "$tmp/tree/foundry.toml" "$tmp/tree
 expect 1 "^PROBLEM: foundry.toml is a symbolic link" "foundry.toml as a link: its include paths are not read through it" node "$here/check-test-imports.js" --root "$tmp/tree"
 ln -s "$onchain/contracts/StakeAttestation.sol" "$tmp/With.t.sol"
 expect 1 "^FAIL: 1 problem\(s\)\$" "a --with file that is a link to StakeAttestation.sol: it is not read" node "$here/check-test-imports.js" --with "$tmp/With.t.sol"
+mkdir "$tmp/named" && cp "$tmp/Seeded.t.sol" "$tmp/named/Seeded.t.sol" && cp "$tmp/Seeded.t.sol" "$tmp/named/ProofProbe.t.sol" && ln -s named "$tmp/through"
+expect 1 "^PROBLEM: .*/through is a symbolic link" "a --with file in a folder reached through a link" node "$here/check-test-imports.js" --with "$tmp/through/Seeded.t.sol"
+expect 1 "^PROBLEM: .*named/ProofProbe.t.sol and .*ci/probe/ProofProbe.t.sol would both stand at " "a --with file with the probe's name: neither is read for the other" node "$here/check-test-imports.js" --with "$tmp/named/ProofProbe.t.sol"
 
 # One byte of runtime code: Hardhat's artifact of StakeAttestation with its first opcode changed, so the length,
 # the settings and every reference's position stay what they were.

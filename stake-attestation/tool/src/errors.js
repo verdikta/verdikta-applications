@@ -89,6 +89,7 @@ export const ERROR_TEXTS = Object.freeze({
   RUNNER_NOT_LOCAL: 'CODE_RUNNER_URL is not this machine, and a runner reads the plaintext claim. Pass --remote-runner if you mean it.',
   RUNNER_UNAUTHORIZED: 'The code-runner refused the token in CODE_RUNNER_TOKEN.',
   RUNNER_UNREACHABLE: 'The code-runner could not be reached at CODE_RUNNER_URL.',
+  SAVED_ANSWER_CHANGED: 'A file this folder saved from the site\'s answer is not what was saved. Nothing was signed or sent. Restore the folder from a backup, or request the listing from a new folder.',
   SIGN_IN_MISMATCH: 'The site asked this wallet to sign something other than the sign-in message this tool builds for itself. Nothing was signed.',
   SITE_MISMATCH: 'The site does not serve the chain and the contract this tool is set to. Nothing was signed or sent.',
   SITE_REFUSED: 'The site refused the call.',

@@ -26,6 +26,8 @@ const LIST_ACTION = 'list-version';
 const SCAN_READABLE = Object.freeze(['done', 'error']);
 export const REQUEST_WAIT_MAX_MS = 15 * 60 * 1000;
 const POLL_MS = 5000;
+/** What a request leaves in the folder beside its state: forgotten with it, so no answer outlives its request. */
+const ANSWER_FILES = Object.freeze(['request.json', 'view.json', 'validation-report.json', 'list.json', 'scan.json']);
 const ID = /^[0-9a-f]{32}$/;
 
 const text = (v) => (typeof v === 'string' ? v : '');
@@ -65,23 +67,28 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       ws.saveState(state);
     };
     /**
-     * No request is saved any more, and none of its files: the folder is as it was before it asked. The state goes
-     * first, so a stop between the two leaves a request file nothing reads, never a state without its request.
+     * No request is saved any more, and none of its files, an answer half saved included: the folder is as it was
+     * before it asked. The state goes first, so a stop on the way leaves files with no request, never the reverse.
      */
     const forget = () => {
-      for (const name of ['state.json', 'request.json']) ws.remove(name);
+      for (const name of ['state.json', ...ANSWER_FILES]) ws.remove(name);
       state.request = null;
     };
     let req = state.request;
     if (req && req.site !== ctx.site) throw fail('STATE_MISMATCH', `Its request was sent to ${req.site}.`);
     if (req && req.digest !== digest) throw fail('DRAFT_CHANGED');
+    // files with no request are what such a stop left: they go before this folder asks, or says, anything
+    if (!req) for (const name of ANSWER_FILES) ws.remove(name);
     let last = 'pending'; // the build's status as the site last gave it
     const result = (status, extra = {}) => ({ id: req?.id ?? null, site: ctx.site, maker, status: text(status), pending: false, ...extra });
     const done = () => {
       const view = readSaved(ws, 'view.json');
+      // list.json is what a sender reads: it is the arguments the site answered, CIDs and all, or the run says so
+      const list = readSaved(ws, 'list.json');
+      if (JSON.stringify(list) !== JSON.stringify(view.list)) throw fail('SAVED_ANSWER_CHANGED', 'list.json is not the arguments of list() in view.json.');
       // the page's check, on every ready answer: said here and acted on by whatever sends list(), never by this verb
-      const differs = listDiffers(draft, readSaved(ws, 'list.json'));
-      return result('ready', { artifactHash: view.artifactHash, listingCid: view.list.listingCid, disputeCid: view.list.disputeCid, listMatches: differs.length === 0, listDiffers: differs, report: view.validationReport?.status ?? null, scan: req.scan, findings: req.findings ?? null });
+      const differs = listDiffers(draft, list);
+      return result('ready', { artifactHash: view.artifactHash, listingCid: list.listingCid, disputeCid: list.disputeCid, listMatches: differs.length === 0, listDiffers: differs, report: view.validationReport?.status ?? null, scan: req.scan, findings: req.findings ?? null });
     };
     /** A draft the site will not build, by either route: its code and its issues, and nothing left saved. */
     const invalid = (answer) => {
@@ -176,7 +183,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
           return said;
         }
         if (view.status === 'ready') {
-          if (!view.list || typeof view.list !== 'object' || String(view.maker).toLowerCase() !== maker.toLowerCase()) throw fail('SITE_UNAVAILABLE', 'Its ready listing has no arguments of list() for this wallet.');
+          if (!view.list?.params || typeof view.list.params !== 'object' || String(view.maker).toLowerCase() !== maker.toLowerCase()) throw fail('SITE_UNAVAILABLE', 'Its ready listing has no arguments of list() for this wallet.');
           saveJson(ws, 'view.json', view);
           saveJson(ws, 'validation-report.json', view.validationReport ?? null);
           saveJson(ws, 'list.json', view.list);

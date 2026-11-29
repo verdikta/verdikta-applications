@@ -213,9 +213,18 @@ test('a ready request says whether the arguments of list() the site answered are
   assert.match(said.stdout, /They are NOT the draft's: they differ in disclosureKey, allowlist\. Do not send them to the chain\./);
   const json = JSON.parse((await runCli(w, ['maker', 'request', dir, '--json'], { extra: makerEnv(w, api) })).stdout);
   assert.deepEqual([json.listMatches, json.listDiffers], [false, ['disclosureKey', 'allowlist']]);
-  // saved arguments that are not arguments at all differ in everything the rule covers
-  fs.writeFileSync(stateFile(dir, 'list.json'), '{}');
+  // An array of awards that only reads like the draft's four is not them: named, as the shared rule's own test holds.
+  const view = readState(dir, 'view.json');
+  const put = (list) => { for (const [f, v] of [['view.json', { ...view, list }], ['list.json', list]]) fs.writeFileSync(stateFile(dir, f), JSON.stringify(v)); };
+  put({ ...view.list, params: { ...view.list.params, awards: [view.list.params.awards.join()] } });
+  assert.deepEqual((await makerOf(w, api).request({ listingDir: dir })).listDiffers, ['disclosureKey', 'awards', 'allowlist']);
+  // and saved arguments that are not arguments at all differ in everything the rule covers
+  put({});
   assert.equal((await makerOf(w, api).request({ listingDir: dir })).listDiffers.length, 12);
+  // list.json is what a sender reads: one that is no longer the site's answer, in a CID alone, is said, not reported on
+  put(view.list);
+  fs.writeFileSync(stateFile(dir, 'list.json'), JSON.stringify({ ...view.list, listingCid: view.list.disputeCid }));
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes('list.json'));
 });
 
 test('a refused or failed request says the site\'s code and issues and changes nothing else: the folder can request again', async () => {
@@ -372,10 +381,16 @@ test('a build that is not over ends with the tool\'s still-pending code; a run a
   const cli = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--max-wait-ms', '2000'], { extra: makerEnv(w, api) });
   assert.equal(cli.code, 4, cli.stderr);
   assert.match(cli.stdout, /: building\.\nThe build is not over/);
-  // the site forgets the listing (its listings are in memory): the tool says so, and the folder can request again
+  // The site forgets the listing (its listings are in memory): the tool says so, and the folder can request again.
+  // Nothing of the lost request stays, an answer a stopped run had half saved included, with a request or without.
   const lost = readState(dir).request.id;
   api.listings.delete(lost);
+  const stray = () => { for (const f of ['view.json', 'validation-report.json', 'list.json']) fs.writeFileSync(stateFile(dir, f), '{}', { mode: 0o600 }); };
+  stray();
   await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'LISTING_LOST');
+  assert.deepEqual(saved(dir), [KEY_FILE]);
+  stray();
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
   assert.deepEqual(saved(dir), [KEY_FILE]);
   assert.equal(api.posts('/api/listings').length, 1, 'one request in all of it');
 });

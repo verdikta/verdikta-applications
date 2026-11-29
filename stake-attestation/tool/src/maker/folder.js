@@ -189,7 +189,7 @@ export function readSaved(ws, name) {
   try {
     return JSON.parse(ws.read(name).toString('utf8'));
   } catch (err) {
-    throw err.code === 'FILE_MISSING' || err.code === 'FILE_NOT_PRIVATE' ? err : fail('FILE_CHANGED', name);
+    throw err.code === 'FILE_MISSING' || err.code === 'FILE_NOT_PRIVATE' ? err : fail('SAVED_ANSWER_CHANGED', `${name} cannot be read.`);
   }
 }
 

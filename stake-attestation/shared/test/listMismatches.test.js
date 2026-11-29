@@ -86,6 +86,23 @@ test('a key that does not decode, or arguments with a part missing, match nothin
   assert.deepEqual(listMismatches(unreadable, list(), keyBytes32), ['disclosureKey']);
   const bare = { params: {}, knownIssueIds: undefined };
   assert.deepEqual(listMismatches(sent(), bare, keyBytes32), [...LIST_MISMATCH_FIELDS]);
+  // An array is compared item by item, and a scalar is never an array: text that only reads the same is no match.
+  // list() could not encode any of these as the argument it stands for.
+  const unlike = [
+    ['awards', (l) => { l.params.awards = [l.params.awards.join()]; }],
+    ['awards', (l) => { l.params.awards = l.params.awards.slice(0, 1); }],
+    ['allowlist', (l) => { l.params.allowlist = [[l.params.allowlist[0]]]; }],
+    ['knownIssueIds', (l) => { l.knownIssueIds = [[l.knownIssueIds[0]]]; }],
+    ['bondWei', (l) => { l.params.bondWei = [l.params.bondWei]; }],
+    ['fixWindow', (l) => { l.params.fixWindow = [l.params.fixWindow]; }],
+    ['disclosureKey', (l) => { l.params.disclosureKey = [l.params.disclosureKey]; }],
+    ['revealWindow', (l) => { l.params.revealWindow = '6048e2'; }],
+  ];
+  for (const [field, change] of unlike) {
+    const l = list();
+    change(l);
+    assert.deepEqual(listMismatches(sent(), l, keyBytes32), [field], field);
+  }
 });
 
 test('an award is read as common writes amounts: wei as a decimal string, or ether with its unit; anything else matches nothing', () => {

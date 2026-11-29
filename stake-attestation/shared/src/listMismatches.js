@@ -15,7 +15,16 @@ const OUTCOME_OF_CLASS = Object.freeze({ LOW: 2, MEDIUM: 3, HIGH: 4, CRITICAL: 5
 const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const WEI = /^(?:0|[1-9][0-9]*)$/;
 const ETH = /^(0|[1-9][0-9]*)(?:\.([0-9]{1,18}))? ETH$/;
-const lower = (v) => String(v).toLowerCase();
+/**
+ * An argument as text, if it is a scalar; null for anything else. An array's text can read as a scalar's or as a
+ * longer array's (['1'] as '1', ['1,2'] as '1,2'), and list() would not encode either as the argument it stands for.
+ */
+const text = (v) => (['string', 'number', 'bigint'].includes(typeof v) ? String(v) : null);
+/** A count as a number: a number, or a string of decimal digits ('' and '1e3' are neither); NaN for anything else. */
+const num = (v) => (typeof v === 'string' && !WEI.test(v) ? NaN : Number(text(v) ?? NaN));
+const lower = (v) => (typeof v === 'string' ? v.toLowerCase() : null);
+/** Whether `got` is an array of exactly `want`'s items, each read with `as`: a null is no item. */
+const sameItems = (got, want, as) => Array.isArray(got) && got.length === want.length && got.every((v, i) => as(v) !== null && as(v) === want[i]);
 
 /**
  * An award as a draft writes it, in wei as a decimal string: wei already, or ether with its unit, up to 18 decimals
@@ -40,8 +49,8 @@ export function listMismatches(sent, list, keyBytes32) {
   const out = [];
   const contract = spec.artifact?.kind === 'contract';
   const a = p.artifact ?? {};
-  if (Number(a.kind) !== (contract ? 1 : 0) || a.repo !== spec.repo || a.baseCommit !== spec.baseCommit
-    || String(a.chainId) !== (contract ? String(spec.artifact.chainId) : '0')
+  if (num(a.kind) !== (contract ? 1 : 0) || a.repo !== spec.repo || a.baseCommit !== spec.baseCommit
+    || text(a.chainId) !== (contract ? String(spec.artifact.chainId) : '0')
     || lower(a.addr) !== (contract ? lower(spec.artifact.address) : ZERO_ADDRESS)) out.push('artifact');
   let key = null;
   try {
@@ -51,16 +60,16 @@ export function listMismatches(sent, list, keyBytes32) {
   }
   if (key === null || lower(p.disclosureKey) !== lower(key)) out.push('disclosureKey');
   const awards = SEVERITY_CLASSES.map((c) => awardWei(spec.stake.awards?.[c]));
-  if (!Array.isArray(p.awards) || awards.includes(null) || p.awards.map(String).join() !== awards.join()) out.push('awards');
-  if (Number(p.lowestClassCounted) !== OUTCOME_OF_CLASS[spec.stake.lowestClassCounted]) out.push('lowestClassCounted');
-  if (String(p.bondWei) !== spec.stake.bondWei) out.push('bondWei');
-  if (Number(p.fixWindow) !== spec.stake.fixWindowDays * 86400) out.push('fixWindow');
-  if (Number(p.disputeWindow) !== spec.stake.disputeWindowHours * 3600) out.push('disputeWindow');
-  if (Number(p.disclosureGrace) !== spec.stake.disclosureGraceHours * 3600) out.push('disclosureGrace');
-  if (Number(p.revealWindow) !== spec.stake.revealWindowDays * 86400) out.push('revealWindow');
-  if (!Array.isArray(p.allowlist) || p.allowlist.map(lower).join() !== sent.allowlist.map(lower).join()) out.push('allowlist');
-  if (String(p.valueAtRiskUsd) !== String(spec.stake.valueAtRiskUsd ?? 0)) out.push('valueAtRiskUsd');
+  if (awards.includes(null) || !sameItems(p.awards, awards, text)) out.push('awards');
+  if (num(p.lowestClassCounted) !== OUTCOME_OF_CLASS[spec.stake.lowestClassCounted]) out.push('lowestClassCounted');
+  if (text(p.bondWei) !== spec.stake.bondWei) out.push('bondWei');
+  if (num(p.fixWindow) !== spec.stake.fixWindowDays * 86400) out.push('fixWindow');
+  if (num(p.disputeWindow) !== spec.stake.disputeWindowHours * 3600) out.push('disputeWindow');
+  if (num(p.disclosureGrace) !== spec.stake.disclosureGraceHours * 3600) out.push('disclosureGrace');
+  if (num(p.revealWindow) !== spec.stake.revealWindowDays * 86400) out.push('revealWindow');
+  if (!sameItems(p.allowlist, sent.allowlist.map(lower), lower)) out.push('allowlist');
+  if (text(p.valueAtRiskUsd) !== String(spec.stake.valueAtRiskUsd ?? 0)) out.push('valueAtRiskUsd');
   const ids = (sent.knownIssues ?? []).map((k) => `0x${k.id.slice('sha256:'.length)}`).sort();
-  if (!Array.isArray(list.knownIssueIds) || [...list.knownIssueIds].map(lower).sort().join() !== ids.join()) out.push('knownIssueIds');
+  if (!Array.isArray(list.knownIssueIds) || !sameItems(list.knownIssueIds.map(lower).sort(), ids, (v) => v)) out.push('knownIssueIds');
   return out;
 }

@@ -1604,7 +1604,7 @@ const FACTS = {
     ['11', 'The site\'s answers are some blocks behind the chain, and more when `fresh` is false', 'server/src/config.js', 'const confirmations = integer(env, \'SA_CONFIRMATIONS\', 10, { max: 100000 });'],
     ['11', 'What the site\'s keeper sends without being asked, for every claim: `finalize(claimId)` when a round is over, `settle(claimId)` from `settleableAt(claimId)`, `confirm(claimId)` for an award above the listing\'s `confirmAboveWei` (M15), and `expire(claimId)` only where its operator turned that on.', KEEPER, 'const ORDER = [\'finalize\', \'confirm\', \'settle\', \'expire\'];', KEEPER, 'const [at] = await lens(\'settleableAt\', claimId);', 'server/src/config.js', 'expire: onOff(env, \'SA_KEEPER_EXPIRE\', false), confirm: onOff(env, \'SA_KEEPER_CONFIRM\', true),'],
     ['11', 'GET /api/status says which, in `keeper.enabled`, `keeper.confirm` and `keeper.expire`', SITE_INDEX, 'keeper: { enabled: Boolean(keeper),', SITE_INDEX, 'expire: config.keeper.expire, confirm: config.keeper.confirm,'],
-    ['11', 'Anyone may send those four. It sends nothing else: no call of M8 to M17 is sent for you.', KEEPER, 'const callData = (action, claimId) => stakeAttestation.encodeFunctionData(action, [claimId]);'],
+    ['11', 'Anyone may send those four. It sends nothing else: each call the steps below give a maker\'s wallet is yours to send.', KEEPER, 'const callData = (action, claimId) => stakeAttestation.encodeFunctionData(action, [claimId]);'],
   ],
   signIn: [
     ['12', 'it takes a listing request (M5), gives out the baseline scan (M6) and pins a dispute\'s statement (M14)', 'shared/src/authMessage.js', 'export const LIST_ACTION = \'list-version\';'],
@@ -1705,9 +1705,9 @@ const FACTS = {
     ['M13', 'A hold has no way back: it ends in a roll forward or a close', SOL, 'may still flag, release, dispute, top up and renew. No delay and no resume: a hold'],
     ['M13', 'Claims committed before it keep their windows, their place in the order and their awards', SOL, 'Nothing else changes. Every pending claim keeps its fix window, its place in commit'],
     ['M13', 'the old listing is yours, Open or Depleted; the successor is another listing, yours, Open, its `predecessor` 0', SOL, 'successorListingId != listingId && s.maker == msg.sender && s.state == ListingState.Open && s.predecessor == 0,', 'client/src/lib/successors.js', 'return successorId !== listingId && successor.state === OPEN && same(successor.maker, account) && successor.predecessor === 0n;'],
-    ['M13', 'and its own `heldAt(listingId)` 0, of the same repository at the fixed commit', EXTRAS, 'if (successorHold.held) {', 'client/src/lib/successors.js', '&& e.artifact.repo === repo && !same(e.artifact.baseCommit, baseCommit));'],
+    ['M13', 'and its own `heldAt(listingId)` 0, an entry of the feed, of the same repository at the fixed commit', EXTRAS, 'if (successorHold.held) {', EXTRAS, 'const candidates = successorCandidates(feed.listings, { listingId, maker: listing.maker, ...identity });', 'client/src/lib/successors.js', '&& e.artifact.repo === repo && !same(e.artifact.baseCommit, baseCommit));'],
     ['M13', 'The old listing becomes Rolled: each claim disclosed on it by then may be revealed at once, in commit order, and is paid from the old listing\'s escrow', RULES, 'if (rolledAt != 0 && !disclosedAfterRoll && rolledAt < fixWindowEnd) return rolledAt;', SOL, 'commits) and the escrow pays the claims still settling against it.'],
-    ['M13', 'With no claim from before the hold open and nothing owed, you may close the old listing (M17) after step 1', 'client/src/strings.js', '\'If no claim committed before the hold is pending and no award is owed, you can close this listing once it is \' +'],
+    ['M13', 'With no claim from before the hold open and nothing owed, you may close the old listing (M17) after step 1, in place of step 4', 'client/src/strings.js', '\'If no claim committed before the hold is pending and no award is owed, you can close this listing once it is \' +'],
     ['M14', 'once for a claim, while `disputeDeadline(claimId)` is not 0 and the chain\'s time is before it', 'client/src/lib/claimActions.js', 'if (deadline === 0n || now >= deadline) return no(\'windowOver\');', LOGIC, 'require(c.dispute == StakeAttestation.DisputeResult.None, "already disputed");'],
     ['M14', 'its verdict replaces the first and is final, and the claim then settles at once. A round with no verdict leaves the first standing', SOL, 'The dispute panel re-judges it; the second finalize is final.', LENS, 'if (c.dispute != StakeAttestation.DisputeResult.None) return c.disputeEndedAt;', SOL, 'none leaves the first standing (NoVerdict)'],
     ['M14', 'UTF-8 text, not blank, at most 4096 bytes', STATEMENT, 'if (typeof statement !== \'string\' || !statement.trim() || LONE_SURROGATE.test(statement)) {', STATEMENT, 'export const MAX_STATEMENT_BYTES = codeReview.MAX_DISPUTE_STATEMENT_BYTES;'],
@@ -2000,16 +2000,18 @@ function toolProblems(text) {
   return out;
 }
 
-test('node P49: each step says whether a tool verb does it: none does today, and the tool\'s source sends no call of a maker\'s', () => {
+test('node P49: each step says whether a tool verb does it: none does today, and "none" is said only while the tool sends none of the step\'s calls', () => {
   assert.deepEqual(toolProblems(agents()), []);
-  assert.equal(makerSteps(agents()).size, STEPS.length);
-  // today: no command of the CLI is a maker's, and the one call of M17 the tool sends is the hunter's own withdrawal
-  assert.deepEqual(commands(), ['check', 'commit', 'reveal', 'status', 'claim', 'appeal']);
-  for (const fn of new Set(SENDS.map(([, fn]) => fn))) assert.equal(toolSends(fn), fn === 'withdraw', fn);
-  assert.equal(toolSends('reveal'), true, 'the reading of the tool\'s source finds a call it does send');
-  // the one command Part 2 shows is the hunter's check, in a line of M10's text, and no line of Part 2 is a command line
-  assert.deepEqual(invocations(makerPart()).filter((x) => x.args.length).map((x) => x.args.join(' ')), ['check <folder> --listing <listingId>']);
-  assert.equal(lines(makerPart()).filter((l) => /^ {4,}verdikta-attest /.test(l)).length, 0);
+  const steps = makerSteps(agents());
+  assert.equal(steps.size, STEPS.length);
+  // the reading of the tool's source is a finding: it finds the calls the tool does send, the hunter's
+  for (const fn of ['reveal', 'disclose', 'finalize', 'withdraw']) assert.equal(toolSends(fn), true, fn);
+  // every step says none exactly while no command of the CLI is a maker's: a maker's command has a step to name it in
+  const none = [...steps.values()].every((s) => NO_TOOL.test(s.tool));
+  assert.equal(none, !commands().some((c) => /^maker/.test(c)), `the CLI's commands: ${commands().join(', ')}`);
+  // M17's withdraw is the one call of a maker's the tool sends, and only as the hunter's own (tool/src/claim.js)
+  assert.deepEqual([...new Set(SENDS.map(([, fn]) => fn))].filter(toolSends), none ? ['withdraw'] : [...new Set(SENDS.map(([, fn]) => fn))].filter(toolSends));
+  assert.match(toolSrc('claim.js'), /const \{ hash \} = await send\(ctx, 'withdraw', \[\]\);/);
 });
 
 /** Criterion 8: the index links the guide for both parts and lists the maker's routes, each the server's. */

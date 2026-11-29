@@ -356,10 +356,9 @@ forge build && forge test     # at the repository root; forge v1.8.5 is the rele
   Hardhat picks for this solc and records in its build info. The vendored files are found through one include
   path, `foundry/lib`, and no remapping (below, "Built in one folder, run in another"); no FFI, no RPC
   endpoint, and one file permission: reading `foundry/lib`, for the hash test. forge's linter is off for
-  builds (it prints style advice on the contracts into every build log). `dynamic_test_linking = false`: forge
-  v1.8.5 preprocesses sources by default, and then discards its whole cache when a source file is added or
-  removed, so one new test file compiled every contract again; off, a test is compiled as written, and a new
-  one alone.
+  builds (it prints style advice on the contracts into every build log), and so is its preprocessing of
+  sources (`dynamic_test_linking = false`): with it, forge v1.8.5 discards its whole cache when a source file
+  is added or removed, so one new test file compiled every contract again.
 - **What it compiles**: everything under `contracts/` except `contracts/test/StakeAttestationHarness.sol`,
   which is Hardhat's: StakeAttestation with setters no deployment has, and a second full viaIR compile of the
   contract. The mocks are built. The test base deploys `MockVerdiktaAggregator`; the other four are a few dozen
@@ -383,14 +382,22 @@ forge build && forge test     # at the repository root; forge v1.8.5 is the rele
 `contracts/interfaces/`.** The contracts need viaIR, and a test file that imports `StakeAttestation.sol` (or the
 lens, the wallet or a library) makes forge compile it again whenever that file is new, which a claim's test file
 always is. A claim's build has at most 90 s on an arbiter, under gVisor on 2 CPUs. Measured on a laptop with
-forge 1.6.0, for one new test file:
+forge 1.6.0, one new test file that deploys the system with `new StakeAttestation(...)` took 29 s to build, and
+one that imports `StakeAttestation.sol` for its type only 18 s; one that inherits the base and takes a claim to
+a settled verdict (`ci/probe/ProofProbe.t.sol`) took 4 s.
 
-| A new test file that… | `forge build` |
-|---|---|
-| deploys the system with `new StakeAttestation(...)` | 29 s |
-| imports `StakeAttestation.sol` for its type only, deploys with `vm.deployCode` | 18 s |
-| inherits the base, takes a claim to a settled verdict and reads the record (`ci/probe/ProofProbe.t.sol`) | 4 s |
-| imports nothing of this repository | 1.1 s |
+On a GitHub runner with forge v1.8.5 and no network (`time-builds.js`, run 46285598516): the first build
+57.6 s; the same tree, moved to another folder, 0.05 s; the build after adding the probe there 5.7 s, with no
+contract's artifact rewritten; a build with nothing changed 0.05 s; `forge test` 0.1 s; the build after a
+change to `StakeAttestation.sol` 24.3 s, which compiles StakeAttestation, ClaimLogic, RecordLogic and the lens
+again. Runners differ: the first build took 49.6 s on another.
+
+**A claim that carries a fix** has that fix built too, and a build that reaches the listing's `buildSeconds`
+makes the arbiter abstain on the whole run (verdikta-arbiter `code-runner/src/fix.js`; the fix is
+informational, and no outcome depends on it). A fix to `StakeAttestation.sol`, `ClaimLogic.sol`,
+`RecordLogic.sol` or the lens is that 24.3 s build on a GitHub runner, against 90 s on an arbiter, which is
+slower by a factor not measured here. The listing check allows three times what it measures on its own
+runner: by that rule 24.3 s is 73 s, inside 90 s with little room. A proof with no fix builds in seconds.
 
 So the base deploys from the artifacts the first build made (`vm.deployCode`), and every call goes through an
 interface in `test/base/interfaces/`. `node onchain/foundry/ci/interfaces.js --write` writes
@@ -500,16 +507,22 @@ gh workflow run stake-attestation.yml --ref <branch> \
   -f dry-run-spec=stake-attestation/onchain/foundry/listing/code_review.json -f dry-run-solc=0.8.23
 ```
 
+The dry run of the draft at `55b1403` (run 46285594650) ended `accepted`, every step ok, validated under gVisor
+with the solc 0.8.23 its setup downloaded: the image's build 68.9 s (the setup's `forge build`), the listing
+check 57.1 s. The check's own timings: 8.43 s to prepare, 0.84 s for the build, and 1.3, 1.7 and 1.5 s for the
+suite's three runs. Its default limits are the class floors, 60 s build, 30 s test and 180 s run; with the
+draft's, `code_review.json` has 90 s build, 30 s test and 360 s run. The baseline has 24 tests, all stable.
+
 ### Built in one folder, run in another
 
-A listing's image is built in one folder (its setup's `forge build` runs there), and the arbiters' runner runs
-the listing check and every claim in another, on the `out/` and `cache/` the image holds. forge v1.8.5 keeps a
-project's remappings in its cache file as absolute paths and discards the whole cache when they are not the
-project's, so with a remapping every build after the move was the first build again: the first dry run of this
-layout (run 46214691954) ended `LISTING_TOO_HEAVY`, its check's build stopped at 30 s. That is why the vendored
-files sit in folders named as their imports start, behind one include path, with `remappings = []`: the cache
-then names no folder, and `time-builds.js` moves the built tree before it adds the proof, as the runner does.
-A listing whose `foundry.toml` has a remapping gets no warm build on the runner, whatever its size.
+A listing's image is built in one folder, and the arbiters' runner runs the listing check and every claim in
+another, on the `out/` and `cache/` the image holds. forge v1.8.5 keeps a project's remappings in its cache
+file as absolute paths and discards the whole cache when they are not the project's, so with a remapping every
+build after the move was the first build again: the first dry run of this layout (run 46214691954) ended
+`LISTING_TOO_HEAVY`, its check's build stopped at 30 s. So the vendored files sit in folders named as their
+imports start, behind one include path, with `remappings = []`, and `time-builds.js` moves the built tree
+before it adds the proof, as the runner does. A listing whose `foundry.toml` has a remapping gets no warm
+build on the runner, whatever its size.
 
 ## Running the site
 

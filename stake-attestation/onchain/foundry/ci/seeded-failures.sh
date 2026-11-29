@@ -9,8 +9,7 @@
 #
 # Run after `forge build` at the repository root and `npm ci && npx hardhat compile` in stake-attestation/onchain.
 # --rebuild also builds the contracts twice more with another optimizer run count (forge, in a scratch out
-# folder) and holds the bytecode comparison to its answer for each, other code and then other settings: about
-# two cold builds of the contracts. Without it the bytecode comparison has no seed.
+# folder) and holds the bytecode comparison to its answer for each: about two cold builds of the contracts.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -70,25 +69,30 @@ contract SeededTest is StakeAttestationBase {
 SOL
 expect 1 "^PROBLEM: a contract's source is imported: .*Seeded.t.sol -> .*contracts/StakeAttestation.sol" "a test that imports StakeAttestation.sol" node "$here/check-test-imports.js" --with "$tmp/Seeded.t.sol"
 
-# A token's storage written through forge-std's deal, its label a string that goes on over a line's end with a
-# parenthesis in it; the same label on the two-argument deal, which gives ETH, is no problem: one problem, not two.
-cat > "$tmp/Written.t.sol" <<'SOL'
-// SPDX-License-Identifier: MIT
-pragma solidity 0.8.23;
-
-import {StakeAttestationBase} from "./base/StakeAttestationBase.sol";
-
-contract WrittenTest is StakeAttestationBase {
-    function test_written() public {
-        deal(makeAddr("a)\
-b"), 1 ether);
-        deal(address(sa), makeAddr("a)\
-b"), 1);
-    }
+# forge-std's deal, its label a string that goes on over a line's end with a parenthesis in it: with a token in
+# front it writes the token's storage and is refused; with two arguments it gives ETH and passes.
+written() { # written FILE CALL
+  printf '%s\n' '// SPDX-License-Identifier: MIT' 'pragma solidity 0.8.23;' 'import {StakeAttestationBase} from "./base/StakeAttestationBase.sol";' \
+    'contract WrittenTest is StakeAttestationBase {' '    function test_written() public {' "        $2" '    }' '}' > "$tmp/$1"
 }
-SOL
-expect 1 "^PROBLEM: .*Written.t.sol .*: deal with a token$" "a test that writes a token's storage" node "$here/check-test-imports.js" --with "$tmp/Written.t.sol"
-if [ "$(grep -c '^PROBLEM' "$tmp/output.txt")" != 1 ]; then cat "$tmp/output.txt"; echo "FAIL: the two-argument deal was taken for a write"; exit 1; fi
+written Token.t.sol 'deal(address(sa), makeAddr("a)\
+b"), 1);'
+expect 1 "^PROBLEM: .*Token.t.sol .*: deal with a token$" "a test that writes a token's storage" node "$here/check-test-imports.js" --with "$tmp/Token.t.sol"
+written Eth.t.sol 'deal(makeAddr("a)\
+b"), 1 ether);'
+expect 0 "^OK: no test imports" "the same label on the deal that gives ETH" node "$here/check-test-imports.js" --with "$tmp/Eth.t.sol"
+
+# One byte of runtime code: Hardhat's artifact of StakeAttestation with its first opcode changed, so the length,
+# the settings and every reference's position stay what they were.
+cp -R "$onchain/artifacts" "$tmp/artifacts-code"
+node -e '
+  const fs = require("fs");
+  const artifact = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  if (!artifact.deployedBytecode.startsWith("0x60")) throw new Error("the runtime code does not start with a PUSH1");
+  artifact.deployedBytecode = "0x61" + artifact.deployedBytecode.slice(4);
+  fs.writeFileSync(process.argv[1], JSON.stringify(artifact));
+' "$tmp/artifacts-code/contracts/StakeAttestation.sol/StakeAttestation.json"
+expect 1 "^DIFFERENT StakeAttestation: .* the code differs from byte 0; the immutable and link positions are the same;" "one byte of StakeAttestation's runtime code changed" node "$here/compare-bytecode.js" --hardhat "$tmp/artifacts-code"
 
 if [ "${1:-}" = "--rebuild" ]; then
   rebuilt() { # rebuilt RUNS EXIT REASON WHAT

@@ -451,7 +451,7 @@ the claim and the record read back); CI builds and runs it as a claim's file.
 | `compare-bytecode.js` | Hardhat's and forge's runtime code differ for StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens, EvaluationWallet or MockVerdiktaAggregator, outside each build's own immutable and link references (whose positions must agree) and solc's metadata trailer; forge built with other settings than `solidity.settings.cjs` and Hardhat's build info name, or from other sources |
 | `interfaces.js` | an interface is not made from its ABI, or differs from it |
 | `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file; one etches code, writes storage, mocks a call or uses a cheatcode the check has not allowed by name |
-| `seeded-failures.sh --rebuild` | a check passes on a seeded difference, or fails it for another reason than the seed's: a byte of a vendored file, a function of an interface, a forbidden import, a token's storage written, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings) |
+| `seeded-failures.sh --rebuild` | a check passes on a seeded difference, or fails it for another reason than the seed's: a byte of a vendored file, a function of an interface, a forbidden import, a token's storage written, a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings) |
 | the listing draft's step | the draft's `baseCommit` is not a full commit id and an ancestor of the head, or `foundry.toml`, the contracts, `foundry/lib`, `foundry/test` or `foundry/script` differ between the two |
 
 `shared/test/repo/foundry.test.js`, in the main workflow, holds `foundry.toml` to Hardhat's settings file, to

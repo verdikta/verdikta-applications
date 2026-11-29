@@ -142,7 +142,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [base, noskip, sparse, dtl, lintdefault, nofsperm, testprofile, probefirst, sandbox, seed]
+        variant: [q1-default, q1-nodtl, q1-noskip, q1-sparse, q1-lintdefault, q1-probefirst, q2-env, q2-moved, testprofile]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

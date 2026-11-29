@@ -1,0 +1,238 @@
+// Node P50, issue #255: `maker open`. The listing page sends list() and the opening fund() through the wallet, after
+// checks a caller of the contract would have to make itself: the arguments the site answered are the maker's own (the
+// disclosure key above all), the wallet does not already list the version, the listing is read again before the
+// payment, and the fee is named as the expected fee. This is those two transactions from a folder, on the in-process
+// chain, with the same checks, sent only with --yes and never twice.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { ethers } from 'ethers';
+import { disclosureBytes32Of } from '@verdikta/stake-attestation-shared/disclosure-key';
+
+import { MAKER_STEPS } from '../src/index.js';
+import { LISTING_FEE_WEI } from './helpers/chain.js';
+import { closeRpc, runCli } from './helpers/cli.js';
+import { startListingApi } from './helpers/listingApi.js';
+import { KNOWN_ISSUES, identityIn, makeListingDir, makerEnv, makerOf, makerWallet, otherFiles, readDraft, readState, recordingSigner, stateFile, writeDraft } from './helpers/maker.js';
+import { codeReview, makeWorld } from './helpers/world.js';
+
+let w;
+let api;
+let maker;
+before(async () => {
+  w = await makeWorld();
+  api = await startListingApi(w);
+  maker = makerWallet(w).address;
+});
+after(async () => {
+  await api.close();
+  await closeRpc(w);
+  await w.close();
+});
+
+const TOP = 2n * 10n ** 18n; // the draft's CRITICAL award
+const INVITED = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+
+/** A folder whose request is ready: what `maker request` leaves. */
+async function readyDir(over) {
+  api.reset();
+  const dir = await makeListingDir(w, over);
+  assert.equal((await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true })).status, 'ready');
+  return dir;
+}
+/** What a run could have changed on the chain: listings, the wallet's nonce, what the contract holds. */
+const chain = async () => ({ listings: await w.sa.listingCount(), nonce: await w.provider.getTransactionCount(maker), held: await w.provider.getBalance(w.address) });
+const patchList = (dir, fn) => {
+  const list = readState(dir, 'list.json');
+  fn(list);
+  fs.writeFileSync(stateFile(dir, 'list.json'), JSON.stringify(list));
+};
+
+test('open refuses unless the saved arguments of list() are the draft\'s, in every argument the page\'s rule covers: nothing is sent', async () => {
+  const dir = await readyDir({ knownIssues: KNOWN_ISSUES, allowlist: [INVITED], draft: { stake: { valueAtRiskUsd: 1250000 } } });
+  const good = fs.readFileSync(stateFile(dir, 'list.json'));
+  const other = disclosureBytes32Of(codeReview.generateDisclosureKeyPair().recipient);
+  const before_ = await chain();
+  const changes = {
+    artifact: (l) => { l.params.artifact.baseCommit = 'f'.repeat(40); },
+    disclosureKey: (l) => { l.params.disclosureKey = other; },
+    awards: (l) => { l.params.awards[3] = '1'; },
+    lowestClassCounted: (l) => { l.params.lowestClassCounted = 5; },
+    bondWei: (l) => { l.params.bondWei = '1'; },
+    fixWindow: (l) => { l.params.fixWindow = 86400; },
+    disputeWindow: (l) => { l.params.disputeWindow = 86400; },
+    disclosureGrace: (l) => { l.params.disclosureGrace = 1; },
+    revealWindow: (l) => { l.params.revealWindow = 3 * 86400; },
+    allowlist: (l) => { l.params.allowlist = []; },
+    valueAtRiskUsd: (l) => { l.params.valueAtRiskUsd = '0'; },
+    knownIssueIds: (l) => { l.knownIssueIds = []; },
+  };
+  for (const [field, change] of Object.entries(changes)) {
+    patchList(dir, change);
+    const signer = recordingSigner(w);
+    await assert.rejects(makerOf(w, api, { signer }).open({ listingDir: dir, acknowledge: true }), (e) => e.code === 'LIST_MISMATCH' && e.message.includes(field), field);
+    assert.deepEqual(signer.signed.transactions, [], field);
+    fs.writeFileSync(stateFile(dir, 'list.json'), good);
+  }
+  // the other way round: a draft changed since the request is no longer what the site built
+  const draft = readDraft(dir);
+  writeDraft(dir, { ...draft, stake: { ...draft.stake, bondWei: '1' } });
+  await assert.rejects(makerOf(w, api).open({ listingDir: dir, acknowledge: true }), (e) => e.code === 'LIST_MISMATCH' && e.message.includes('bondWei'));
+  writeDraft(dir, draft);
+  assert.deepEqual(await chain(), before_, 'no listing, no transaction, no payment');
+  // and a folder with no ready request has nothing to open
+  const empty = await makeListingDir(w);
+  await assert.rejects(makerOf(w, api).open({ listingDir: empty, acknowledge: true }), (e) => e.code === 'LISTING_NOT_READY');
+});
+
+test('without --yes open prints the terms the chain will store, the fee read live, the escrow and the total, exits 3 and sends nothing', async () => {
+  const dir = await readyDir({ allowlist: [INVITED] });
+  const before_ = await chain();
+  const signer = recordingSigner(w);
+  const notices = [];
+  await assert.rejects(makerOf(w, api, { signer, onNotice: (t) => notices.push(t) }).open({ listingDir: dir }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT' && e.exitCode === 3);
+  assert.deepEqual(signer.signed, { messages: [], transactions: [] });
+  assert.deepEqual(await chain(), before_);
+  const said = notices.join('\n');
+  const draft = readDraft(dir);
+  for (const part of [draft.repo, draft.baseCommit, draft.stake.disclosureKey, disclosureBytes32Of(draft.stake.disclosureKey), readState(dir, 'list.json').listingCid, readState(dir, 'list.json').disputeCid, maker]) assert.ok(said.includes(part), part);
+  assert.match(said, /Awards: LOW 0\.0 ETH, MEDIUM 0\.1 ETH, HIGH 0\.4 ETH, CRITICAL 2\.0 ETH/);
+  assert.match(said, /Bond 0\.02 ETH/);
+  assert.match(said, /invited hunters: 1/i);
+  assert.match(said, /Listing fee, read from the contract now: 0\.01 ETH/);
+  assert.match(said, /Escrow: 2\.0 ETH/);
+  assert.match(said, /Total this sends: 2\.01 ETH/);
+  // the fee is the contract's at that moment, not a number the tool holds
+  await (await w.sa.setListingFee(3n * LISTING_FEE_WEI)).wait();
+  const cli = await runCli(w, ['maker', 'open', dir, '--escrow', '2.5'], { extra: makerEnv(w, api) });
+  await (await w.sa.setListingFee(LISTING_FEE_WEI)).wait();
+  assert.equal(cli.code, 3, cli.stderr);
+  assert.match(cli.stdout, /Listing fee, read from the contract now: 0\.03 ETH/);
+  assert.match(cli.stdout, /Escrow: 2\.5 ETH/);
+  assert.match(cli.stdout, /Total this sends: 2\.53 ETH/);
+  assert.equal((await chain()).listings, before_.listings);
+  // an escrow under the top award cannot open the listing: refused before anything is read from the chain
+  const low = await runCli(w, ['maker', 'open', dir, '--yes', '--escrow', '1.5'], { extra: makerEnv(w, api) });
+  assert.equal(low.code, 1, low.stderr);
+  assert.match(low.stderr, /ESCROW_BELOW_TOP_AWARD/);
+  assert.equal((await chain()).listings, before_.listings);
+});
+
+test('with --yes open sends list() and the opening fund(), the fee named as the expected fee; a run again sends nothing', async () => {
+  const dir = await readyDir({ knownIssues: KNOWN_ISSUES, allowlist: [INVITED] });
+  const before_ = await chain();
+  const signer = recordingSigner(w);
+  const r = await makerOf(w, api, { signer }).open({ listingDir: dir, acknowledge: true });
+  const after_ = await chain();
+  assert.deepEqual([after_.listings, after_.nonce, after_.held], [before_.listings + 1n, before_.nonce + 2, before_.held + LISTING_FEE_WEI + TOP]);
+  assert.deepEqual([r.listingId, r.state, r.feeWei, r.escrowWei], [after_.listings, 'Open', LISTING_FEE_WEI, TOP]);
+  // the listing on the chain is the draft's: this wallet's, its key, its terms, the site's two archives
+  const l = await w.sa.getListing(r.listingId);
+  const draft = readDraft(dir);
+  const list = readState(dir, 'list.json');
+  assert.deepEqual([l.maker, l.state, l.disclosureKey, l.escrowWei, l.listingCid, l.disputeCid], [maker, 1n, disclosureBytes32Of(draft.stake.disclosureKey), TOP, list.listingCid, list.disputeCid]);
+  assert.deepEqual([...l.allowlist], [INVITED]);
+  assert.deepEqual([...l.knownIssueIds], [`0x${'5a'.repeat(32)}`]);
+  assert.equal(r.fundedUntil, l.fundedUntil);
+  // fund(listingId, expectedFeeWei) with the fee read at the block the listing was read at, and the fee and escrow as its value
+  const fund = await w.provider.getTransaction(r.fundTx);
+  assert.deepEqual([...w.sa.interface.decodeFunctionData('fund', fund.data)], [r.listingId, LISTING_FEE_WEI]);
+  assert.equal(fund.value, LISTING_FEE_WEI + TOP);
+  // both transactions and the id are in the folder
+  const state = readState(dir).open;
+  assert.deepEqual([state.stage, state.listingId, state.listTx.hash, state.fundTx.hash], ['opened', String(r.listingId), r.listTx, r.fundTx]);
+  assert.equal(signer.signed.transactions.length, 2);
+  // run again, --yes or not: the listing is open, and nothing is signed or sent
+  for (const acknowledge of [true, false]) {
+    const again = await makerOf(w, api, { signer }).open({ listingDir: dir, acknowledge });
+    assert.deepEqual([again.listingId, again.state], [r.listingId, 'Open']);
+  }
+  assert.equal(signer.signed.transactions.length, 2);
+  assert.deepEqual(await chain(), after_);
+});
+
+test('a wallet that already lists this version gets that listing named, and no second one', async () => {
+  const dir = await readyDir();
+  const list = readState(dir, 'list.json');
+  // the same version, listed from elsewhere: the page, say
+  await (await w.sa.connect(w.maker).list(list.params, list.listingCid, list.disputeCid, list.knownIssueIds)).wait();
+  const there = await chain();
+  const signer = recordingSigner(w);
+  await assert.rejects(makerOf(w, api, { signer }).open({ listingDir: dir, acknowledge: true }), (e) => e.code === 'ALREADY_LISTED' && e.message.includes(`Listing ${there.listings}`) && e.message.includes('Listed'));
+  assert.deepEqual(signer.signed.transactions, []);
+  assert.deepEqual(await chain(), there);
+});
+
+test('a run that stops at any point goes on from what the folder holds: one listing and one payment, whatever it was doing', async () => {
+  assert.deepEqual(MAKER_STEPS.open, ['open:list-signed', 'open:list-sent', 'open:listed', 'open:fund-signed', 'open:fund-sent', 'open:opened']);
+  for (const step of MAKER_STEPS.open) {
+    const dir = await readyDir();
+    const before_ = await chain();
+    const stop = (s) => {
+      if (s === step) throw new Error('stop');
+    };
+    await assert.rejects(makerOf(w, api, { onStep: stop }).open({ listingDir: dir, acknowledge: true }), /stop/, step);
+    // without --yes the run again signs and sends nothing, whatever is saved
+    const held = await chain();
+    const signer = recordingSigner(w);
+    const dry = makerOf(w, api, { signer }).open({ listingDir: dir });
+    // a payment the chain already has is read, which needs no --yes; anything short of it needs one
+    if (step === 'open:fund-sent' || step === 'open:opened') assert.equal((await dry).state, 'Open', step);
+    else await assert.rejects(dry, (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT', step);
+    assert.deepEqual(signer.signed.transactions, [], step);
+    assert.deepEqual(await chain(), held, step);
+    const r = await makerOf(w, api).open({ listingDir: dir, acknowledge: true });
+    const after_ = await chain();
+    assert.deepEqual([after_.listings, after_.nonce, after_.held], [before_.listings + 1n, before_.nonce + 2, before_.held + LISTING_FEE_WEI + TOP], `${step}: one list(), one fund()`);
+    const l = await w.sa.getListing(r.listingId);
+    assert.deepEqual([r.listingId, l.state, l.escrowWei], [after_.listings, 1n, TOP], step);
+    assert.equal(readState(dir).open.stage, 'opened', step);
+  }
+});
+
+test('the listing is read again before the payment: one opened from elsewhere is not paid a second time, and a fee that changed after the terms stops the run', async () => {
+  // opened by another run of the same wallet between this run's list() and its fund()
+  const dir = await readyDir();
+  const elsewhere = async (s) => {
+    if (s !== 'open:listed') return;
+    const id = await w.sa.listingCount();
+    await (await w.sa.connect(w.maker).fund(id, LISTING_FEE_WEI, { value: LISTING_FEE_WEI + TOP })).wait();
+  };
+  const signer = recordingSigner(w);
+  const r = await makerOf(w, api, { signer, onStep: elsewhere }).open({ listingDir: dir, acknowledge: true });
+  assert.deepEqual([r.state, r.fundTx], ['Open', null]);
+  assert.equal(signer.signed.transactions.length, 1, 'list() only: no fund() was signed');
+  assert.equal((await w.sa.getListing(r.listingId)).escrowWei, TOP, 'the escrow was paid once');
+  // the fee the terms named is the fee the payment is signed at, or nothing is signed
+  const dir2 = await readyDir();
+  const raise = async (s) => {
+    if (s === 'open:listed') await (await w.sa.setListingFee(2n * LISTING_FEE_WEI)).wait();
+  };
+  const signer2 = recordingSigner(w);
+  await assert.rejects(makerOf(w, api, { signer: signer2, onStep: raise }).open({ listingDir: dir2, acknowledge: true }), (e) => e.code === 'FEE_CHANGED' && e.message.includes('0.02 ETH'));
+  assert.equal(signer2.signed.transactions.length, 1);
+  const listed = await w.sa.getListing(await w.sa.listingCount());
+  assert.deepEqual([listed.state, listed.escrowWei], [0n, 0n], 'Listed, and nothing paid');
+  await (await w.sa.setListingFee(LISTING_FEE_WEI)).wait();
+  // a run again names the fee as it is now and opens that same listing
+  const done = await makerOf(w, api).open({ listingDir: dir2, acknowledge: true });
+  assert.deepEqual([done.listingId, done.state], [await w.sa.listingCount(), 'Open']);
+});
+
+test('open keeps the private half of the disclosure key out of what it prints and saves, and its JSON is the result alone', async () => {
+  const dir = await readyDir();
+  const identity = identityIn(dir);
+  const dry = await runCli(w, ['maker', 'open', dir], { extra: makerEnv(w, api) });
+  const done = await runCli(w, ['maker', 'open', dir, '--yes', '--json'], { extra: makerEnv(w, api) });
+  assert.deepEqual([dry.code, done.code], [3, 0], done.stderr);
+  const out = JSON.parse(done.stdout);
+  assert.deepEqual([out.state, out.listingId, out.feeWei, out.escrowWei], ['Open', String(await w.sa.listingCount()), String(LISTING_FEE_WEI), String(TOP)]);
+  assert.ok(ethers.isHexString(out.listTx, 32) && ethers.isHexString(out.fundTx, 32));
+  for (const text of [dry.stdout, dry.stderr, done.stdout, done.stderr, otherFiles(dir)]) {
+    assert.ok(!text.includes(identity));
+    assert.ok(!text.toLowerCase().includes(w.keyOf(1).slice(2).toLowerCase()));
+  }
+  const text = await runCli(w, ['maker', 'open', dir], { extra: makerEnv(w, api) });
+  assert.equal(text.code, 0, text.stderr);
+  assert.match(text.stdout, new RegExp(`Listing ${out.listingId} is open`));
+});

@@ -1,0 +1,310 @@
+// Node P50, issue #255: `maker request`. The listing page asks the site to build and sign a listing: a form, a wallet
+// in the browser, a key shown once. This is the same request from a folder, with the checks an agent would otherwise
+// have to trust the site for: the draft's key is the folder's, the site serves the tool's chain and contract, and the
+// wallet signs only a sign-in message the tool has built itself. The site here is helpers/listingApi.js.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { authMessageText } from '@verdikta/stake-attestation-shared/auth-message';
+
+import { MAKER_STEPS } from '../src/index.js';
+import { closeRpc, runCli } from './helpers/cli.js';
+import { SCAN_MARKER, iso, startListingApi } from './helpers/listingApi.js';
+import { KEY_FILE, KNOWN_ISSUES, identityIn, makeListingDir, makerEnv, makerOf, makerWallet, otherFiles, readDraft, readState, recordingSigner, stateFile, writeDraft } from './helpers/maker.js';
+import { allForms, codeReview, makeWorld } from './helpers/world.js';
+
+let w;
+let api;
+before(async () => {
+  w = await makeWorld();
+  api = await startListingApi(w);
+});
+after(async () => {
+  await api.close();
+  await closeRpc(w);
+  await w.close();
+});
+
+const routes = () => api.calls.map((c) => `${c.method} ${c.route.replace(/[0-9a-f]{32}/, ':id')}`);
+const saved = (dir) => fs.readdirSync(path.dirname(stateFile(dir))).filter((f) => !f.startsWith('.')).sort();
+const INVITED = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
+
+test('without --yes it prints what it would sign and send, exits 3, and nothing reaches the site or is saved', async () => {
+  api.reset();
+  const dir = await makeListingDir(w);
+  const signer = recordingSigner(w);
+  const notices = [];
+  await assert.rejects(makerOf(w, api, { signer, onNotice: (t) => notices.push(t) }).request({ listingDir: dir }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT' && e.exitCode === 3);
+  assert.deepEqual(api.calls, []);
+  assert.deepEqual(signer.signed, { messages: [], transactions: [] });
+  assert.deepEqual(saved(dir), [KEY_FILE], 'only the key is in the folder');
+  const said = notices.join('\n');
+  for (const part of [api.url, makerWallet(w).address, readDraft(dir).repo, readDraft(dir).baseCommit, readDraft(dir).stake.disclosureKey]) assert.ok(said.includes(part), part);
+  assert.match(said, /sign-in message/);
+  const cli = await runCli(w, ['maker', 'request', dir], { extra: makerEnv(w, api) });
+  assert.equal(cli.code, 3, cli.stderr);
+  assert.match(cli.stderr, /NEEDS_ACKNOWLEDGEMENT/);
+  assert.deepEqual(api.calls, []);
+});
+
+test('with --yes it asks the status, signs the challenge it rebuilt, sends the request once, waits for the build, and saves the report, both CIDs, the arguments of list() and the scan', async () => {
+  api.reset();
+  api.pending = 2;
+  const dir = await makeListingDir(w, { knownIssues: KNOWN_ISSUES, allowlist: [INVITED] });
+  const signer = recordingSigner(w);
+  const r = await makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true, wait: true });
+  assert.equal(r.status, 'ready');
+  assert.equal(r.pending, false);
+  assert.deepEqual(routes().slice(0, 3), ['GET /api/status', 'POST /api/listings/challenge', 'POST /api/listings'], 'the status first, then the challenge, then the request');
+  assert.equal(api.posts('/api/listings').length, 1);
+  assert.equal(api.accepted, 1, 'the site took the signature: shared\'s verifySiteRequest, as the signing job checks it');
+  // what was sent is the folder's draft, with this wallet as its maker
+  const { auth, ...body } = api.posts('/api/listings')[0].body;
+  assert.deepEqual(body, { spec: readDraft(dir), knownIssues: KNOWN_ISSUES, allowlist: [INVITED], maker: makerWallet(w).address });
+  assert.deepEqual(Object.keys(auth), ['nonce', 'signature']);
+  assert.deepEqual(readState(dir, 'request.json'), body);
+  // each message signed is one the tool built: the two sign-ins, for this request and this listing, for this wallet
+  const id = readState(dir).request.id;
+  assert.equal(signer.signed.messages.length, 2);
+  assert.match(signer.signed.messages[0], new RegExp(`\\nAction: list-version\\nResource: list-request:[0-9a-f]{64}\\nAddress: ${makerWallet(w).address}\\n`));
+  assert.match(signer.signed.messages[1], new RegExp(`\\nAction: read-scan\\nResource: listing:${id}\\nAddress: ${makerWallet(w).address}\\n`));
+  assert.deepEqual(signer.signed.transactions, [], 'request sends nothing to the chain');
+  // the answer, saved
+  const view = readState(dir, 'view.json');
+  assert.equal(view.id, id);
+  assert.deepEqual(readState(dir, 'validation-report.json'), view.validationReport);
+  assert.deepEqual(readState(dir, 'list.json'), view.list);
+  assert.equal(r.listingCid, view.list.listingCid);
+  assert.equal(r.disputeCid, view.list.disputeCid);
+  assert.ok(JSON.stringify(readState(dir, 'scan.json')).includes(SCAN_MARKER), 'the scan\'s findings, for this wallet');
+  assert.deepEqual(saved(dir), [KEY_FILE, 'list.json', 'request.json', 'scan.json', 'state.json', 'validation-report.json', 'view.json']);
+  for (const f of saved(dir)) assert.equal(fs.statSync(stateFile(dir, f)).mode & 0o777, 0o600, f);
+  // a run again has nothing to send or sign, --yes or not
+  const calls = api.calls.length;
+  const again = await makerOf(w, api, { signer }).request({ listingDir: dir });
+  assert.equal(again.status, 'ready');
+  assert.equal(api.calls.length, calls);
+  assert.equal(signer.signed.messages.length, 2);
+});
+
+test('a draft whose disclosure key is not the folder\'s is refused, naming both, before any network call', async () => {
+  api.reset();
+  const dir = await makeListingDir(w);
+  const mine = readDraft(dir).stake.disclosureKey;
+  const other = codeReview.generateDisclosureKeyPair();
+  const offline = { provider: new Proxy({}, { get: () => { throw new Error('the chain was asked'); } }) };
+  writeDraft(dir, { ...readDraft(dir), stake: { ...readDraft(dir).stake, disclosureKey: other.recipient } });
+  for (const verb of ['request', 'open']) {
+    await assert.rejects(makerOf(w, api, offline)[verb]({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DISCLOSURE_KEY_MISMATCH' && e.message.includes(other.recipient) && e.message.includes(mine), verb);
+  }
+  // a private key written where the public half goes is refused the same way, and never repeated
+  writeDraft(dir, { ...readDraft(dir), stake: { ...readDraft(dir).stake, disclosureKey: other.identity } });
+  await assert.rejects(makerOf(w, api, offline).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DISCLOSURE_KEY_MISMATCH' && !allForms(e).includes(other.identity));
+  // and a folder with no key says to make one
+  fs.rmSync(stateFile(dir, KEY_FILE));
+  await assert.rejects(makerOf(w, api, offline).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DISCLOSURE_KEY_MISSING');
+  assert.deepEqual(api.calls, []);
+});
+
+test('a site whose status names another contract, another chain or no deployment is refused before the challenge is asked: nothing is signed', async () => {
+  const dir = await makeListingDir(w);
+  for (const [status, code] of [
+    [{ chainId: 31337, contract: `0x${'22'.repeat(20)}` }, 200],
+    [{ chainId: 84532, contract: w.address }, 200],
+    [{ chainId: '31337' }, 200],
+    [{ error: 'CHAIN_NOT_CONFIGURED' }, 503],
+  ]) {
+    api.reset();
+    Object.assign(api, { status, statusCode: code });
+    const signer = recordingSigner(w);
+    await assert.rejects(makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_MISMATCH' && e.message.includes(w.address), JSON.stringify(status));
+    assert.deepEqual(routes(), ['GET /api/status']);
+    assert.deepEqual(signer.signed.messages, []);
+  }
+});
+
+test('a challenge whose text is not the one the tool builds from its own fields is never signed', async () => {
+  const dir = await makeListingDir(w);
+  const rebuilt = (c, over) => { const next = { ...c, ...over }; return { ...next, message: authMessageText(next) }; };
+  const cases = {
+    'another action, in the text alone': (c) => ({ ...c, message: c.message.replace('Action: list-version', 'Action: pin-dispute') }),
+    'another statement': (c) => ({ ...c, message: c.message.replace('Sign to ask the site', 'Sign to let the site') }),
+    'another request, text and field': (c) => rebuilt(c, { resource: `list-request:${'0'.repeat(64)}` }),
+    'another address, text and field': (c) => rebuilt(c, { address: w.hunterWallet.address }),
+    'a nonce in the text that is not the field': (c) => ({ ...c, message: c.message.replace(c.nonce, 'f'.repeat(32)) }),
+    'a line added': (c) => ({ ...c, message: `${c.message}\nChain ID: 1` }),
+    'a nonce that could add a line': (c) => rebuilt(c, { nonce: `${c.nonce}\nAction: pin-dispute` }),
+    'expired already': (c) => rebuilt(c, { issuedAt: iso(Date.now() - 3600000), expiresAt: iso(Date.now() - 3000000) }),
+    'issued in the future': (c) => rebuilt(c, { issuedAt: iso(Date.now() + 3600000), expiresAt: iso(Date.now() + 3900000) }),
+    'good for a month': (c) => rebuilt(c, { expiresAt: iso(Date.now() + 30 * 86400000) }),
+    'no message': ({ message: _m, ...c }) => c,
+  };
+  for (const [name, tamper] of Object.entries(cases)) {
+    api.reset();
+    api.tamper = tamper;
+    const signer = recordingSigner(w);
+    await assert.rejects(makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SIGN_IN_MISMATCH', name);
+    assert.deepEqual(signer.signed.messages, [], name);
+    assert.equal(api.posts('/api/listings').length, 0, name);
+    assert.equal(fs.existsSync(stateFile(dir)), false, `${name}: nothing was saved`);
+  }
+});
+
+test('the scan\'s sign-in is held the same way: a challenge for another listing is not signed, the listing stays saved, and a run again reads the scan', async () => {
+  api.reset();
+  api.tamper = (c) => (c.action === 'read-scan' ? { ...c, resource: `listing:${'ab'.repeat(16)}`, message: authMessageText({ ...c, resource: `listing:${'ab'.repeat(16)}` }) } : c);
+  const dir = await makeListingDir(w);
+  const signer = recordingSigner(w);
+  await assert.rejects(makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true, wait: true }), (e) => e.code === 'SIGN_IN_MISMATCH');
+  assert.equal(signer.signed.messages.length, 1, 'the request\'s sign-in only');
+  assert.equal(readState(dir).request.stage, 'ready');
+  assert.equal(fs.existsSync(stateFile(dir, 'scan.json')), false);
+  // without --yes a run again says the scan needs a sign-in, and signs nothing
+  await assert.rejects(makerOf(w, api, { signer }).request({ listingDir: dir }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
+  assert.equal(signer.signed.messages.length, 1);
+  api.tamper = null;
+  const r = await makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true });
+  assert.equal(r.status, 'ready');
+  assert.equal(api.posts('/api/listings').length, 1, 'no second request');
+  assert.ok(JSON.stringify(readState(dir, 'scan.json')).includes(SCAN_MARKER));
+});
+
+test('a refused or failed request says the site\'s code and issues and changes nothing else: the folder can request again', async () => {
+  const dir = await makeListingDir(w);
+  const draftBytes = fs.readFileSync(path.join(dir, 'code_review.json'));
+  const keyBytes = fs.readFileSync(stateFile(dir, KEY_FILE));
+  const asItWas = (label) => {
+    assert.ok(fs.readFileSync(path.join(dir, 'code_review.json')).equals(draftBytes), label);
+    assert.ok(fs.readFileSync(stateFile(dir, KEY_FILE)).equals(keyBytes), label);
+    for (const f of ['view.json', 'list.json', 'validation-report.json', 'scan.json']) assert.equal(fs.existsSync(stateFile(dir, f)), false, `${label}: ${f}`);
+    assert.equal(fs.existsSync(stateFile(dir)) ? readState(dir).request : null, null, `${label}: no request is saved`);
+  };
+  // the request itself is refused, before anything is signed: 400 with the issues
+  api.reset();
+  api.invalid = [{ code: 'SPEC_INVALID', path: '/spec/stake/bondWei', detail: 'STAKE_BOND_INVALID: the bond is not a wei amount' }];
+  const signer = recordingSigner(w);
+  const invalid = await makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true });
+  assert.deepEqual([invalid.status, invalid.code, invalid.issues], ['invalid', 'LISTING_REQUEST_INVALID', api.invalid]);
+  assert.deepEqual(signer.signed.messages, []);
+  asItWas('invalid');
+  // the builder refuses it: the report's refusals
+  api.reset();
+  api.outcome = 'refused';
+  const refused = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true });
+  assert.equal(refused.status, 'refused');
+  assert.deepEqual(refused.issues, [{ code: 'BUILD_FAILED', path: 'build', detail: 'forge build exited 1' }]);
+  asItWas('refused');
+  // and the CLI says so, by code, exit 1; --json holds the same
+  const cli = await runCli(w, ['maker', 'request', dir, '--yes', '--wait'], { extra: makerEnv(w, api) });
+  assert.equal(cli.code, 1, cli.stderr);
+  assert.match(cli.stdout, /refused/);
+  assert.match(cli.stdout, /BUILD_FAILED build: forge build exited 1/);
+  asItWas('refused, from the CLI');
+  // the build fails on the site's side
+  api.reset();
+  api.outcome = 'error';
+  const json = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--json'], { extra: makerEnv(w, api) });
+  assert.equal(json.code, 1, json.stderr);
+  const failed = JSON.parse(json.stdout);
+  assert.deepEqual([failed.status, failed.code, failed.issues], ['error', 'PIN_FAILED', [{ code: 'PIN_FAILED', path: '', detail: 'the kubo backend failed' }]]);
+  asItWas('error');
+  // and the same folder requests again
+  api.reset();
+  assert.equal((await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true })).status, 'ready');
+});
+
+test('a run that stops at any point goes on from what the folder holds: the site takes one request, and the same answer is saved', async () => {
+  assert.deepEqual(MAKER_STEPS.request, ['request:signed', 'request:sent', 'request:ready', 'request:scan-saved']);
+  for (const step of MAKER_STEPS.request) {
+    api.reset();
+    const dir = await makeListingDir(w);
+    const seen = [];
+    const stop = (s) => {
+      seen.push(s);
+      if (s === step) throw new Error('stop');
+    };
+    await assert.rejects(makerOf(w, api, { onStep: stop }).request({ listingDir: dir, acknowledge: true, wait: true }), /stop/, step);
+    assert.deepEqual(seen, MAKER_STEPS.request.slice(0, MAKER_STEPS.request.indexOf(step) + 1), step);
+    const r = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true });
+    assert.equal(r.status, 'ready', step);
+    assert.equal(api.posts('/api/listings').length, 1, `${step}: one request`);
+    assert.equal(api.accepted, 1, step);
+    assert.equal(api.posts('/api/listings/challenge').length, 1, `${step}: one challenge`);
+    assert.ok(JSON.stringify(readState(dir, 'scan.json')).includes(SCAN_MARKER), step);
+  }
+});
+
+test('a request whose answer never arrived is sent again with the same sign-in, which the site takes once: no second build from one signature', async () => {
+  api.reset();
+  api.dropAnswer = true;
+  const dir = await makeListingDir(w);
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE');
+  assert.equal(readState(dir).request.stage, 'signed');
+  api.dropAnswer = false;
+  // the site took it the first time, so the same sign-in is refused: the tool says so, and sends no new one in this run
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'REQUEST_NOT_TAKEN');
+  assert.equal(api.accepted, 1);
+  assert.equal(api.posts('/api/listings/challenge').length, 1, 'no new challenge was asked');
+  assert.equal(readState(dir).request, null);
+});
+
+test('a build that is not over ends with the tool\'s still-pending code; a run again goes on from the saved id and sends no second request', async () => {
+  api.reset();
+  api.pending = 1000;
+  const dir = await makeListingDir(w);
+  const first = await makerOf(w, api).request({ listingDir: dir, acknowledge: true });
+  assert.deepEqual([first.status, first.pending], ['building', true]);
+  const waited = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 30 });
+  assert.equal(waited.pending, true);
+  const cli = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--max-wait-ms', '20'], { extra: makerEnv(w, api) });
+  assert.equal(cli.code, 4, cli.stderr);
+  assert.match(cli.stdout, /building/);
+  // the site forgets the listing (its listings are in memory): the tool says so, and the folder can request again
+  const lost = readState(dir).request.id;
+  api.listings.delete(lost);
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'LISTING_LOST');
+  assert.equal(readState(dir).request, null);
+  assert.equal(api.posts('/api/listings').length, 1, 'one request in all of it');
+});
+
+test('a contract listing: deployment_proof.json goes with the request as it is', async () => {
+  api.reset();
+  const proof = { signer: w.signers[2].address, signature: `0x${'1b'.repeat(65)}` };
+  const dir = await makeListingDir(w, { draft: { artifact: { kind: 'contract', address: '0x5F2a00000000000000000000000000000000c0DE', chainId: 8453 } }, deploymentProof: proof });
+  const r = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true });
+  assert.equal(r.status, 'ready');
+  assert.deepEqual(api.posts('/api/listings')[0].body.deploymentProof, proof);
+  assert.deepEqual(api.posts('/api/listings/challenge')[0].body.deploymentProof, proof);
+});
+
+test('the private half of the disclosure key is in no output, no error, no JSON and no file of the folder but its own', async () => {
+  api.reset();
+  const dir = await makeListingDir(w);
+  const identity = identityIn(dir);
+  const outs = [];
+  const dry = await runCli(w, ['maker', 'request', dir], { extra: makerEnv(w, api) });
+  const done = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--json'], { extra: makerEnv(w, api) });
+  const again = await runCli(w, ['maker', 'request', dir, '--yes'], { extra: makerEnv(w, api) });
+  assert.deepEqual([dry.code, done.code, again.code], [3, 0, 0], `${done.stderr}${again.stderr}`);
+  outs.push(dry.stdout, dry.stderr, done.stdout, done.stderr, again.stdout, again.stderr);
+  for (const c of api.calls) outs.push(JSON.stringify(c.body));
+  const walletKey = w.keyOf(1).slice(2);
+  for (const text of [...outs, otherFiles(dir)]) {
+    assert.ok(!text.includes(identity));
+    assert.ok(!text.toLowerCase().includes(walletKey.toLowerCase()), 'nor the wallet key');
+  }
+  assert.match(again.stdout, /ready/);
+});
+
+test('the site is a setting: --site or VERDIKTA_SITE_URL, https or this machine', async () => {
+  const dir = await makeListingDir(w);
+  api.reset();
+  const flag = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--site', api.url], { extra: { VERDIKTA_WALLET_KEY: w.keyOf(1), VERDIKTA_SITE_URL: 'http://127.0.0.1:9' } });
+  assert.equal(flag.code, 0, flag.stderr);
+  for (const site of ['http://example.invalid', 'ftp://127.0.0.1/x', 'not a url']) {
+    const res = await runCli(w, ['maker', 'request', dir, '--yes', '--site', site], { extra: { VERDIKTA_WALLET_KEY: w.keyOf(1) } });
+    assert.equal(res.code, 2, site);
+    assert.match(res.stderr, /the site is an https URL, or http on this machine/);
+  }
+});

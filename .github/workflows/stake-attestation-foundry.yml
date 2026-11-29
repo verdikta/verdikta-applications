@@ -70,7 +70,7 @@ jobs:
           forge build
           forge test
 
-      - name: With no network, a scratch copy of the committed files (each build timed, a proof's build held to what it compiles, the suite three times)
+      - name: With no network, a scratch copy of the committed files, built in one folder and run in another (each build timed, the move and a proof's build held to what they compile, the suite three times)
         run: |
           set -euo pipefail
           # A network namespace of its own, with no interface up, as this user.

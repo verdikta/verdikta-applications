@@ -8,13 +8,13 @@
 //
 //   cold build     forge build, from nothing: what a listing's setup does once, when its image is built
 //   moved build    forge build after the whole tree, output and cache with it, is moved to another folder. It
-//                  must rewrite no artifact below: forge v1.8.5 discards a cache whose remappings, which it
-//                  keeps as absolute paths, are not the project's, so this layout has none
+//                  must write no artifact again, of a contract or a test: forge v1.8.5 discards a cache whose
+//                  remappings, which it keeps as absolute paths, are not the project's, so this layout has none
 //   proof build    forge build after adding one test file that uses the base (ci/probe/ProofProbe.t.sol), as a
 //                  claim's build does. It must write the probe's artifact and must not rewrite the artifact of
 //                  StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens, EvaluationWallet or
 //                  MockVerdiktaAggregator: a rewritten one means the proof made forge compile a contract again
-//   warm build     forge build with nothing changed; it must rewrite none of them either
+//   warm build     forge build with nothing changed; it must write no artifact again
 //   suite          forge test, then twice more: every test must pass on all three runs, with --fuzz-seed
 //   fix build      forge build after a change to StakeAttestation.sol, as a claim that carries a fix does. It
 //                  must rewrite StakeAttestation's artifact (or nothing was measured)
@@ -77,28 +77,34 @@ function main() {
       }
       return r.stdout;
     };
-    const artifact = (name, file = `${name}.sol`) => path.join(dir, OUT, file, `${name}.json`);
-    const stamps = () => Object.fromEntries(BUILT.map((name) => [name, String(fs.statSync(artifact(name), { bigint: true }).mtimeNs)]));
-    const rewritten = (before) => { const now = stamps(); return BUILT.filter((name) => now[name] !== before[name]); };
+    // Artifacts by their path under forge's out folder, with the time each was last written.
+    const out = () => path.join(dir, OUT);
+    const artifact = (name, file = `${name}.sol`) => path.join(file, `${name}.json`);
+    const every = (d = out()) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'build-info' ? [] : every(path.join(d, e.name))) : [path.relative(out(), path.join(d, e.name))]));
+    const stamp = (file) => String(fs.statSync(path.join(out(), file), { bigint: true }).mtimeNs);
+    const stamps = (files) => Object.fromEntries(files.map((file) => [file, stamp(file)]));
+    const rewritten = (before) => Object.keys(before).filter((file) => stamp(file) !== before[file]).map((file) => path.basename(file, '.json'));
+    const contracts = BUILT.map((name) => artifact(name));
 
     forge('cold build', ['build']);
-    let before = stamps();
+    let before = stamps(every());
 
     // The move: fs.renameSync keeps every file's modification time, so a rewritten artifact is forge's doing.
     fs.mkdirSync(path.join(top, 'sandbox'));
     fs.renameSync(dir, path.join(top, 'sandbox', 'work'));
     dir = path.join(top, 'sandbox', 'work');
     forge('moved build', ['build']);
-    if (rewritten(before).length) problems.push(`the build in another folder compiled again: ${rewritten(before).join(', ')}`);
+    if (rewritten(before).length) problems.push(`the build in another folder wrote ${rewritten(before).length} of ${Object.keys(before).length} artifacts again: ${rewritten(before).slice(0, 8).join(', ')}`);
 
+    before = stamps(contracts);
     fs.copyFileSync(path.join(__dirname, 'probe', PROBE), path.join(dir, 'stake-attestation/onchain/foundry/test', PROBE));
     forge('proof build', ['build']);
-    if (!fs.existsSync(artifact('ProofProbeTest', PROBE))) problems.push('the proof build wrote no artifact for the probe');
+    if (!fs.existsSync(path.join(out(), artifact('ProofProbeTest', PROBE)))) problems.push('the proof build wrote no artifact for the probe');
     if (rewritten(before).length) problems.push(`the proof build compiled again: ${rewritten(before).join(', ')}`);
 
-    before = stamps();
+    before = stamps(every());
     forge('warm build', ['build']);
-    if (rewritten(before).length) problems.push(`the build with nothing changed compiled again: ${rewritten(before).join(', ')}`);
+    if (rewritten(before).length) problems.push(`the build with nothing changed wrote ${rewritten(before).length} artifacts again: ${rewritten(before).slice(0, 8).join(', ')}`);
 
     // The suite, the probe's test with it, three times.
     const seed = o.fuzzSeed ? ['--fuzz-seed', o.fuzzSeed] : [];
@@ -114,7 +120,7 @@ function main() {
     for (const r of runs) if (Object.keys(r).length !== tests.length) problems.push('the three runs did not run the same tests');
     console.log(`suite: ${tests.length} tests (the probe's included), each on three runs${seed.length ? ` with --fuzz-seed ${o.fuzzSeed}` : ''}`);
 
-    before = stamps();
+    before = stamps(contracts);
     fs.appendFileSync(path.join(dir, FIXED), '\n// a change, as a fix makes one\n');
     forge('fix build', ['build']);
     const again = rewritten(before);
@@ -126,7 +132,7 @@ function main() {
     fs.rmSync(top, { recursive: true, force: true });
   }
   for (const p of problems) console.log(`PROBLEM: ${p}`);
-  console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : 'OK: a moved tree builds warm, a proof compiles no contract again, and every test passed three times');
+  console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : 'OK: a moved tree builds nothing again, a proof compiles no contract again, and every test passed three times');
   return problems.length ? 1 : 0;
 }
 

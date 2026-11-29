@@ -105,16 +105,17 @@ function main() {
     if (rewritten(before).length) problems.push(`the build with nothing changed wrote ${rewritten(before).length} artifacts again: ${rewritten(before).slice(0, 8).join(', ')}`);
 
     // The suite, three times. What must run is read from the test files, the probe's now with them: a run
-    // that lost a suite or a test is not a passing run, however often it repeats.
+    // that lost a suite or a test is not a passing run, however often it repeats. A test is `test...()` with
+    // no parameter: one given a parameter is a fuzz test, which this suite has none of, and is not counted.
     const declared = (d = path.join(dir, TESTS)) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? declared(path.join(d, e.name))
-      : e.name.endsWith('.t.sol') ? [...fs.readFileSync(path.join(d, e.name), 'utf8').matchAll(/\bfunction\s+(test\w*)\s*\(/g)].map((m) => `${path.relative(dir, path.join(d, e.name))} ${m[1]}`) : []));
+      : e.name.endsWith('.t.sol') ? [...fs.readFileSync(path.join(d, e.name), 'utf8').matchAll(/\bfunction\s+(test\w*)\s*\(\s*\)/g)].map((m) => `${path.relative(dir, path.join(d, e.name))} ${m[1]}()`) : []));
     const tests = declared().sort();
     const counted = Object.fromEntries(Object.keys(SUITE).map((file) => [file, tests.filter((t) => path.basename(t.split(' ')[0]) === file).length]));
     if (JSON.stringify(counted) !== JSON.stringify(SUITE) || tests.length !== Object.values(SUITE).reduce((a, b) => a + b, 0)) problems.push(`the test files declare ${JSON.stringify(counted)} (${tests.length} tests); SUITE has ${JSON.stringify(SUITE)}`);
     const seed = o.fuzzSeed ? ['--fuzz-seed', o.fuzzSeed] : [];
     for (let run = 1; run <= 3; run++) {
       const results = JSON.parse(forge(run === 1 ? 'suite' : null, ['test', '--json', ...seed]));
-      const ran = Object.entries(results).flatMap(([suite, r]) => Object.entries(r.test_results).map(([test, t]) => [`${suite.split(':')[0]} ${test.replace(/\(.*$/, '')}`, t.status]));
+      const ran = Object.entries(results).flatMap(([suite, r]) => Object.entries(r.test_results).map(([test, t]) => [`${suite.split(':')[0]} ${test}`, t.status]));
       for (const [test, status] of ran) if (status !== 'Success') problems.push(`run ${run}: ${test} is ${status}`);
       const names = ran.map(([test]) => test).sort();
       if (names.join('\n') !== tests.join('\n')) problems.push(`run ${run} ran ${names.length} tests, the test files declare ${tests.length}: ${[...names.filter((t) => !tests.includes(t)), ...tests.filter((t) => !names.includes(t))].slice(0, 6).join(', ')}`);

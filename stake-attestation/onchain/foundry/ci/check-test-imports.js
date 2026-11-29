@@ -29,7 +29,7 @@ const ONCHAIN = path.resolve(__dirname, '../..');
 const ROOT = path.resolve(ONCHAIN, '../..');
 const CONTRACTS = path.join(ONCHAIN, 'contracts') + path.sep;
 const ALLOWED = [path.join(ONCHAIN, 'contracts/interfaces') + path.sep, path.join(ONCHAIN, 'foundry/lib') + path.sep];
-const VM_ALLOWED = new Set(['computeCreateAddress', 'deal', 'expectCall', 'expectEmit', 'expectRevert', 'getBlockTimestamp', 'getCode', 'getDeployedCode', 'label', 'parseJsonTypeArray', 'prank', 'readDir', 'readFile', 'readFileBinary', 'startPrank', 'stopPrank', 'toString', 'warp']);
+const VM_ALLOWED = new Set(['computeCreateAddress', 'deal', 'expectCall', 'expectEmit', 'expectRevert', 'getBlockTimestamp', 'getCode', 'getDeployedCode', 'getNonce', 'label', 'load', 'parseJsonTypeArray', 'prank', 'readDir', 'readFile', 'readFileBinary', 'startPrank', 'stopPrank', 'toString', 'warp']);
 // From the vendored Vm.sol and StdCheats.sol: what puts code or storage where no transaction did, or answers for a contract.
 const WRITERS = /\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs|cloneAccount|mockCall\w*|mockFunction|resetNonce|setNonce\w*)\s*\(|\b(?:deployCodeTo|destroyAccount|dealERC721|dealERC1155|expectAndMockCall|stdstore|stdStorage|StdStorage)\b/;
 
@@ -37,15 +37,14 @@ const WRITERS = /\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs|c
 function stateWrites(text) {
   const out = [...text.matchAll(/\bvm\s*\.\s*(\w+)/g)].filter((m) => !VM_ALLOWED.has(m[1])).map((m) => `vm.${m[1]}`);
   if (WRITERS.test(text)) out.push(WRITERS.exec(text)[0].trim());
-  // deal(to, give) gives ETH, with vm. in front or not; deal(token, to, give) writes the token's storage.
+  // deal(to, give) gives ETH, with vm. in front or not; deal(token, to, give) writes the token's storage. The
+  // arguments are counted, positional or named ({to: ..., give: ...}).
   for (const m of text.matchAll(/\bdeal\s*\(/g)) {
-    let depth = 1;
-    let commas = 0;
-    for (let i = m.index + m[0].length; i < text.length && depth > 0; i++) {
-      if ('([{'.includes(text[i])) depth++;
-      else if (')]}'.includes(text[i])) depth--;
-      else if (text[i] === ',' && depth === 1) commas++;
-    }
+    let end = m.index + m[0].length;
+    for (let depth = 1; end < text.length && depth > 0; end++) depth += '([{'.includes(text[end]) ? 1 : ')]}'.includes(text[end]) ? -1 : 0;
+    const args = text.slice(m.index + m[0].length, end - 1).trim().replace(/^\{([\s\S]*)\}$/, '$1');
+    let depth = 0;
+    const commas = [...args].filter((c) => { depth += '([{'.includes(c) ? 1 : ')]}'.includes(c) ? -1 : 0; return c === ',' && depth === 0; }).length;
     if (commas > 1) out.push('deal with a token');
   }
   return [...new Set(out)];

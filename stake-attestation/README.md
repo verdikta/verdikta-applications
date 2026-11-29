@@ -467,7 +467,8 @@ applications here keep git's defaults.
 
 **To update a vendored file**, replace it with its upstream's bytes, record its SHA-256 and the new source in
 `vendored.json` (for OpenZeppelin, the version `onchain/package-lock.json` locks: update the lock first), then
-run `check-vendored-sources.js --installed --upstream`, `forge test` and `compare-bytecode.js`. A contract that
+run, at the repository root, `node stake-attestation/onchain/foundry/ci/check-vendored-sources.js --installed
+--upstream`, `forge test` and `node stake-attestation/onchain/foundry/ci/compare-bytecode.js`. A contract that
 imports a new OpenZeppelin file needs it vendored: the comparison fails on a source forge did not compile.
 
 ### The listing's fields

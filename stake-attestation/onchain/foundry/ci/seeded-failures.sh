@@ -191,6 +191,8 @@ ln -s nowhere.sol "$tree/foundry/ci/probe/Gone.t.sol"
 expect 1 "^PROBLEM: .*foundry/ci/probe/Gone.t.sol is a symbolic link" "a probe that is a link to nothing" node "$here/check-test-imports.js" --root "$tmp/tree"
 ln -sfn ../../../contracts/StakeAttestation.sol "$tree/foundry/ci/probe/Gone.t.sol"
 expect 1 "^FAIL: 1 problem\(s\)\$" "a probe that is a link to StakeAttestation.sol: it is not read" node "$here/check-test-imports.js" --root "$tmp/tree"
+rm "$tree/foundry/ci/probe/Gone.t.sol" && mv "$tmp/tree/foundry.toml" "$tmp/tree/real.toml" && ln -s real.toml "$tmp/tree/foundry.toml"
+expect 1 "^PROBLEM: foundry.toml is a symbolic link" "foundry.toml as a link: its include paths are not read through it" node "$here/check-test-imports.js" --root "$tmp/tree"
 ln -s "$onchain/contracts/StakeAttestation.sol" "$tmp/With.t.sol"
 expect 1 "^FAIL: 1 problem\(s\)\$" "a --with file that is a link to StakeAttestation.sol: it is not read" node "$here/check-test-imports.js" --with "$tmp/With.t.sol"
 

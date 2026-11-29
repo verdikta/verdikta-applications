@@ -2101,31 +2101,36 @@ test('node P49: each step says whether a tool verb does it: none does today, and
   for (const fn of ['reveal', 'disclose', 'finalize']) assert.ok(sendsIn(toolSources(), fn) >= 1, fn);
   // a settle and a withdrawal are sent once each by the hunter's `claim`: the count a step that says none is held to
   for (const [fn, times] of Object.entries(HUNTER_SENDS)) assert.equal(sendsIn(toolSrc('claim.js'), fn), times, fn);
-  // and a step that still said none would be found, that step and no other: by a call of the contract sent, a
-  // request to one of the maker's routes, a key pair made, a proof decrypted, or a command that no step names
-  const src = toolSources();
+  // The cases below run on a guide, a source and a command list of the test's own, so they stay as they are on the
+  // day a step of the real guide gets its command: every step says none, and the source sends what the hunter's does
+  const head = 'No tool yet. `verdikta-attest` is the hunter\'s: it has no command for a maker.';
+  const guide = `${PART_TWO}${head} Each step ends with a line "Tool:" that says so; a step that gets a command will name it there.\n${STEPS.map(([n]) => `\nM${n}. A step.\n    Tool: none yet.\n`).join('')}`;
+  const src = Object.entries(HUNTER_SENDS).map(([fn, times]) => `await send(ctx, '${fn}', []);\n`.repeat(times)).join('');
+  assert.deepEqual(toolProblems(guide, src, HUNTER_COMMANDS), []);
+  // a step that still said none would be found, that step and no other: by a call of the contract sent, a request to
+  // one of the maker's routes, a key pair made, a proof decrypted, or a command that no step names
   for (const [found, grown, cli] of [
-    [['M8', 'M16'], `${src}\nconst data = ctx.encode('fund', [listingId, fee]);`, commands()],
-    [['M13'], `${src}\nawait send(ctx, 'hold', [listingId]);`, commands()],
-    [['M14', 'M15'], `${src}\nawait send(ctx, 'recoverLeftoverEth', [wallet]);`, commands()],
-    [['M14'], `${src}\nif (maker) await send(ctx, 'settle', [claimId]);`, commands()],
-    [['M17'], `${src}\nif (maker) await send(ctx, 'withdraw', []);`, commands()],
-    [['M4'], `${src}\nawait post('/api/listings/deployment-message', body);`, commands()],
-    [['M5'], `${src}\nawait post('/api/listings/challenge', body);`, commands()],
-    [['M5'], `${src}\nawait post('/api/listings', { ...body, auth });`, commands()],
-    [['M5'], `${src}\nconst view = await get(\`/api/listings/\${id}\`);`, commands()],
-    [['M6'], `${src}\nawait post(\`/api/listings/\${id}/scan/challenge\`, {});`, commands()],
-    [['M14'], `${src}\nawait post(\`/api/claims/\${claimId}/dispute-statement\`, body);`, commands()],
-    [['M2'], `${src}\nconst pair = generateDisclosureKeyPair();`, commands()],
-    [['M10'], `${src}\nconst plain = decryptDisclosure(ciphertext, identity);`, commands()],
-    [['the CLI'], src, [...commands(), 'maker']],
-  ]) assert.deepEqual([...new Set(toolProblems(agents(), grown, cli).map((p) => /^(M\d+|the CLI) /.exec(p)[1]))], found, grown.slice(src.length));
+    [['M8', 'M16'], `${src}\nconst data = ctx.encode('fund', [listingId, fee]);`, HUNTER_COMMANDS],
+    [['M13'], `${src}\nawait send(ctx, 'hold', [listingId]);`, HUNTER_COMMANDS],
+    [['M14', 'M15'], `${src}\nawait send(ctx, 'recoverLeftoverEth', [wallet]);`, HUNTER_COMMANDS],
+    [['M14'], `${src}\nif (maker) await send(ctx, 'settle', [claimId]);`, HUNTER_COMMANDS],
+    [['M17'], `${src}\nif (maker) await send(ctx, 'withdraw', []);`, HUNTER_COMMANDS],
+    [['M4'], `${src}\nawait post('/api/listings/deployment-message', body);`, HUNTER_COMMANDS],
+    [['M5'], `${src}\nawait post('/api/listings/challenge', body);`, HUNTER_COMMANDS],
+    [['M5'], `${src}\nawait post('/api/listings', { ...body, auth });`, HUNTER_COMMANDS],
+    [['M5'], `${src}\nconst view = await get(\`/api/listings/\${id}\`);`, HUNTER_COMMANDS],
+    [['M6'], `${src}\nawait post(\`/api/listings/\${id}/scan/challenge\`, {});`, HUNTER_COMMANDS],
+    [['M14'], `${src}\nawait post(\`/api/claims/\${claimId}/dispute-statement\`, body);`, HUNTER_COMMANDS],
+    [['M2'], `${src}\nconst pair = generateDisclosureKeyPair();`, HUNTER_COMMANDS],
+    [['M10'], `${src}\nconst plain = decryptDisclosure(ciphertext, identity);`, HUNTER_COMMANDS],
+    [['the CLI'], src, [...HUNTER_COMMANDS, 'maker']],
+  ]) assert.deepEqual([...new Set(toolProblems(guide, grown, cli).map((p) => /^(M\d+|the CLI) /.exec(p)[1]))], found, grown.slice(src.length));
   // a maker's command that sends a second settle is no problem once M14's Tool line names it and the head says so
   const second = `${src}\nif (maker) await send(ctx, 'settle', [claimId]);`;
-  const named = agents().replace(/(\nM14\. [\s\S]*?\n {4}Tool: )none yet\./, '$1`verdikta-attest maker settle <claimId>`.');
-  assert.notEqual(named, agents());
-  assert.deepEqual(toolProblems(named, second, [...commands(), 'maker']), ['the head of Part 2 says that no command is a maker\'s, exactly while every step says none']);
-  assert.deepEqual(toolProblems(named.replace('No tool yet. `verdikta-attest` is the hunter\'s: it has no command for a maker.', 'One step has a command.'), second, [...commands(), 'maker']), []);
+  const named = guide.replace('\nM14. A step.\n    Tool: none yet.', '\nM14. A step.\n    Tool: `verdikta-attest maker settle <claimId>`.');
+  assert.notEqual(named, guide);
+  assert.deepEqual(toolProblems(named, second, [...HUNTER_COMMANDS, 'maker']), ['the head of Part 2 says that no command is a maker\'s, exactly while every step says none']);
+  assert.deepEqual(toolProblems(named.replace(head, 'One step has a command.'), second, [...HUNTER_COMMANDS, 'maker']), []);
 });
 
 /** Criterion 8: the index links the guide for both parts and lists the maker's routes, each the server's. */

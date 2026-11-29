@@ -36,6 +36,26 @@ cp -R "$onchain/foundry/lib" "$tmp/lib"
 printf ' ' >> "$tmp/lib/@openzeppelin/contracts/access/Ownable.sol"
 expect 1 "^PROBLEM: @openzeppelin/contracts/access/Ownable.sol: sha256 " "one byte added to a vendored file" node "$here/check-vendored-sources.js" --lib "$tmp/lib"
 
+# The same file with its record in vendored.json rewritten to match: a new hash alone, then with a `from` that
+# climbs out of the installed package to the file itself, then listed under another source.
+relisted() { # relisted NAME EDIT: a copy of lib; EDIT is JavaScript over f, Ownable.sol's entry
+  cp -R "$onchain/foundry/lib" "$tmp/$1"
+  node -e '
+    const fs = require("fs"), path = require("path"), [lib, onchain, edit] = process.argv.slice(1);
+    const manifest = JSON.parse(fs.readFileSync(path.join(lib, "vendored.json"), "utf8"));
+    const f = manifest.files.find((x) => x.path === "@openzeppelin/contracts/access/Ownable.sol"), file = path.join(lib, f.path);
+    const changed = () => { fs.appendFileSync(file, " "); f.sha256 = "0x" + require("crypto").createHash("sha256").update(fs.readFileSync(file)).digest("hex"); };
+    eval(edit);
+    fs.writeFileSync(path.join(lib, "vendored.json"), JSON.stringify(manifest));
+  ' "$tmp/$1" "$onchain" "$2"
+}
+relisted lib-hash 'changed()'
+expect 1 "^PROBLEM: @openzeppelin/contracts/access/Ownable.sol differs from the installed " "a vendored file changed, with its new hash recorded" node "$here/check-vendored-sources.js" --lib "$tmp/lib-hash" --installed
+relisted lib-from 'changed(); f.from = "package/" + path.relative(path.join(onchain, "node_modules/@openzeppelin/contracts"), file)'
+expect 1 "^PROBLEM: @openzeppelin/contracts/access/Ownable.sol: source openzeppelin, from package/\.\./" "the same, with a from that climbs out to the file itself" node "$here/check-vendored-sources.js" --lib "$tmp/lib-from" --installed
+relisted lib-source 'f.source = "forge-std"; f.from = "src/access/Ownable.sol"'
+expect 1 "^PROBLEM: @openzeppelin/contracts/access/Ownable.sol: source forge-std, from src/" "a file listed under another source than its folder's" node "$here/check-vendored-sources.js" --lib "$tmp/lib-source"
+
 # A release name that is a branch upstream, not a tag: a local repository stands for forge-std's, holding the
 # vendored files in one commit under a branch of the tag's name, and then under the tag itself.
 tag="$(node -e '
@@ -44,25 +64,29 @@ tag="$(node -e '
   const manifest = JSON.parse(fs.readFileSync(path.join(lib, "vendored.json"), "utf8"));
   manifest.sources = manifest.sources.filter((s) => s.id === "forge-std");
   manifest.files = manifest.files.filter((f) => f.source === "forge-std");
-  for (const f of manifest.files) for (const copy of [path.join(to, f.path), path.join(upstream + ".git", f.from)]) {
+  const repo = path.join(upstream, path.basename(manifest.sources[0].repository) + ".git");
+  for (const f of manifest.files) for (const copy of [path.join(to, f.path), path.join(repo, f.from)]) {
     fs.mkdirSync(path.dirname(copy), { recursive: true });
     fs.copyFileSync(path.join(lib, f.path), copy);
   }
-  const git = (...a) => require("child_process").execFileSync("git", ["-C", upstream + ".git", "-c", "user.name=seed", "-c", "user.email=seed@example.invalid", "-c", "commit.gpgsign=false", ...a]).toString().trim();
+  const git = (...a) => require("child_process").execFileSync("git", ["-C", repo, "-c", "user.name=seed", "-c", "user.email=seed@example.invalid", "-c", "commit.gpgsign=false", ...a]).toString().trim();
   git("init", "-q", "-b", manifest.sources[0].tag); git("add", "-A"); git("commit", "-q", "-m", "seed");
-  Object.assign(manifest.sources[0], { repository: "file://" + upstream, commit: git("rev-parse", "HEAD") });
+  manifest.sources[0].commit = git("rev-parse", "HEAD");
   fs.writeFileSync(path.join(to, "vendored.json"), JSON.stringify(manifest));
   console.log(manifest.sources[0].tag);
 ' "$onchain/foundry/lib" "$tmp/lib-tag" "$tmp/upstream")"
-expect 1 "^PROBLEM: forge-std: file://.*/upstream has no tag $tag\$" "a branch upstream with the release's name, and no tag" node "$here/check-vendored-sources.js" --lib "$tmp/lib-tag" --upstream
-git -C "$tmp/upstream.git" -c tag.gpgsign=false tag "$tag"
-expect 0 "^forge-std: file://.*/upstream $tag \([0-9a-f]{40}\), [0-9]+ files\$" "the same commit under the tag itself" node "$here/check-vendored-sources.js" --lib "$tmp/lib-tag" --upstream
+expect 1 "^PROBLEM: forge-std: file://.*/upstream/forge-std.git has no tag $tag\$" "a branch upstream with the release's name, and no tag" node "$here/check-vendored-sources.js" --lib "$tmp/lib-tag" --upstream --git-from "file://$tmp/upstream"
+git -C "$tmp/upstream/forge-std.git" -c tag.gpgsign=false tag "$tag"
+expect 0 "^forge-std: file://.*/upstream/forge-std.git $tag \([0-9a-f]{40}\), [0-9]+ files\$" "the same commit under the tag itself" node "$here/check-vendored-sources.js" --lib "$tmp/lib-tag" --upstream --git-from "file://$tmp/upstream"
 
 # One function of an interface: taken out of the file, then out of the contract's ABI as Hardhat built it.
 cp -R "$onchain/foundry/test/base/interfaces" "$tmp/interfaces"
 grep -v 'function hold(' "$onchain/foundry/test/base/interfaces/IStakeAttestation.sol" > "$tmp/interfaces/IStakeAttestation.sol"
 if cmp -s "$onchain/foundry/test/base/interfaces/IStakeAttestation.sol" "$tmp/interfaces/IStakeAttestation.sol"; then echo "FAIL: the seed changed nothing in the interface"; exit 1; fi
 expect 1 "^PROBLEM: IStakeAttestation.sol is not what this script makes" "an interface file without one of its contract's functions" node "$here/interfaces.js" --dir "$tmp/interfaces"
+cp -R "$onchain/foundry/test/base/interfaces" "$tmp/interfaces-more"
+printf '%s\n' '// SPDX-License-Identifier: MIT' 'pragma solidity 0.8.23;' 'interface IMore { function more() external; }' > "$tmp/interfaces-more/IMore.sol"
+expect 1 "^PROBLEM: IMore.sol is in the interfaces folder and this script does not make it" "an interface file the script does not make" node "$here/interfaces.js" --dir "$tmp/interfaces-more"
 cp -R "$onchain/artifacts" "$tmp/artifacts-abi"
 node -e '
   const fs = require("fs");
@@ -120,6 +144,23 @@ CASES
 # The word import in an assertion's message is not an import: this file imports the base and nothing else.
 written Messages.t.sol 'assertTrue(true, "import failed"); assertTrue(true, "next check");'
 expect 0 "^OK: no test imports" "two assertion messages, one with the word import" node "$here/check-test-imports.js" --with "$tmp/Messages.t.sol"
+
+# A line that ends at a carriage return: solc ends the comment there, and what follows is code.
+printf '// SPDX-License-Identifier: MIT\npragma solidity 0.8.23;\n// a note\rimport {StakeAttestation} from "../../contracts/StakeAttestation.sol";\n' > "$tmp/CrImport.t.sol"
+expect 1 "^PROBLEM: .*CrImport.t.sol has a line end that is not LF" "an import after a comment that ends at a carriage return" node "$here/check-test-imports.js" --with "$tmp/CrImport.t.sol"
+written CrWrite.t.sol "$(printf '// a note\rvm.etch(address(sa), hex"00");')"
+expect 1 "^PROBLEM: .*CrWrite.t.sol has a line end that is not LF" "a write after a comment that ends at a carriage return" node "$here/check-test-imports.js" --with "$tmp/CrWrite.t.sol"
+
+# A symbolic link, in a copy of what the check reads: under the test folder, to the contracts; then in a
+# vendored folder, where the import's own path names no contract.
+tree="$tmp/tree/stake-attestation/onchain"
+mkdir -p "$tree/foundry/ci" && cp "$root/foundry.toml" "$tmp/tree/" && cp -R "$onchain/contracts" "$tree/contracts"
+cp -R "$onchain/foundry/lib" "$onchain/foundry/test" "$tree/foundry/" && cp -R "$here/probe" "$tree/foundry/ci/probe"
+linked() { printf '// SPDX-License-Identifier: MIT\npragma solidity 0.8.23;\nimport {StakeAttestation} from "%s";\n' "$1" > "$tree/foundry/test/Linked.t.sol"; }
+ln -s ../../contracts "$tree/foundry/test/again" && linked ./again/StakeAttestation.sol
+expect 1 "^PROBLEM: .*foundry/test/again is a symbolic link" "a link under the test folder to the contracts" node "$here/check-test-imports.js" --root "$tmp/tree"
+rm "$tree/foundry/test/again" && ln -s ../../../contracts "$tree/foundry/lib/forge-std/again" && linked forge-std/again/StakeAttestation.sol
+expect 1 "^PROBLEM: a contract's source is imported: .*Linked.t.sol -> .*contracts/StakeAttestation.sol" "an import through a link in a vendored folder" node "$here/check-test-imports.js" --root "$tmp/tree"
 
 # One byte of runtime code: Hardhat's artifact of StakeAttestation with its first opcode changed, so the length,
 # the settings and every reference's position stay what they were.

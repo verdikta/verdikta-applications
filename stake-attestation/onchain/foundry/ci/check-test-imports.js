@@ -28,16 +28,26 @@
 // The proof probe (foundry/ci/probe), which time-builds.js copies into the test folder, is walked as if it
 // stood there; a test file of its name would stand in its place, and is refused.
 //
-//   node stake-attestation/onchain/foundry/ci/check-test-imports.js [--with <file>]
+//   node stake-attestation/onchain/foundry/ci/check-test-imports.js [--with <file>] [--root <dir>]
 //
-// --with also walks <file> that way (the seeded-failure step). Exit 0 when both hold, 1 otherwise.
+// --with also walks <file> that way, and --root reads a copy of the repository in place of this one (both for
+// the seeded-failure step). Exit 0 when both hold, 1 otherwise.
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 
-const ONCHAIN = path.resolve(__dirname, '../..');
-const ROOT = path.resolve(ONCHAIN, '../..');
+// --with <file> and --root <dir>, each once at most, in any order.
+const argv = process.argv.slice(2);
+const option = (name) => (argv.includes(name) ? argv.splice(argv.indexOf(name), 2)[1] : null);
+const [WITH, ROOT_OPTION] = [option('--with'), option('--root')];
+if (argv.length || WITH === undefined || ROOT_OPTION === undefined) {
+  console.error('usage: check-test-imports.js [--with <file>] [--root <dir>]');
+  process.exit(1);
+}
+// Real paths: an import is judged by where its file really is, and so are the folders it may be in.
+const ROOT = fs.realpathSync(ROOT_OPTION || path.resolve(__dirname, '../../../..'));
+const ONCHAIN = path.join(ROOT, 'stake-attestation/onchain');
 const CONTRACTS = path.join(ONCHAIN, 'contracts') + path.sep;
 const ALLOWED = [path.join(ONCHAIN, 'contracts/interfaces') + path.sep, path.join(ONCHAIN, 'foundry/lib') + path.sep];
 const VM_ALLOWED = new Set(['computeCreateAddress', 'deal', 'expectCall', 'expectEmit', 'expectRevert', 'getBlockTimestamp', 'getCode', 'getDeployedCode', 'getNonce', 'label', 'load', 'parseJsonTypeArray', 'prank', 'readDir', 'readFile', 'readFileBinary', 'startPrank', 'stopPrank', 'toString', 'warp']);
@@ -83,14 +93,9 @@ function stateWrites(source) {
 }
 
 const TEST = path.join(ONCHAIN, 'foundry/test') + path.sep;
-const argv = process.argv.slice(2);
-if (argv.length && (argv.length !== 2 || argv[0] !== '--with')) {
-  console.error(`usage: check-test-imports.js [--with <file>] (got ${argv.join(' ')})`);
-  process.exit(1);
-}
 // Files walked as if they stood in the test folder: where each would be, and where its text is.
 const PROBES = path.join(ONCHAIN, 'foundry/ci/probe');
-const EXTRA = new Map([...fs.readdirSync(PROBES).filter((f) => f.endsWith('.sol')).map((f) => path.join(PROBES, f)), ...(argv.length ? [path.resolve(argv[1])] : [])].map((from) => [path.join(TEST, path.basename(from)), from]));
+const EXTRA = new Map([...fs.readdirSync(PROBES).filter((f) => f.endsWith('.sol')).map((f) => path.join(PROBES, f)), ...(WITH ? [path.resolve(WITH)] : [])].map((from) => [path.join(TEST, path.basename(from)), from]));
 
 const shown = (file) => (path.relative(ROOT, file).startsWith('..') ? file : path.relative(ROOT, file));
 

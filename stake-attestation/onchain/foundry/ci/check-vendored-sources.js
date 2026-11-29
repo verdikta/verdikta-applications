@@ -12,10 +12,11 @@
 //   - a git source: the repository's tag of that name (refs/tags/<tag>, never a branch) names the recorded
 //     commit, and each file is that commit's blob, byte for byte.
 //
-//   node stake-attestation/onchain/foundry/ci/check-vendored-sources.js [--installed] [--upstream] [--lib <dir>]
+//   node stake-attestation/onchain/foundry/ci/check-vendored-sources.js [--installed] [--upstream] [--lib <dir>] [--git-from <url>]
 //
 // --upstream needs node 20 (fetch), tar and git on PATH, and https to registry.npmjs.org and github.com.
-// --lib checks another copy of the folder (the seeded-failure step). Exit 0 when everything matches, 1 otherwise.
+// --lib checks another copy of the folder, and --git-from reads each git source from <url>/<its repository's
+// name>.git (both for the seeded-failure step). Exit 0 when everything matches, 1 otherwise.
 'use strict';
 
 const crypto = require('crypto');
@@ -27,8 +28,8 @@ const { execFileSync } = require('child_process');
 const ONCHAIN = path.resolve(__dirname, '../..');
 const MANIFEST = 'vendored.json';
 const argv = process.argv.slice(2);
-const at = argv.indexOf('--lib');
-const LIB = at === -1 ? path.join(ONCHAIN, 'foundry/lib') : path.resolve(argv[at + 1]);
+const valueOf = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
+const LIB = valueOf('--lib') ? path.resolve(valueOf('--lib')) : path.join(ONCHAIN, 'foundry/lib');
 
 const problems = [];
 const sha256 = (bytes) => '0x' + crypto.createHash('sha256').update(bytes).digest('hex');
@@ -120,10 +121,12 @@ async function npmSource(source, files, tmp) {
 function gitSource(source, files, tmp) {
   const dir = fs.mkdtempSync(path.join(tmp, `${source.id}-`));
   const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'init.defaultBranch=main', ...a], { maxBuffer: 64 << 20 });
-  const [url, ref] = [`${source.repository}.git`, `refs/tags/${source.tag}`];
+  // --git-from: the repository of that name under another URL (a local one, for the seeded-failure step).
+  const url = `${valueOf('--git-from') ? `${valueOf('--git-from')}/${path.basename(source.repository)}` : source.repository}.git`;
+  const ref = `refs/tags/${source.tag}`;
   // The tag by its full ref: a branch of that name is not the release.
   if (!git('ls-remote', url, ref).toString().split('\n').some((line) => line.split('\t')[1] === ref)) {
-    problems.push(`${source.id}: ${source.repository} has no tag ${source.tag}`);
+    problems.push(`${source.id}: ${url} has no tag ${source.tag}`);
     return;
   }
   // That ref alone, at depth 1; the commit it names, through the tag object if it has one.
@@ -133,7 +136,7 @@ function gitSource(source, files, tmp) {
   // No blob is compared for a tag that names another commit.
   if (commit !== source.commit) { problems.push(`${source.id}: tag ${source.tag} names ${commit}, vendored.json has ${source.commit}`); return; }
   for (const f of files) compare(f, git('cat-file', 'blob', `${commit}:${f.from}`), `${f.from} at ${source.repository} ${source.tag}`);
-  console.log(`${source.id}: ${source.repository} ${source.tag} (${commit}), ${files.length} files`);
+  console.log(`${source.id}: ${url} ${source.tag} (${commit}), ${files.length} files`);
 }
 
 async function main() {

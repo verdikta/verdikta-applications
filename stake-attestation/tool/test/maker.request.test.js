@@ -315,10 +315,19 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   const dir3 = await makeListingDir(w);
   await assert.rejects(makerOf(w, api, { onStep: stopAt('request:ready') }).request({ listingDir: dir3, acknowledge: true }), /stop/);
   const was = readState(dir3);
-  fs.writeFileSync(stateFile(dir3), JSON.stringify({ ...was, request: { digest: was.request.digest, site: was.request.site, stage: 'sent', id: was.request.id } }));
+  const cid = readState(dir3, 'list.json').listingCid;
   api.listings.clear();
-  const found = await makerOf(w, api).request({ listingDir: dir3, acknowledge: true });
-  assert.deepEqual([found.status, found.id, found.listingCid, found.scan], ['ready', was.request.id, readState(dir3, 'list.json').listingCid, 'lost']);
+  // the same after a stop before the files made from the view were written: they are made again from it
+  for (const unwritten of [[], ['list.json'], ['validation-report.json', 'list.json']]) {
+    fs.writeFileSync(stateFile(dir3), JSON.stringify({ ...was, request: { digest: was.request.digest, site: was.request.site, stage: 'sent', id: was.request.id } }));
+    for (const f of unwritten) fs.rmSync(stateFile(dir3, f));
+    // a view that is there and cannot be read stops the run as it is: nothing is taken for lost, nothing is removed
+    fs.chmodSync(stateFile(dir3, 'view.json'), 0o000);
+    await assert.rejects(makerOf(w, api).request({ listingDir: dir3, acknowledge: true }), (e) => e.code === 'FILE_ERROR', String(unwritten));
+    fs.chmodSync(stateFile(dir3, 'view.json'), 0o600);
+    const found = await makerOf(w, api).request({ listingDir: dir3, acknowledge: true });
+    assert.deepEqual([found.status, found.id, found.listingCid, found.scan], ['ready', was.request.id, cid, 'lost'], String(unwritten));
+  }
   // a listing whose scan was not run has none to read: nothing is asked or signed for it
   api.reset();
   api.scanStatus = 'not_run';

@@ -183,15 +183,18 @@ export function loadListingState(ctx, ws, maker) {
   return state;
 }
 
-/** A saved JSON file of the folder's answer, an object; one that is missing, spoiled or anything else is said as that. */
+/**
+ * A saved JSON file of the folder's answer, an object; one that is missing, spoiled or anything else is said as that.
+ * A file that is there and could not be read is another matter: that failure stops the run as the workspace says it.
+ */
 export function readSaved(ws, name) {
+  const bytes = ws.readOptional(name);
+  let value = null;
   try {
-    const value = JSON.parse(ws.read(name).toString('utf8'));
-    if (!isObject(value)) throw new Error('not an object');
-    return value;
-  } catch (err) {
-    throw err.code === 'FILE_NOT_PRIVATE' ? err : fail('SAVED_ANSWER_CHANGED', `${name} is missing or cannot be read.`);
-  }
+    value = JSON.parse(bytes);
+  } catch { /* spoiled */ }
+  if (!isObject(value)) throw fail('SAVED_ANSWER_CHANGED', `${name} is missing or cannot be read.`);
+  return value;
 }
 
 export const saveJson = (ws, name, value) => ws.write(name, Buffer.from(`${JSON.stringify(value, null, 2)}\n`));

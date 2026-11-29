@@ -150,6 +150,10 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     // the state was is taken from the folder, with nothing asked of a site that may have forgotten the request.
     if (req?.stage === 'sent') {
       try {
+        // the view is saved first, and the two files made from it after: a stop between them left a whole view to make them from
+        const view = readSaved(ws, 'view.json');
+        const parts = view.id === req.id && whole(ctx, view, maker) ? [['validation-report.json', view.validationReport], ['list.json', view.list]] : [];
+        for (const [name, part] of parts) if (ws.readOptional(name) === null) saveJson(ws, name, part);
         save(req = { ...req, stage: 'ready', scan: answer().view.scan?.status === NO_SCAN ? NO_SCAN : 'unread' });
       } catch (err) {
         if (err.code !== 'SAVED_ANSWER_CHANGED') throw err; // no such answer: the build is followed as it was

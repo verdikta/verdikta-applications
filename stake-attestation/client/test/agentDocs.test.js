@@ -1630,7 +1630,8 @@ const FACTS = {
     ['M10', 'When a gateway does not deliver (an error, another status, a body cut short, no whole file in that time), ask another before you call it undelivered. A file over the cap is undelivered, whatever the gateway. Bytes delivered with another sha256 are a bad disclosure as they are: ask no other gateway', 'client/src/lib/fetchCiphertext.js', 'deliver: a network error (a body cut off included), an answer that is not 2xx, or no whole body within the timeout.', 'client/src/lib/fetchCiphertext.js', 'const MOVES_ON = new Set([\'network\', \'http\']);', 'client/src/lib/fetchCiphertext.js', 'if (!MOVES_ON.has(err.reason?.key)) throw err;'],
     ['M10', 'Decrypt it: `age -d -i disclosure.key -o archive.zip ciphertext.age`. The sha256 of archive.zip is `archiveHash`', AGE, 'The maker decrypts with stock `age -d` (or decryptDisclosure).', KEY, 'The key file, in age-keygen\'s format, so stock `age -d -i <file>` reads it.', CHECK, 'if (archiveHash !== String(claim.archiveHash).toLowerCase()) {'],
     ['M10', 'The archive holds finding.json, report.md, poc.patch and perhaps fix.patch (section 6)', 'tool/src/archive.js', '{ name: codeReview.FINDING_FILE, bytes: Buffer.from(finding) }, { name: codeReview.REPORT_FILE, bytes: Buffer.from(report) }, { name: codeReview.POC_PATCH_FILE, bytes: Buffer.from(pocPatch) },'],
-    ['M10', 'section 8\'s `check` runs the arbiters\' gates on a folder with those files, in its sandbox, and needs no wallet: `verdikta-attest check <folder> --listing <listingId>`', 'tool/src/check.js', 'const inputs = readClaimInputs(claimDir);', 'tool/src/cli.js', 'const chain = listingId !== undefined ? await chainOptions() : {}; const hunter = createHunter({ ...shared, ...chain, runner });'],
+    ['M10', 'It is a stranger\'s, and its hash was the stranger\'s to choose: unpack it with no extractor. Write each of those members out by name, bounded as the fetch was, into a new folder, so that no path, link or oversized member reaches your disk: unzip -p archive.zip finding.json | head -c 67108865 > proof/finding.json and so for report.md and poc.patch, and for fix.patch when the archive has one', 'tool/src/archive.js', 'finding: read(codeReview.FINDING_FILE), report: read(codeReview.REPORT_FILE), pocPatch: read(codeReview.POC_PATCH_FILE), fixPatch: read(codeReview.FIX_PATCH_FILE),', 'tool/src/archive.js', '...(fixPatch && fixPatch.length > 0 ? [{ name: codeReview.FIX_PATCH_FILE, bytes: Buffer.from(fixPatch) }] : []),'],
+    ['M10', 'Section 8\'s `check` reads those files from that folder and runs the arbiters\' gates on them in its sandbox, with no wallet: `verdikta-attest check proof --listing <listingId>`', 'tool/src/check.js', 'const inputs = readClaimInputs(claimDir);', 'tool/src/cli.js', 'const chain = listingId !== undefined ? await chainOptions() : {}; const hunter = createHunter({ ...shared, ...chain, runner });'],
     ['M10', 'A ciphertext no gateway delivers, a sha256 that differs, or a file that does not decrypt is a bad disclosure (M11)', CHECK, 'return result(\'unavailable\', \'fetch\',', CHECK, 'return result(\'bad\', \'decrypt\','],
   ],
   api: [
@@ -1708,7 +1709,8 @@ const FACTS = {
     ['M13', 'The old listing becomes Rolled: each claim disclosed on it by then may be revealed at once, in commit order. A claim committed before the hold is still paid its award from the old listing\'s escrow (a late claim has none)', RULES, 'if (rolledAt != 0 && !disclosedAfterRoll && rolledAt < fixWindowEnd) return rolledAt;', SOL, 'commits) and the escrow pays the claims still settling against it.', LOGIC, 'uint256 award = late ? 0 : ClaimRules.awardFor(l.awards, uint8(l.lowestClassCounted), outcome);'],
     ['M13', 'With no claim from before the hold open and nothing owed, you may close the old listing (M17) after step 1, in place of step 4', 'client/src/strings.js', '\'If no claim committed before the hold is pending and no award is owed, you can close this listing once it is \' +'],
     ['M14', 'once for a claim, while `disputeDeadline(claimId)` is not 0 and the chain\'s time is before it', 'client/src/lib/claimActions.js', 'if (deadline === 0n || now >= deadline) return no(\'windowOver\');', LOGIC, 'require(c.dispute == StakeAttestation.DisputeResult.None, "already disputed");'],
-    ['M14', 'its verdict replaces the first and is final, and the claim then settles at once. A round with no verdict leaves the first standing', SOL, 'The dispute panel re-judges it; the second finalize is final.', LENS, 'if (c.dispute != StakeAttestation.DisputeResult.None) return c.disputeEndedAt;', SOL, 'none leaves the first standing (NoVerdict)'],
+    ['M14', 'its verdict replaces the first and is final, and a round with no verdict leaves the first standing. `settleableAt(claimId)` then says from when the claim may be settled: at once, after a verdict', SOL, 'The dispute panel re-judges it; the second finalize is final.', SOL, 'none leaves the first standing (NoVerdict)', LENS, 'if (c.dispute != StakeAttestation.DisputeResult.None) return c.disputeEndedAt;'],
+    ['M14', 'It is paid, and leaves the listing\'s queue, only when `settle(claimId)`, value 0, is sent: the keeper sends it where it runs, and anyone may, you among them', SOL, 'Anyone may call. DUPLICATE (bond back) at once;', SOL, 'confirmation deadline with no round open. The claim leaves the commit-order queue,', LOGIC, 'resolve(claims, c, l);', KEEPER, 'const [at] = await lens(\'settleableAt\', claimId);'],
     ['M14', 'UTF-8 text, not blank, at most 4096 bytes', STATEMENT, 'if (typeof statement !== \'string\' || !statement.trim() || LONE_SURROGATE.test(statement)) {', STATEMENT, 'export const MAX_STATEMENT_BYTES = codeReview.MAX_DISPUTE_STATEMENT_BYTES;'],
     ['M14', 'It is refused with CLAIM_NOT_DISPUTABLE when the claim cannot be disputed now', STATEMENT, 'throw new StatementError(409, \'CLAIM_NOT_DISPUTABLE\','],
     ['M14', 'with { "nonce", "signature", "statement" }. The answer has `cid`, `bytes` and `sha256`', STATEMENT, 'return res.json({ claimId, cid, bytes: bytes.length, sha256:'],
@@ -1722,7 +1724,7 @@ const FACTS = {
     ['M15', 'A claim round\'s award above the listing\'s `confirmAboveWei` waits for a second verdict, the dispute panel\'s, before it is paid', RULES, 'return !late && !panelVerdict && award > confirmAboveWei;'],
     ['M15', 'The keeper asks for it, where it runs with `keeper.confirm` on (section 11): it sends `confirm(claimId)` between the two times of `confirmWindow(claimId)`, the end of the dispute window and the confirmation deadline', KEEPER, 'const [opensAt, deadline] = await lens(\'confirmWindow\', claimId);', KEEPER, 'const allowed = (action) => (action !== \'expire\' || cfg.expire) && (action !== \'confirm\' || cfg.confirm);', LENS, 'opensAt = uint256(c.judgedAt) + l.disputeWindow; deadline = ClaimRules.confirmDeadline(c.judgedAt, l.disputeWindow, l.revealWindow);'],
     ['M15', 'It cannot be sent while an award is owed on the listing or the escrow is under the fee. A round that ends with no verdict may be asked again until the deadline, from the escrow each time', LOGIC, 'require(l.owedWei == 0, "awards owed");', LOGIC, 'require(escrow >= fee, "escrow below fee");', KEEPER, 'and again after a round with no verdict until the deadline'],
-    ['M15', 'From the deadline, with no round open and no verdict of the panel, the first verdict is paid; a round still open then is waited for, and its verdict stands', RULES, 'the confirmation deadline. From it on, with no round open and no dispute-panel', RULES, 'verdict, the first verdict pays.', LENS, 'Judged (a Disputed claim waits for its round\'s finalize).'],
+    ['M15', 'From the deadline, with no round open and no verdict of the panel, a settle pays the first verdict; a round still open then is waited for, and its verdict stands', RULES, 'the confirmation deadline. From it on, with no round open and no dispute-panel', RULES, 'verdict, the first verdict pays.', LENS, 'Judged (a Disputed claim waits for its round\'s finalize).'],
     ['M15', 'A verdict you contest is yours to dispute, inside the dispute window (M14)', SOL, 'the dispute window is the confirmation, so none starts before the window ends.'],
     ['M15', 'The fee, the dispute fee, comes out of the listing\'s escrow, and what the round does not spend goes back to the listing, or, once the listing has closed, to your `withdrawable(address)` (M17)', LOGIC, 'uint256 fee = _panelFee(l, verdikta); uint256 escrow = l.escrowWei; require(escrow >= fee, "escrow below fee"); escrow -= fee;', SOL, 'as a top-up of the listing would (ClaimLogic.topUp)', LOGIC, 'if (l.state == StakeAttestation.ListingState.Closed) { withdrawable[l.maker] += amount; emit StakeAttestation.ConfirmationRefunded(claimId, listingId, 0, 0, amount);'],
     ['M15', 'A refund that is deferred, as in M14, waits until someone sends `recoverLeftoverEth(wallet)`, value 0, with the event\'s wallet: the keeper does not, so do', LOGIC, 'emit StakeAttestation.RefundDeferred(claimId, wallet);', KEEPER, 'const ORDER = [\'finalize\', \'confirm\', \'settle\', \'expire\'];', LOGIC, 'if (payee == address(this)) { _returnToListing(claims, l, owedQ, withdrawable, claimId, listingId, refunded);'],
@@ -1809,14 +1811,14 @@ const STEPS = [
   [11, 'Flag a bad disclosure:', 15, ['`flagBadDisclosure(claimId)`', '`getClaim(claimId)`']],
   [12, 'Release a claim:', 15, ['`release(claimId)`', '`claimTimes(claimId)`']],
   [13, 'Hold, publish the fix, list and fund the fixed version, roll forward:', 16, ['`hold(listingId)`', '`heldAt(listingId)`', '`rollForward(listingId, successorListingId)`']],
-  [14, 'Dispute a valid verdict:', 17, ['`disputeDeadline(claimId)`', 'POST /api/claims/<claimId>/dispute-statement/challenge with', 'POST /api/claims/<claimId>/dispute-statement with', '`disputeFee(listingId)`', '`dispute(claimId, statementCid)`', '`recoverLeftoverEth(wallet)`']],
+  [14, 'Dispute a valid verdict:', 17, ['`disputeDeadline(claimId)`', 'POST /api/claims/<claimId>/dispute-statement/challenge with', 'POST /api/claims/<claimId>/dispute-statement with', '`disputeFee(listingId)`', '`dispute(claimId, statementCid)`', '`settleableAt(claimId)`', '`settle(claimId)`', '`recoverLeftoverEth(wallet)`']],
   [15, 'A confirmation.', 17, ['`confirm(claimId)`', '`confirmWindow(claimId)`', '`recoverLeftoverEth(wallet)`']],
   [16, 'Renew and top up.', 18, ['`acceptsCommits(listingId)`', '`renew(listingId)`', '`listingFeeWei()`', '`isLapsed(listingId)`', '`fund(listingId, expectedFeeWei)`']],
   [17, 'Close and withdraw.', 18, ['`close(listingId)`', '`withdrawable(address)`', '`withdraw()`']],
   [18, 'The record and the badge.', 19, ['GET /api/records/<artifactHash> is', 'GET /api/records/<artifactHash>/badge.svg is']],
 ];
 /** The calls a maker's wallet sends, by step: the function, and whether it carries ETH (the contract's `payable`). */
-const SENDS = [[8, 'list', false], [8, 'fund', true], [11, 'flagBadDisclosure', false], [12, 'release', false], [13, 'hold', false], [13, 'rollForward', false], [14, 'dispute', true], [14, 'recoverLeftoverEth', false], [15, 'recoverLeftoverEth', false], [16, 'renew', true], [16, 'fund', true], [17, 'close', false], [17, 'withdraw', false]];
+const SENDS = [[8, 'list', false], [8, 'fund', true], [11, 'flagBadDisclosure', false], [12, 'release', false], [13, 'hold', false], [13, 'rollForward', false], [14, 'dispute', true], [14, 'settle', false], [14, 'recoverLeftoverEth', false], [15, 'recoverLeftoverEth', false], [16, 'renew', true], [16, 'fund', true], [17, 'close', false], [17, 'withdraw', false]];
 /** The steps that cost more than gas, each with the view its price is read from. */
 const PRICED = [[8, '`feeDue(listingId)`'], [14, '`disputeFee(listingId)`'], [16, '`listingFeeWei()`']];
 
@@ -1998,7 +2000,7 @@ test('node P49: for each call a maker sends, the checks the site\'s page makes b
   for (const name of compared) assert.ok(m7.slice(m7.indexOf('Compare with your request:')).includes(`\`${name}\``), `M7 names ${name}`);
   // each call that is sent has a "Before" in its step, and a statement's size is common's
   const steps = makerSteps(agents());
-  for (const [n] of SENDS.filter(([, fn]) => !['list', 'withdraw', 'dispute', 'recoverLeftoverEth'].includes(fn))) assert.match(steps.get(n).flat, /[Bb]efore you send|Before `fund`/, `M${n}`);
+  for (const [n] of SENDS.filter(([, fn]) => !['list', 'withdraw', 'dispute', 'settle', 'recoverLeftoverEth'].includes(fn))) assert.match(steps.get(n).flat, /[Bb]efore you send|Before `fund`/, `M${n}`);
   assert.match(steps.get(8).flat, /Before `list`: /);
   const dispute = source(CLAIM_PAGE).slice(source(CLAIM_PAGE).indexOf('const dispute = async () => {'));
   const order = ['let s = await stillOpen(provider);', 'await disputeStatementChallenge(claimId)', 'await pinDisputeStatement(claimId,', '// signing took time: the window and the fee are read again', '.dispute(BigInt(claimId), cid,'].map((s) => dispute.indexOf(s));
@@ -2031,8 +2033,8 @@ function toolProblems(text, src = toolSources(), cli = commands()) {
       if (!/`verdikta-attest [a-z]/.test(step.tool)) out.push(`M${n}'s Tool line says none, or names a command of verdikta-attest: ${step.tool}`);
       continue;
     }
-    // M17's withdraw is the hunter's own in the tool (tool/src/claim.js): it does not make a maker's command
-    for (const [m, fn] of SENDS) if (m === n && fn !== 'withdraw' && sendsIn(src, fn)) out.push(`M${n} says no tool does it, and the tool sends ${fn}`);
+    // a settle and a withdrawal are sent by the tool for a hunter (tool/src/claim.js): neither makes a maker's command
+    for (const [m, fn] of SENDS) if (m === n && !['settle', 'withdraw'].includes(fn) && sendsIn(src, fn)) out.push(`M${n} says no tool does it, and the tool sends ${fn}`);
     for (const [m, sign] of TOOL_SIGNS) if (m === n && sign.test(src)) out.push(`M${n} says no tool does it, and the tool's source has ${sign}`);
   }
   const lines = [...steps.values()].map((s) => s.tool ?? '');
@@ -2048,8 +2050,9 @@ test('node P49: each step says whether a tool verb does it: none does today, and
   assert.equal(makerSteps(agents()).size, STEPS.length);
   for (const c of HUNTER_COMMANDS) assert.ok(commands().includes(c), c);
   // the reading of the tool's source finds the calls the tool does send, the hunter's
-  for (const fn of ['reveal', 'disclose', 'finalize', 'withdraw']) assert.equal(sendsIn(toolSources(), fn), true, fn);
+  for (const fn of ['reveal', 'disclose', 'finalize', 'settle', 'withdraw']) assert.equal(sendsIn(toolSources(), fn), true, fn);
   assert.match(toolSrc('claim.js'), /const \{ hash \} = await send\(ctx, 'withdraw', \[\]\);/);
+  assert.match(toolSrc('claim.js'), /const \{ hash, receipt \} = await send\(ctx, 'settle', \[claimId\]\);/);
   // and a step that still said none would be found, that step and no other: by a call of the contract sent, a
   // request to one of the maker's routes, a key pair made, a proof decrypted, or a command that no step names
   const src = toolSources();
@@ -2132,6 +2135,8 @@ test('node P49: a seeded wrong fact in the maker\'s part fails: a route, an argu
     ['a redirect taken for the ciphertext', (t) => unsaid(t, 'key'), (t) => t.replace('curl -sSL --max-time', 'curl -sS --max-time')],
     ['any status taken for a delivery', (t) => unsaid(t, 'key'), (t) => t.replace('only with a 2xx status, an', 'with an')],
     ['a body cut short taken for the ciphertext', (t) => unsaid(t, 'key'), (t) => t.replace(' %{exitcode}\\n\'', '\\n\'')],
+    ['an archive unpacked with an extractor', (t) => unsaid(t, 'key'), (t) => t.replace('unpack it with no extractor', 'unzip it')],
+    ['a verdict taken for a settlement', (t) => unsaid(t, 'checks'), (t) => t.replace('only when `settle(claimId)`, value 0,\n    is sent', 'as soon as the round is finalized')],
     ['a deferred refund of a confirmation left to the keeper', (t) => unsaid(t, 'checks'), (t) => t.replace('the keeper does not,\n    so do', 'the keeper does')],
     ['a refund recovered after the close left unread', (t) => unsaid(t, 'checks'), (t) => t.replace('settles and after each `ConfirmationRefunded` event of the listing (M9), and', 'settles, and')],
     ['a refund after the close left unread', (t) => unsaid(t, 'checks'), (t) => t.replace('so does, with no\n    such event, a confirmation\'s unspent fee', 'never a confirmation\'s unspent fee')],

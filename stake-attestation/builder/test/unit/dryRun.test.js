@@ -162,7 +162,10 @@ function runReportCheck(reportDoc, spec = { baseCommit: SEED_COMMIT, env: { imag
     fs.mkdirSync(path.join(dir, 'listing'));
     fs.writeFileSync(path.join(dir, 'listing', 'validation-report.json'), JSON.stringify(reportDoc));
     fs.writeFileSync(path.join(dir, 'listing', 'code_review.json'), JSON.stringify(spec));
-    if (draft) fs.writeFileSync(path.join(dir, env.DRAFT), JSON.stringify(draft));
+    if (draft) {
+      fs.mkdirSync(path.dirname(path.join(dir, env.DRAFT)), { recursive: true });
+      fs.writeFileSync(path.join(dir, env.DRAFT), JSON.stringify(draft));
+    }
     return spawnSync('bash', ['-c', step.run], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, ...env } });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -184,7 +187,7 @@ test('the report job holds the build to every step ok, gVisor, the seed\'s commi
   assert.equal(download.with.name, '${{ needs.builder-dry-run.outputs.artifact-id }}-listing');
   assert.deepEqual(report.steps.find((s) => s.env?.BASE_COMMIT).env, {
     BASE_COMMIT: `\${{ inputs.dry-run-spec == '' && '${SEED_COMMIT}' || '' }}`,
-    DRAFT: '${{ inputs.dry-run-spec }}',
+    DRAFT: "${{ inputs.dry-run-spec != '' && format('draft/{0}', inputs.dry-run-spec) || '' }}",
     PUBLISH_REPOSITORY: IMAGE_REPOSITORY,
     SOLC: "${{ inputs.dry-run-spec == '' && '0.8.19' || inputs.dry-run-solc }}",
   });
@@ -194,6 +197,7 @@ test('the report job holds the build to every step ok, gVisor, the seed\'s commi
   const draftCheckout = report.steps.find((s) => String(s.uses ?? '').startsWith('actions/checkout@'));
   assert.equal(draftCheckout.if, "inputs.dry-run-spec != ''");
   assert.equal(draftCheckout.with['sparse-checkout'], '${{ inputs.dry-run-spec }}');
+  assert.equal(draftCheckout.with.path, 'draft', 'apart from the listing folder the build left');
   assert.equal(draftCheckout.with['persist-credentials'], false);
 
   const ok = runReportCheck(acceptedReport());
@@ -219,7 +223,8 @@ test('the report job holds the build to every step ok, gVisor, the seed\'s commi
 
   // A dispatched draft: the commit is the one the draft lists, the solc the one the dispatch names.
   const other = '1'.repeat(40);
-  const dispatched = { BASE_COMMIT: '', DRAFT: 'draft.json', PUBLISH_REPOSITORY: IMAGE_REPOSITORY, SOLC: '0.8.23' };
+  // A draft whose own path is the listing folder's file name: the checkout's folder keeps the two apart.
+  const dispatched = { BASE_COMMIT: '', DRAFT: 'draft/listing/code_review.json', PUBLISH_REPOSITORY: IMAGE_REPOSITORY, SOLC: '0.8.23' };
   const solc23 = { path: '/opt/verdikta/tools/share/svm/0.8.23/solc-0.8.23', release: '0.8.23' };
   const built = acceptedReport({ listingCheck: { ...base.listingCheck, compilers: { checked: [solc23] } } });
   const image = { image: `${IMAGE_REPOSITORY}@sha256:${'a'.repeat(64)}` };

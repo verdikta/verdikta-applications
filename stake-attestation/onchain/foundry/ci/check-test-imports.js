@@ -9,13 +9,16 @@
 //      a file under stake-attestation/onchain/contracts other than contracts/interfaces/. Every import is
 //      resolved as forge resolves it (a relative path, or a path under an include path of foundry.toml) and
 //      must exist under the test folder, the vendored libraries or contracts/interfaces/.
-//   2. No file there etches code or writes storage (vm.etch, vm.store, deployCodeTo, stdstore and the like):
-//      a test starts from what a deployment has.
+//   2. No file there etches code, writes storage or mocks a call (vm.etch, vm.store, vm.cloneAccount,
+//      vm.mockCall, forge-std's deployCodeTo, stdstore and token deal, and the like): a test starts from what
+//      a deployment has. Giving an account ETH with vm.deal is not one of them.
+//
+// The proof probe (foundry/ci/probe), which time-builds.js copies into the test folder, is walked as if it
+// stood there.
 //
 //   node stake-attestation/onchain/foundry/ci/check-test-imports.js [--with <file>]
 //
-// --with also walks <file> as if it were in the test folder (the seeded-failure step). Exit 0 when both hold,
-// 1 otherwise.
+// --with also walks <file> that way (the seeded-failure step). Exit 0 when both hold, 1 otherwise.
 'use strict';
 
 const fs = require('fs');
@@ -25,7 +28,8 @@ const ONCHAIN = path.resolve(__dirname, '../..');
 const ROOT = path.resolve(ONCHAIN, '../..');
 const CONTRACTS = path.join(ONCHAIN, 'contracts') + path.sep;
 const ALLOWED = [path.join(ONCHAIN, 'contracts/interfaces') + path.sep, path.join(ONCHAIN, 'foundry/lib') + path.sep];
-const WRITES = /\b(?:vm\s*\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs)|deployCodeTo|stdstore|StdStorage)\b/;
+// From the vendored Vm.sol and StdCheats.sol: what puts code or storage where no transaction did, or answers for a contract.
+const WRITES = /\b(?:vm\s*\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs|cloneAccount|mockCall\w*|mockFunction)|deployCodeTo|destroyAccount|dealERC721|dealERC1155|stdstore|StdStorage)\b|(?<![.\w])deal\s*\(/;
 
 const TEST = path.join(ONCHAIN, 'foundry/test') + path.sep;
 const argv = process.argv.slice(2);
@@ -33,8 +37,9 @@ if (argv.length && (argv.length !== 2 || argv[0] !== '--with')) {
   console.error(`usage: check-test-imports.js [--with <file>] (got ${argv.join(' ')})`);
   process.exit(1);
 }
-// A file walked as if it stood in the test folder: where it would be, and where its text is.
-const EXTRA = argv.length ? { as: path.join(TEST, path.basename(argv[1])), from: path.resolve(argv[1]) } : null;
+// Files walked as if they stood in the test folder: where each would be, and where its text is.
+const PROBES = path.join(ONCHAIN, 'foundry/ci/probe');
+const EXTRA = new Map([...fs.readdirSync(PROBES).filter((f) => f.endsWith('.sol')).map((f) => path.join(PROBES, f)), ...(argv.length ? [path.resolve(argv[1])] : [])].map((from) => [path.join(TEST, path.basename(from)), from]));
 
 const shown = (file) => (path.relative(ROOT, file).startsWith('..') ? file : path.relative(ROOT, file));
 
@@ -65,15 +70,14 @@ function sources(dir) {
 function main() {
   const includes = includePaths();
   const problems = [];
-  const tests = sources(TEST);
-  if (EXTRA) tests.push(EXTRA.as);
+  const tests = [...sources(TEST), ...EXTRA.keys()];
   const seen = new Map(); // file -> the chain of imports that reached it
   const queue = tests.map((file) => [file, [file]]);
   while (queue.length) {
     const [file, chain] = queue.shift();
     if (seen.has(file)) continue;
     seen.set(file, chain);
-    const text = withoutComments(fs.readFileSync(EXTRA && file === EXTRA.as ? EXTRA.from : file, 'utf8'));
+    const text = withoutComments(fs.readFileSync(EXTRA.get(file) || file, 'utf8'));
     if (file.startsWith(TEST) && WRITES.test(text)) problems.push(`${shown(file)} etches code or writes storage (${WRITES.exec(text)[0]})`);
     // import "x"; import "x" as y; import * as y from "x"; import {a, b as c} from "x";
     for (const m of text.matchAll(/\bimport\b[^;"']*["']([^"']+)["'][^;]*;/g)) {
@@ -89,7 +93,7 @@ function main() {
   }
   console.log(`${tests.length} files under ${shown(TEST)}, ${seen.size} files with everything they import`);
   for (const p of problems) console.log(`PROBLEM: ${p}`);
-  console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : "OK: no test imports a contract's source, etches code or writes storage");
+  console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : "OK: no test imports a contract's source, etches code, writes storage or mocks a call");
   return problems.length ? 1 : 0;
 }
 

@@ -100,7 +100,8 @@ async function npmSource(source, files, tmp) {
   if (!response.ok) throw new Error(`${source.tarball}: HTTP ${response.status}`);
   const tarball = Buffer.from(await response.arrayBuffer());
   const integrity = 'sha512-' + crypto.createHash('sha512').update(tarball).digest('base64');
-  if (integrity !== source.integrity) problems.push(`${source.id}: the tarball's integrity is ${integrity}`);
+  // A tarball that is not the recorded one is not unpacked.
+  if (integrity !== source.integrity) { problems.push(`${source.id}: the tarball's integrity is ${integrity}; it was not unpacked`); return; }
   const dir = fs.mkdtempSync(path.join(tmp, `${source.id}-`));
   fs.writeFileSync(path.join(dir, 'package.tgz'), tarball);
   fs.mkdirSync(path.join(dir, 'x'));

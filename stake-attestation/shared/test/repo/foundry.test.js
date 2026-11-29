@@ -40,6 +40,9 @@ test('foundry.toml builds the stake-attestation contracts and reaches nothing el
   // Every folder forge reads or writes is under the app's onchain folder.
   assert.equal(p.src, `"${ONCHAIN}/contracts"`);
   for (const key of ['test', 'script', 'out', 'cache_path']) assert.match(p[key], new RegExp(`^"${ONCHAIN}/foundry/[a-z]+"$`), key);
+  // forge compiles what is in its script folder too. Nothing is: the timing check and the listing draft's step
+  // read the contracts, the libraries and the tests. A script added there is added to both.
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, JSON.parse(p.script))), false, 'the script folder holds files');
   assert.equal(p.libs, `["${ONCHAIN}/foundry/lib"]`);
   // No remapping, found or written: forge keeps remappings in its cache as absolute paths, and a listing is built
   // in one folder and run in another. The vendored files are found through the one include path.
@@ -70,16 +73,17 @@ test('foundry.toml holds Hardhat\'s compiler settings (onchain/solidity.settings
 
 test('.gitattributes: the rules this build adds name its own paths, and none is repository-wide', () => {
   const rules = read('.gitattributes').split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')).map((l) => l.split(/\s+/));
-  const ours = rules.filter(([pattern]) => pattern === 'foundry.toml' || pattern.startsWith(`${ONCHAIN}/`));
+  // /foundry.toml: the root's file only. Without the slash the rule takes a file of that name in any folder.
+  const ours = rules.filter(([pattern]) => /^\/?foundry\.toml$/.test(pattern) || pattern.startsWith(`${ONCHAIN}/`));
   assert.deepEqual(ours.map((r) => r.join(' ')), [
     `${ONCHAIN}/foundry/lib/** -text`,
-    'foundry.toml text eol=lf',
+    '/foundry.toml text eol=lf',
     `${ONCHAIN}/contracts/** text eol=lf`,
     `${ONCHAIN}/foundry/test/** text eol=lf`,
   ]);
   // Line endings are set for those paths and no other: no rule for `*`, and none elsewhere that converts.
   for (const [pattern, ...attributes] of rules) {
-    assert.notEqual(pattern, '*', 'a repository-wide rule');
+    assert.ok(pattern !== '*' && (ours.every(([p]) => p !== pattern) || pattern.includes('/')), `${pattern}: a rule for more than this build's paths`);
     if (!ours.some(([p]) => p === pattern)) assert.ok(!attributes.some((a) => /^-?(?:text|eol)\b/.test(a)), `${pattern} ${attributes.join(' ')}`);
   }
 });

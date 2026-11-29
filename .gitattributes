@@ -7,7 +7,8 @@ skills/verdikta-discover/scripts/preview.bundle.mjs linguist-generated=true
 # before any proof is added. These rules name that build's paths only: the repository holds other applications.
 # The vendored bytes are never converted, either way:
 stake-attestation/onchain/foundry/lib/** -text
-# What a listing builds and runs is LF in every checkout, whatever core.autocrlf says:
-foundry.toml text eol=lf
+# What a listing builds and runs is LF in every checkout, whatever core.autocrlf says (/foundry.toml: the root's
+# only, not a file of that name in another folder):
+/foundry.toml text eol=lf
 stake-attestation/onchain/contracts/** text eol=lf
 stake-attestation/onchain/foundry/test/** text eol=lf

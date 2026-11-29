@@ -76,17 +76,8 @@ jobs:
           # A network namespace of its own, with no interface up, as this user.
           sudo unshare --net -- sudo -u "$(id -un)" env "PATH=$PATH" "HOME=$HOME" bash -euo pipefail -c "
             if curl -fsS --max-time 5 https://github.com >/dev/null 2>&1; then echo '::error::the namespace has a network'; exit 1; fi
-            node stake-attestation/onchain/foundry/ci/time-builds.js --fuzz-seed '$FORGE_FUZZ_SEED' --json '$RUNNER_TEMP/times.json'
+            node stake-attestation/onchain/foundry/ci/time-builds.js --fuzz-seed '$FORGE_FUZZ_SEED'
           "
-          {
-            echo "### Foundry build times on this runner (forge ${FOUNDRY_VERSION}, no network)"
-            echo
-            echo "| Build | Seconds |"
-            echo "|---|---|"
-            jq -r '.times | to_entries[] | "| \(.key) | \(.value / 1000) |"' "$RUNNER_TEMP/times.json"
-            echo
-            jq -r '"\(.tests) tests, the probe included, each passed on three runs. The fix build compiled again: \(.rebuiltByFix | join(", "))."' "$RUNNER_TEMP/times.json"
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Vendored files are the recorded bytes, and their sources' bytes
         run: node stake-attestation/onchain/foundry/ci/check-vendored-sources.js --upstream
@@ -129,5 +120,8 @@ jobs:
           commit=$(jq -r .baseCommit "$DRAFT")
           echo "baseCommit $commit; the head is $(git rev-parse HEAD)"
           if [ "$(jq -r .repo "$DRAFT")" != https://github.com/verdikta/verdikta-applications ]; then echo "::error::the draft lists another repository"; exit 1; fi
-          if ! git merge-base --is-ancestor "$commit" HEAD; then echo "::error::baseCommit $commit is not an ancestor of the head"; exit 1; fi
-          git diff --exit-code --stat "$commit" HEAD -- foundry.toml stake-attestation/onchain/contracts stake-attestation/onchain/foundry/lib stake-attestation/onchain/foundry/test
+          # A full commit id, as the builder requires: never a name git would resolve (HEAD, a branch).
+          if ! printf '%s' "$commit" | grep -Eqx '[0-9a-f]{40}'; then echo "::error::baseCommit $commit is not a full lowercase commit id"; exit 1; fi
+          if ! git merge-base --is-ancestor "$commit^{commit}" HEAD; then echo "::error::baseCommit $commit is not an ancestor of the head"; exit 1; fi
+          # Everything forge reads at the root: foundry.toml and its src, libs, test and script folders.
+          git diff --exit-code --stat "$commit" HEAD -- foundry.toml stake-attestation/onchain/contracts stake-attestation/onchain/foundry/lib stake-attestation/onchain/foundry/test stake-attestation/onchain/foundry/script

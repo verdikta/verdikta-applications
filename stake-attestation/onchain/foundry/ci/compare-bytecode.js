@@ -154,9 +154,12 @@ function main() {
     const hhFile = path.join(o.hardhat, source, `${name}.json`);
     const hh = readJson(hhFile);
     const dbg = readJson(hhFile.replace(/\.json$/, '.dbg.json'));
+    // Each artifact's own build info: after an incremental Hardhat build they are not all one compilation's.
     const built = readJson(path.resolve(path.dirname(hhFile), dbg.buildInfo));
-    if (info && built.id !== info.id) problems.push(`${name}: Hardhat built it in another compilation (${built.id}) than the others (${info.id})`);
     info = info || built;
+    if (built.solcVersion !== SETTINGS.version) problems.push(`${name}: Hardhat compiled with solc ${built.solcVersion}, not ${SETTINGS.version}`);
+    if (!sameOptimizer(built.input.settings.optimizer)) problems.push(`${name}: Hardhat's optimizer is ${JSON.stringify(built.input.settings.optimizer)}`);
+    if (Boolean(built.input.settings.viaIR) !== Boolean(SETTINGS.settings.viaIR)) problems.push(`${name}: Hardhat's viaIR is ${Boolean(built.input.settings.viaIR)}`);
     const hhOut = built.output.contracts[source][name];
     const fg = readJson(path.join(o.forgeOut, `${path.basename(source)}`, `${name}.json`));
 
@@ -212,13 +215,10 @@ function main() {
     for (const file of got.keys()) if (!expected.has(file)) problems.push(`${name}: forge compiled ${file}, which Hardhat did not`);
   }
 
-  // Hardhat's settings, and the vendored set.
-  if (info.solcVersion !== SETTINGS.version) problems.push(`hardhat: solc ${info.solcVersion}, not ${SETTINGS.version}`);
-  if (!sameOptimizer(info.input.settings.optimizer)) problems.push(`hardhat: optimizer ${JSON.stringify(info.input.settings.optimizer)}`);
-  if (Boolean(info.input.settings.viaIR) !== Boolean(SETTINGS.settings.viaIR)) problems.push(`hardhat: viaIR is ${Boolean(info.input.settings.viaIR)}`);
+  // The vendored set.
   for (const file of vendored) if (!used.has(file)) problems.push(`${file} is vendored, and none of these contracts uses it`);
 
-  console.log(`settings: solc ${info.solcVersion}, optimizer ${JSON.stringify(info.input.settings.optimizer)}, viaIR ${Boolean(info.input.settings.viaIR)}, evmVersion ${info.input.settings.evmVersion} (Hardhat's build info)`);
+  console.log(`settings: solc ${info.solcVersion}, optimizer ${JSON.stringify(info.input.settings.optimizer)}, viaIR ${Boolean(info.input.settings.viaIR)}, evmVersion ${info.input.settings.evmVersion} (Hardhat's build info of ${CONTRACTS[0][1]})`);
   for (const p of problems) console.log(`PROBLEM: ${p}`);
   if (different) console.log(`FAIL: ${different} of ${CONTRACTS.length} contracts differ`);
   else console.log(problems.length ? `FAIL: the runtime code is equal, with ${problems.length} problem(s)` : `OK: ${CONTRACTS.length} contracts, the same runtime code outside immutables, library links and the metadata trailer`);

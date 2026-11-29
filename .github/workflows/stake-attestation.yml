@@ -214,6 +214,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          path: draft # a folder of its own: the listing folder below may hold a file of the draft's name
           sparse-checkout: ${{ inputs.dry-run-spec }}
           sparse-checkout-cone-mode: false
       - name: Download the listing folder the build job left
@@ -225,7 +226,7 @@ jobs:
         env:
           # The seed listing's commit and solc are held here; a dispatched draft's commit is the one that draft lists.
           BASE_COMMIT: ${{ inputs.dry-run-spec == '' && 'c5264e4b6ab5f088098d43ca4619fd74cf6148ab' || '' }}
-          DRAFT: ${{ inputs.dry-run-spec }}
+          DRAFT: ${{ inputs.dry-run-spec != '' && format('draft/{0}', inputs.dry-run-spec) || '' }}
           PUBLISH_REPOSITORY: ghcr.io/verdikta/stake-env
           SOLC: ${{ inputs.dry-run-spec == '' && '0.8.19' || inputs.dry-run-solc }}
         run: |

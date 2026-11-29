@@ -399,7 +399,8 @@ informational, and no outcome depends on it). A fix to `StakeAttestation.sol`, `
 slower by a factor not measured here. The listing check allows three times what it measures on its own
 runner: by that rule 24.3 s is 73 s, inside 90 s with little room. A proof with no fix builds in seconds.
 
-So the base deploys from the artifacts the first build made (`vm.deployCode`), and every call goes through an
+So the base deploys from the artifacts the first build made (forge-std's `deployCode`, which reads an
+artifact with `vm.getCode` and creates the contract from the test), and every call goes through an
 interface in `test/base/interfaces/`. `node onchain/foundry/ci/interfaces.js --write` writes
 `IStakeAttestation.sol`, `IStakeAttestationLens.sol` and `IMockVerdiktaAggregator.sol` from the three contracts'
 ABIs, structs included. An enum is `uint8` there, as in an ABI; `Enums.sol`, written from the enums of
@@ -413,7 +414,7 @@ refuses ETH, say) declares that contract in its own test file.
 
 `setUp()` deploys what `deploy/01_deploy_stake_attestation.js` deploys on the in-process network:
 `MockVerdiktaAggregator`, then `StakeAttestation(aggregator, owner, feeRecipient, 0.01 ETH)`. forge links
-`ClaimLogic` and `RecordLogic` itself when `vm.deployCode` loads the artifact; the base deploys neither. The
+`ClaimLogic` and `RecordLogic` itself in the artifact `deployCode` reads; the base deploys neither. The
 constructor makes the lens and the `EvaluationWallet` implementation, as on a chain. Nothing is etched and no
 storage is written: the actors are given ETH, and that is all. `sa` is the contract, `lens` the lens's views at
 the contract's address (its fallback serves them), `aggregator` the mock.
@@ -432,22 +433,10 @@ and `finalize`), `_confirm`, `_afterDisputeWindow`, `_oneHot` and `_vector`. Two
 - **`vm.prank` is spent by the next call, whatever it is**, a view or a precompile included. Read what a call
   needs first, then prank, then make the call, as the helpers do.
 
-A proof of concept is a test file in `onchain/foundry/test/` that inherits the base. It asserts the property the
-bug breaks, so it fails with the bug in place:
-
-```solidity
-import {ClaimState, IStakeAttestation, Outcome, StakeAttestationBase} from "./base/StakeAttestationBase.sol";
-
-contract FindingTest is StakeAttestationBase {
-    function test_finding() public {
-        uint256 id = _openListing();
-        (uint256 claimId,) = _revealedClaim(hunter, id);
-        _judge(claimId, _oneHot(Outcome.HIGH));
-        // ... the steps that show the bug ...
-        assertEq(sa.getClaim(claimId).state, ClaimState.Judged, "the property the bug breaks");
-    }
-}
-```
+A proof of concept is a test file in `onchain/foundry/test/` that inherits the base and asserts the property
+the bug breaks, so it fails with the bug in place. `onchain/foundry/ci/probe/ProofProbe.t.sol` has the shape of
+one (`import {...} from "./base/StakeAttestationBase.sol"`, a claim taken to a settled verdict, the listing,
+the claim and the record read back); CI builds and runs it as a claim's file.
 
 ### What CI holds
 
@@ -458,21 +447,22 @@ what it holds.
 | Check | What fails it |
 |---|---|
 | `forge build` and `forge test` at the root, before any `npm ci` | the committed files alone do not build, or a test fails |
-| `time-builds.js`, in a network namespace with no interface | a scratch copy of the committed files does not build offline; the built tree, moved to another folder, compiles a contract again; a proof's build there rewrites a contract's artifact; a test does not pass on three runs with the runner's fuzz seed |
+| `time-builds.js`, in a network namespace with no interface | the head commit's files do not build offline; the built tree, moved to another folder, writes an artifact again; a proof's build there writes again an artifact that was there; on one of three runs with the runner's fuzz seed, a test the test files declare does not run or does not pass |
 | `check-vendored-sources.js --upstream`, `--installed` | a vendored file is not its recorded bytes, its upstream's bytes, or the file Hardhat reads from `node_modules`; `vendored.json` and `package-lock.json` name different releases |
 | `compare-bytecode.js` | Hardhat's and forge's runtime code differ for StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens, EvaluationWallet or MockVerdiktaAggregator, outside each build's own immutable and link references (whose positions must agree) and solc's metadata trailer; forge built with other settings than `solidity.settings.cjs` and Hardhat's build info name, or from other sources |
 | `interfaces.js` | an interface is not made from its ABI, or differs from it |
-| `check-test-imports.js` | a test imports a contract's source, directly or through another file; a test etches code or writes storage |
-| `seeded-failures.sh --rebuild` | a check passes on a seeded difference: a byte of a vendored file, a function of an interface, a forbidden import, a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings) |
-| the listing draft's step | the draft's `baseCommit` is not an ancestor of the head, or `foundry.toml`, the contracts, `foundry/lib` or `foundry/test` differ between the two |
+| `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file; one etches code, writes storage or mocks a call |
+| `seeded-failures.sh --rebuild` | a check passes on a seeded difference, or fails it for another reason than the seed's: a byte of a vendored file, a function of an interface, a forbidden import, a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings) |
+| the listing draft's step | the draft's `baseCommit` is not a full commit id and an ancestor of the head, or `foundry.toml`, the contracts, `foundry/lib`, `foundry/test` or `foundry/script` differ between the two |
 
 `shared/test/repo/foundry.test.js`, in the main workflow, holds `foundry.toml` to Hardhat's settings file, to
-its own folders, no remapping, no FFI and the one permission; the `.gitattributes` rules to this build's
-paths; and the workflow to no secret, pinned actions, `contents: read` and no call of another workflow. The
-import rule is held by walking the imports, not by a clock: the times are printed, never judged.
+its own folders, an empty script folder, no remapping, no FFI and the one permission; the `.gitattributes`
+rules to this build's paths; and the workflow to no secret, pinned actions, `contents: read` and no call of
+another workflow. The import rule is held by walking the imports, not by a clock: the times are printed, never
+judged.
 
-`.gitattributes` pins the vendored bytes (`onchain/foundry/lib/** -text`: never converted) and LF for
-`foundry.toml`, `onchain/contracts/**` and `onchain/foundry/test/**`, whatever `core.autocrlf` says, so a
+`.gitattributes` pins the vendored bytes (`onchain/foundry/lib/** -text`: never converted) and LF for the
+root's `foundry.toml`, `onchain/contracts/**` and `onchain/foundry/test/**`, whatever `core.autocrlf` says, so a
 hunter's checkout on Windows holds the bytes the arbiters build. There is no repository-wide rule: the other
 applications here keep git's defaults.
 

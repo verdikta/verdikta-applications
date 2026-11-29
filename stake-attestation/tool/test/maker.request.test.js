@@ -28,6 +28,22 @@ after(async () => {
   await w.close();
 });
 
+/** Makes each read of `file` in a tool's folder fail, at the open (EACCES) or after it (EIO), until the function it returns is called. */
+function failRead(file, afterOpen) {
+  const real = { openSync: fs.openSync, readFileSync: fs.readFileSync };
+  let fd = null;
+  fs.openSync = (p, ...rest) => {
+    if (!String(p).endsWith(file)) return real.openSync(p, ...rest);
+    if (!afterOpen) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+    return (fd = real.openSync(p, ...rest));
+  };
+  fs.readFileSync = (from, ...rest) => {
+    if (from === fd) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+    return real.readFileSync(from, ...rest);
+  };
+  return () => Object.assign(fs, real);
+}
+
 const routes = () => api.calls.map((c) => `${c.method} ${c.route.replace(/[0-9a-f]{32}/, ':id')}`);
 const saved = (dir) => fs.readdirSync(path.dirname(stateFile(dir))).filter((f) => !f.startsWith('.')).sort();
 const INVITED = '0x70997970C51812dc3A010C7d01b50e0d17dc79C8';
@@ -321,13 +337,22 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   for (const unwritten of [[], ['list.json'], ['validation-report.json', 'list.json']]) {
     fs.writeFileSync(stateFile(dir3), JSON.stringify({ ...was, request: { digest: was.request.digest, site: was.request.site, stage: 'sent', id: was.request.id } }));
     for (const f of unwritten) fs.rmSync(stateFile(dir3, f));
-    // a view that is there and cannot be read stops the run as it is: nothing is taken for lost, nothing is removed
-    fs.chmodSync(stateFile(dir3, 'view.json'), 0o000);
-    await assert.rejects(makerOf(w, api).request({ listingDir: dir3, acknowledge: true }), (e) => e.code === 'FILE_ERROR', String(unwritten));
-    fs.chmodSync(stateFile(dir3, 'view.json'), 0o600);
+    // a view that is there and cannot be read, at the open or after it, stops the run: nothing is taken for lost or removed
+    for (const afterOpen of [false, true]) {
+      const restore = failRead('/view.json', afterOpen); // not code_review.json, which ends the same
+      await assert.rejects(makerOf(w, api).request({ listingDir: dir3, acknowledge: true }), (e) => e.code === 'FILE_ERROR', String(unwritten)).finally(restore);
+    }
     const found = await makerOf(w, api).request({ listingDir: dir3, acknowledge: true });
     assert.deepEqual([found.status, found.id, found.listingCid, found.scan], ['ready', was.request.id, cid, 'lost'], String(unwritten));
   }
+  // A file that is there and is not what the whole view holds stops the run before anything is made or asked: here
+  // the report was not written yet, and list.json names another CID. Nothing is written, removed or sent.
+  fs.writeFileSync(stateFile(dir3), JSON.stringify({ ...was, request: { digest: was.request.digest, site: was.request.site, stage: 'sent', id: was.request.id } }));
+  fs.rmSync(stateFile(dir3, 'validation-report.json'));
+  fs.writeFileSync(stateFile(dir3, 'list.json'), JSON.stringify({ ...readState(dir3, 'list.json'), listingCid: readState(dir3, 'list.json').disputeCid }));
+  const [calls3, files3] = [api.calls.length, saved(dir3)];
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir3, acknowledge: true }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes('list.json'));
+  assert.deepEqual([api.calls.length, saved(dir3), readState(dir3).request.stage], [calls3, files3, 'sent']);
   // a listing whose scan was not run has none to read: nothing is asked or signed for it
   api.reset();
   api.scanStatus = 'not_run';

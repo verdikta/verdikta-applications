@@ -18,7 +18,7 @@
 // The baseline scan is the maker's alone: the site hands it out for a second sign-in, read-scan, held the same way.
 import { within } from '../context.js';
 import { fail } from '../errors.js';
-import { heldDraft, listDiffers, loadListingState, readSaved, requestBody, requestDigest, saveJson } from './folder.js';
+import { heldDraft, listDiffers, loadListingState, readBytes, readSaved, requestBody, requestDigest, saveJson } from './folder.js';
 import { CALL_TIMEOUT_MS, codeOf, holdSiteToChain, signIn, siteCall } from './site.js';
 
 const LIST_ACTION = 'list-version';
@@ -113,18 +113,23 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
      * The saved answer of a ready request, held together before anything is said or signed on it: it is this
      * request's, and list.json, which a sender reads, is the arguments the site answered, CIDs and all.
      */
-    const answer = () => {
+    const answer = ({ complete = false } = {}) => {
       const view = readSaved(ws, 'view.json');
       if (view.id !== req.id) throw fail('SAVED_ANSWER_CHANGED', 'view.json is the answer to another request.');
       if (!whole(ctx, view, maker)) throw fail('SAVED_ANSWER_CHANGED', 'view.json is not a whole answer for this wallet.');
-      for (const [name, part] of [['list.json', view.list], ['validation-report.json', view.validationReport]]) {
-        if (canon(readSaved(ws, name)) !== canon(part)) throw fail('SAVED_ANSWER_CHANGED', `${name} is not what view.json holds.`);
+      // The two files made from the view are what it holds. With `complete`, after a stop that came before they were
+      // written, one that is not there is made from it, once every one that is there has been held to it.
+      const parts = [['list.json', view.list], ['validation-report.json', view.validationReport]];
+      const unwritten = parts.filter(([name]) => complete && readBytes(ws, name) === null);
+      for (const [name, part] of parts) {
+        if (!unwritten.some(([made]) => made === name) && canon(readSaved(ws, name)) !== canon(part)) throw fail('SAVED_ANSWER_CHANGED', `${name} is not what view.json holds.`);
       }
+      for (const [name, part] of unwritten) saveJson(ws, name, part);
       return { view, list: view.list };
     };
     /** The folder's saved scan, if it is this request's; a file that is gone, spoiled or another's is no scan. */
     const savedScan = () => {
-      const raw = ws.readOptional('scan.json');
+      const raw = readBytes(ws, 'scan.json');
       try {
         return scanOf(JSON.parse(raw), req.id);
       } catch {
@@ -149,15 +154,16 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     // A whole answer in the folder is this request's answer, whatever a stop left the state at: one saved just before
     // the state was is taken from the folder, with nothing asked of a site that may have forgotten the request.
     if (req?.stage === 'sent') {
+      let saved = null;
       try {
-        // the view is saved first, and the two files made from it after: a stop between them left a whole view to make them from
-        const view = readSaved(ws, 'view.json');
-        const parts = view.id === req.id && whole(ctx, view, maker) ? [['validation-report.json', view.validationReport], ['list.json', view.list]] : [];
-        for (const [name, part] of parts) if (ws.readOptional(name) === null) saveJson(ws, name, part);
-        save(req = { ...req, stage: 'ready', scan: answer().view.scan?.status === NO_SCAN ? NO_SCAN : 'unread' });
+        saved = readSaved(ws, 'view.json');
       } catch (err) {
-        if (err.code !== 'SAVED_ANSWER_CHANGED') throw err; // no such answer: the build is followed as it was
+        if (err.code !== 'SAVED_ANSWER_CHANGED') throw err;
       }
+      // Only a folder with no whole view of this request goes on following the build. With one, the view is saved
+      // first and the two files made from it after, so a stop between them left a view to make them from.
+      const found = saved?.id === req.id && whole(ctx, saved, maker);
+      if (found) save(req = { ...req, stage: 'ready', scan: answer({ complete: true }).view.scan?.status === NO_SCAN ? NO_SCAN : 'unread' });
     }
     if (req?.stage === 'ready') {
       answer();
@@ -210,7 +216,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     if (req.stage === 'signed') {
       // the request the wallet signed for: the draft's digest is the saved one's, so this body is those bytes, with
       // or without the file that recorded them, and the sign-in is the saved one, never a new one
-      if (ws.readOptional('request.json') === null) saveJson(ws, 'request.json', body);
+      if (readBytes(ws, 'request.json') === null) saveJson(ws, 'request.json', body);
       const sent = await call('submit', { body: { ...body, auth: req.auth } });
       if (sent.status === 202 && ID.test(text(sent.json.id))) {
         last = text(sent.json.status) || last;

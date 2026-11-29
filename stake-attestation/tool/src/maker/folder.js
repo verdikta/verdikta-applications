@@ -13,7 +13,7 @@ import { disclosureRecipientOf } from '@verdikta/stake-attestation-shared/disclo
 import { listMismatches } from '@verdikta/stake-attestation-shared/list-mismatches';
 
 import { codeReview } from '../common.js';
-import { fail } from '../errors.js';
+import { fail, ToolError } from '../errors.js';
 import { openWorkspace } from '../workspace.js';
 
 export const LISTING_STATE_DIR = '.verdikta-listing';
@@ -183,12 +183,21 @@ export function loadListingState(ctx, ws, maker) {
   return state;
 }
 
+/** A file of the tool's, or null if it is not there. One that is there and cannot be read, at the open or after it, is FILE_ERROR. */
+export function readBytes(ws, name) {
+  try {
+    return ws.readOptional(name);
+  } catch (err) {
+    throw err instanceof ToolError ? err : fail('FILE_ERROR', `${name} could not be read`);
+  }
+}
+
 /**
  * A saved JSON file of the folder's answer, an object; one that is missing, spoiled or anything else is said as that.
- * A file that is there and could not be read is another matter: that failure stops the run as the workspace says it.
+ * A file that is there and could not be read is another matter: that failure stops the run, with nothing removed.
  */
 export function readSaved(ws, name) {
-  const bytes = ws.readOptional(name);
+  const bytes = readBytes(ws, name);
   let value = null;
   try {
     value = JSON.parse(bytes);

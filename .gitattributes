@@ -1,1 +1,13 @@
 skills/verdikta-discover/scripts/preview.bundle.mjs linguist-generated=true
+
+# The stake-attestation contracts' Foundry build (foundry.toml; stake-attestation/README.md, "The Foundry
+# build"). A stake listing names a commit, and a hunter's proof must build and fail at that commit on their own
+# machine as it does on the arbiters', which run Linux. A checkout that rewrites line endings (git on Windows
+# with core.autocrlf) changes the vendored files, whose hashes VendoredFiles.t.sol checks, and the suite fails
+# before any proof is added. These rules name that build's paths only: the repository holds other applications.
+# The vendored bytes are never converted, either way:
+stake-attestation/onchain/foundry/lib/** -text
+# What a listing builds and runs is LF in every checkout, whatever core.autocrlf says:
+foundry.toml text eol=lf
+stake-attestation/onchain/contracts/** text eol=lf
+stake-attestation/onchain/foundry/test/** text eol=lf

@@ -1,0 +1,43 @@
+# The Foundry build of the stake-attestation contracts (stake-attestation/onchain/contracts), and of nothing
+# else in this repository (issue #252). It is at the root because a stake listing runs plain `forge build` and
+# `forge test` from there. Hardhat (stake-attestation/onchain/hardhat.config.js) stays the build that deploys;
+# this one compiles the same contracts with Hardhat's settings, and CI
+# (.github/workflows/stake-attestation-foundry.yml) fails unless the two builds give the same runtime code.
+# See stake-attestation/README.md, "The Foundry build".
+[profile.default]
+src = "stake-attestation/onchain/contracts"
+test = "stake-attestation/onchain/foundry/test"
+script = "stake-attestation/onchain/foundry/script"
+libs = ["stake-attestation/onchain/foundry/lib"]
+out = "stake-attestation/onchain/foundry/out"
+cache_path = "stake-attestation/onchain/foundry/cache"
+
+# Hardhat's settings (stake-attestation/onchain/solidity.settings.cjs): solc 0.8.23, optimizer on with 200
+# runs, viaIR. Hardhat names no EVM version and compiles for paris, which its build info records. CI holds
+# these lines to that file (stake-attestation/shared/test/repo/foundry.test.js) and what forge built with to
+# that file and to Hardhat's build info (foundry/ci/compare-bytecode.js).
+solc_version = "0.8.23"
+auto_detect_solc = false
+optimizer = true
+optimizer_runs = 200
+via_ir = true
+evm_version = "paris"
+
+# The vendored files only (stake-attestation/onchain/foundry/lib/vendored.json), nothing found by looking.
+auto_detect_remappings = false
+remappings = [
+    "@openzeppelin/contracts/=stake-attestation/onchain/foundry/lib/openzeppelin-contracts/",
+    "forge-std/=stake-attestation/onchain/foundry/lib/forge-std/src/",
+]
+# Hardhat's test harness: StakeAttestation with setters no deployment has, and a second full viaIR compile
+# of the contract. The mocks are built: the test base deploys MockVerdiktaAggregator, and the others are small.
+skip = ["stake-attestation/onchain/contracts/test/StakeAttestationHarness.sol"]
+
+# No FFI and no RPC endpoint. The one file permission lets VendoredFiles.t.sol read and hash the vendored files.
+ffi = false
+fs_permissions = [{ access = "read", path = "./stake-attestation/onchain/foundry/lib" }]
+
+# forge lints on every build by default: style advice on the contracts, which this build never changes, in
+# every build log. Off; `forge lint` still runs it.
+[lint]
+lint_on_build = false

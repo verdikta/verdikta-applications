@@ -446,12 +446,12 @@ the claim and the record read back); CI builds and runs it as a claim's file.
 | Check | What fails it |
 |---|---|
 | `forge build` and `forge test` at the root, before any `npm ci` | the committed files alone do not build, or a test fails |
-| `time-builds.js`, in a network namespace with no interface | the head commit's files do not build offline; the built tree, moved to another folder, writes an artifact again; a proof's build there writes again an artifact that was there; on one of three runs with the runner's fuzz seed, a test the test files declare does not run or does not pass |
+| `time-builds.js`, in a network namespace with no interface | the head commit's files do not build offline; the built tree, moved to another folder, writes an artifact again; a proof's build there writes again an artifact that was there; the test files do not declare the tests the script counts for each; on one of three runs with the runner's fuzz seed, a declared test does not run or does not pass |
 | `check-vendored-sources.js --upstream`, `--installed` | a vendored file is not its recorded bytes, its upstream's bytes, or the file Hardhat reads from `node_modules`; `vendored.json` and `package-lock.json` name different releases |
 | `compare-bytecode.js` | Hardhat's and forge's runtime code differ for StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens, EvaluationWallet or MockVerdiktaAggregator, outside each build's own immutable and link references (whose positions must agree) and solc's metadata trailer; forge built with other settings than `solidity.settings.cjs` and Hardhat's build info name, or from other sources |
 | `interfaces.js` | an interface is not made from its ABI, or differs from it |
-| `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file; one etches code, writes storage or mocks a call |
-| `seeded-failures.sh --rebuild` | a check passes on a seeded difference, or fails it for another reason than the seed's: a byte of a vendored file, a function of an interface, a forbidden import, a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings) |
+| `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file; one etches code, writes storage, mocks a call or uses a cheatcode the check has not allowed by name |
+| `seeded-failures.sh --rebuild` | a check passes on a seeded difference, or fails it for another reason than the seed's: a byte of a vendored file, a function of an interface, a forbidden import, a token's storage written, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings) |
 | the listing draft's step | the draft's `baseCommit` is not a full commit id and an ancestor of the head, or `foundry.toml`, the contracts, `foundry/lib`, `foundry/test` or `foundry/script` differ between the two |
 
 `shared/test/repo/foundry.test.js`, in the main workflow, holds `foundry.toml` to Hardhat's settings file, to

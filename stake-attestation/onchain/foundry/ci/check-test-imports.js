@@ -33,10 +33,14 @@ const VM_ALLOWED = new Set(['computeCreateAddress', 'deal', 'expectCall', 'expec
 // From the vendored Vm.sol and StdCheats.sol: what puts code or storage where no transaction did, or answers for a contract.
 const WRITERS = /\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs|cloneAccount|mockCall\w*|mockFunction|resetNonce|setNonce\w*)\s*\(|\b(?:deployCodeTo|destroyAccount|dealERC721|dealERC1155|expectAndMockCall|stdstore|stdStorage|StdStorage)\b/;
 
+// A Solidity string literal, for both readers below: an escape takes the next character whatever it is, a
+// line's end included (a string may go on after a backslash and a newline).
+const STRING = String.raw`"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'`;
+
 /** What Solidity source (comments gone) does that a test may not, by the three rules above. */
 function stateWrites(source) {
   // String literals emptied first: a parenthesis, a brace or a comma inside one is not the call's.
-  const text = source.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""');
+  const text = source.replace(new RegExp(STRING, 'g'), '""');
   const out = [...text.matchAll(/\bvm\s*\.\s*(\w+)/g)].filter((m) => !VM_ALLOWED.has(m[1])).map((m) => `vm.${m[1]}`);
   if (WRITERS.test(text)) out.push(WRITERS.exec(text)[0].trim());
   // deal(to, give) gives ETH, with vm. in front or not; deal(token, to, give) writes the token's storage. The
@@ -66,7 +70,7 @@ const shown = (file) => (path.relative(ROOT, file).startsWith('..') ? file : pat
 
 /** Solidity source without comments; string literals are kept whole. */
 function withoutComments(text) {
-  return text.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '/' ? ' ' : m));
+  return text.replace(new RegExp(String.raw`${STRING}|\/\/[^\n]*|\/\*[\s\S]*?\*\/`, 'g'), (m) => (m[0] === '/' ? ' ' : m));
 }
 
 /** foundry.toml's include paths: where an import that is not relative is looked for. It has no remapping. */

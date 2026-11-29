@@ -102,7 +102,7 @@ function interfaceSource({ name, contract }, abi) {
 
 /** Solidity source without comments; string literals are kept whole. */
 function withoutComments(text) {
-  return text.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '/' ? ' ' : m));
+  return text.replace(/"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '/' ? ' ' : m));
 }
 
 function enumsOf(sourceText) {

@@ -9,10 +9,21 @@
 //      a file under stake-attestation/onchain/contracts other than contracts/interfaces/. Every import is
 //      resolved as forge resolves it (a relative path, or a path under an include path of foundry.toml) and
 //      must exist under the test folder, the vendored libraries or contracts/interfaces/.
-//   2. No file there etches code, writes storage or mocks a call: a test starts from what a deployment has.
-//      A cheatcode is allowed by name (VM_ALLOWED: pranks, time, expectations, reads, and vm.deal, which gives
-//      an account ETH), so a new one is refused until it is read; the calls that write are refused on any
-//      receiver; forge-std's helpers that write are refused by name, and its deal when it is given a token.
+//   2. In the text of those files (the test folder and the probe, not the vendored libraries) three kinds of
+//      spelling are refused:
+//      - the cheatcode contract reached other than as `vm.<name>(` with a name on VM_ALLOWED (pranks, time,
+//        expectations, reads, and vm.deal, which gives an account ETH): another cheatcode; vm as a value
+//        (address(vm), `= vm`, an argument); the types Vm and VmSafe, but for the struct VmSafe.DirEntry;
+//        forge-std's other names for it (vmSafe, StdConstants, VM_ADDRESS, a constant named VM); its address
+//        as a literal, in any letter case; the string that address is derived from;
+//      - a call that etches code, writes storage or mocks a call, on any receiver (WRITERS);
+//      - forge-std's helpers that do one of those or move the test to a fork, by name, and its deal when it is
+//        given a token.
+//      The aim is tests that start from what a deployment has. The check itself reads spellings, in this
+//      repository's own test files, and is not a statement of what a test can do. It does not follow an address
+//      that is computed (from a number, a hash, pieces of a string), assembly or a low-level call, and it does
+//      not read what forge-std's other helpers do with the cheatcode contract (makeAddr, skip, hoax). A
+//      reviewer reads a test for those.
 //
 // The proof probe (foundry/ci/probe), which time-builds.js copies into the test folder, is walked as if it
 // stood there; a test file of its name would stand in its place, and is refused.
@@ -30,18 +41,33 @@ const ROOT = path.resolve(ONCHAIN, '../..');
 const CONTRACTS = path.join(ONCHAIN, 'contracts') + path.sep;
 const ALLOWED = [path.join(ONCHAIN, 'contracts/interfaces') + path.sep, path.join(ONCHAIN, 'foundry/lib') + path.sep];
 const VM_ALLOWED = new Set(['computeCreateAddress', 'deal', 'expectCall', 'expectEmit', 'expectRevert', 'getBlockTimestamp', 'getCode', 'getDeployedCode', 'getNonce', 'label', 'load', 'parseJsonTypeArray', 'prank', 'readDir', 'readFile', 'readFileBinary', 'startPrank', 'stopPrank', 'toString', 'warp']);
-// From the vendored Vm.sol and StdCheats.sol: what puts code or storage where no transaction did, or answers for a contract.
-const WRITERS = /\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs|cloneAccount|mockCall\w*|mockFunction|resetNonce|setNonce\w*)\s*\(|\b(?:deployCodeTo|destroyAccount|dealERC721|dealERC1155|expectAndMockCall|stdstore|stdStorage|StdStorage)\b/;
+// From the vendored Vm.sol, StdCheats.sol and Config.sol: what puts code or storage where no transaction did, answers
+// for a contract, or moves the test to a fork.
+const WRITERS = /\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs|cloneAccount|mockCall\w*|mockFunction|resetNonce|setNonce\w*)\s*\(|\b(?:deployCodeTo|destroyAccount|dealERC721|dealERC1155|expectAndMockCall|stdstore|stdStorage|StdStorage|_loadConfigAndForks)\b/;
 
 // A Solidity string literal, for both readers below: an escape takes the next character whatever it is, a
 // line's end included (a string may go on after a backslash and a newline).
 const STRING = String.raw`"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'`;
 
-/** What Solidity source (comments gone) does that a test may not, by the three rules above. */
+// The one use of forge-std's cheatcode types in the suite: VendoredFiles.t.sol lists a folder, and vm.readDir
+// returns VmSafe.DirEntry[]. A struct type and the import of its name reach nothing.
+const VM_TYPE_ALLOWED = /\bimport\s*\{\s*VmSafe\s*\}\s*from\s*""\s*;|\bVmSafe\s*\.\s*DirEntry\b/g;
+const OTHERWISE = 'the cheatcode contract other than as vm.<an allowed name>(: ';
+
+/** The spellings in Solidity source (comments gone) that rule 2 refuses. */
 function stateWrites(source) {
   // String literals emptied first: a parenthesis, a brace or a comma inside one is not the call's.
   const text = source.replace(new RegExp(STRING, 'g'), '""');
-  const out = [...text.matchAll(/\bvm\s*\.\s*(\w+)/g)].filter((m) => !VM_ALLOWED.has(m[1])).map((m) => `vm.${m[1]}`);
+  const out = [];
+  // vm is followed by a dot, an allowed name and a parenthesis; anything else is another cheatcode or vm as a value.
+  for (const m of text.matchAll(/\bvm\b(?:\s*\.\s*(\w+)\s*\()?/g)) {
+    if (!m[1]) out.push(`${OTHERWISE}vm as a value`);
+    else if (!VM_ALLOWED.has(m[1])) out.push(`vm.${m[1]}`);
+  }
+  for (const m of text.replace(VM_TYPE_ALLOWED, ' ').matchAll(/\b(?:Vm|VmSafe|vmSafe|StdConstants|VM_ADDRESS|VM)\b/g)) out.push(OTHERWISE + m[0]);
+  // The address and the string it is the hash of, read in the source as written, string literals included.
+  if (/7109709ECfa91a80626fF3989D68f67F5b1DD12D/i.test(source.replace(/_/g, ''))) out.push(`${OTHERWISE}its address`);
+  if (source.includes('hevm cheat code')) out.push(`${OTHERWISE}the string its address is derived from`);
   if (WRITERS.test(text)) out.push(WRITERS.exec(text)[0].trim());
   // deal(to, give) gives ETH, with vm. in front or not; deal(token, to, give) writes the token's storage. The
   // arguments are counted, positional or named ({to: ..., give: ...}).
@@ -82,6 +108,23 @@ function includePaths() {
   return [...list[1].matchAll(/"([^"]+)"/g)].map((m) => path.join(ROOT, m[1]));
 }
 
+/**
+ * The path of each import directive of Solidity source (comments gone): import "x"; import "x" as y;
+ * import * as y from "x"; import {a, b as c} from "x". `import` is the keyword only: the word inside a string
+ * literal (an assertion's message) is skipped with its literal. null stands for a directive that could not be read.
+ */
+function imports(text) {
+  const out = [];
+  const token = new RegExp(`${STRING}|\\bimport\\b`, 'g');
+  for (let m; (m = token.exec(text));) {
+    if (m[0] !== 'import') continue;
+    const directive = /^import\b[^;"']*["']([^"']+)["'][^;"']*;/.exec(text.slice(m.index));
+    out.push(directive ? directive[1] : null);
+    if (directive) token.lastIndex = m.index + directive[0].length;
+  }
+  return out;
+}
+
 function sources(dir) {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -104,10 +147,9 @@ function main() {
     if (seen.has(file)) continue;
     seen.set(file, chain);
     const text = withoutComments(fs.readFileSync(EXTRA.get(file) || file, 'utf8'));
-    if (file.startsWith(TEST)) for (const what of stateWrites(text)) problems.push(`${shown(file)} etches code, writes storage, mocks a call or uses a cheatcode this check has not allowed: ${what}`);
-    // import "x"; import "x" as y; import * as y from "x"; import {a, b as c} from "x";
-    for (const m of text.matchAll(/\bimport\b[^;"']*["']([^"']+)["'][^;]*;/g)) {
-      const spec = m[1];
+    if (file.startsWith(TEST)) for (const what of stateWrites(text)) problems.push(`${shown(file)} has a spelling this check refuses: ${what}`);
+    for (const spec of imports(text)) {
+      if (spec === null) { problems.push(`an import this check cannot read, in ${shown(file)}`); continue; }
       const target = spec.startsWith('.') ? path.resolve(path.dirname(file), spec) : includes.map((dir) => path.join(dir, spec)).find((f) => fs.existsSync(f)) || null;
       const via = [...chain, target || spec].map((f) => (path.isAbsolute(f) ? shown(f) : f)).join(' -> ');
       if (!target) problems.push(`an import that is neither relative nor under an include path: ${via}`);
@@ -119,7 +161,7 @@ function main() {
   }
   console.log(`${tests.length} files under ${shown(TEST)}, ${seen.size} files with everything they import`);
   for (const p of problems) console.log(`PROBLEM: ${p}`);
-  console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : "OK: no test imports a contract's source, etches code, writes storage or mocks a call");
+  console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : "OK: no test imports a contract's source, and none has a spelling this check refuses");
   return problems.length ? 1 : 0;
 }
 

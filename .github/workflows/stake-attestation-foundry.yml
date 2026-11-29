@@ -98,7 +98,7 @@ jobs:
       - name: The interfaces are made from the ABIs and equal to them
         run: node stake-attestation/onchain/foundry/ci/interfaces.js
 
-      - name: No test imports a contract's source, etches code or writes storage
+      - name: No test imports a contract's source or has a spelling the check refuses (a write, a mock, a cheatcode off its list)
         run: node stake-attestation/onchain/foundry/ci/check-test-imports.js
 
       - name: The suite ran with the runner's fuzz seed

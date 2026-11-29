@@ -111,7 +111,7 @@ test('the dry run is due on the paths of what it runs, and always when dispatche
   ]);
   for (const p of step.env.DRY_RUN_PATHS.trim().split('\n')) assert.ok(fs.existsSync(path.join(REPO_ROOT, p)), p);
   // The step itself, in a repository whose last commit changes `files`.
-  const dueFor = (files, event = 'pull_request') => {
+  const dueFor = (files, event = 'pull_request', inputs = {}) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vab-due-'));
     try {
       const git = (...args) => {
@@ -129,8 +129,8 @@ test('the dry run is due on the paths of what it runs, and always when dispatche
       git('add', '-A');
       git('commit', '-q', '--allow-empty', '-m', 'change');
       const output = path.join(dir, 'github-output');
-      const r = spawnSync('bash', ['-c', step.run], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, GITHUB_OUTPUT: output, EVENT_NAME: event, DRY_RUN_PATHS: step.env.DRY_RUN_PATHS } });
-      assert.equal(r.status, 0, r.stdout + r.stderr);
+      const r = spawnSync('bash', ['-c', step.run], { cwd: dir, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: dir, GITHUB_OUTPUT: output, EVENT_NAME: event, DRY_RUN_SPEC: '', DRY_RUN_SOLC: '', ...inputs, DRY_RUN_PATHS: step.env.DRY_RUN_PATHS } });
+      if (r.status !== 0) return `exit ${r.status}: ${r.stdout.trim()}`;
       return fs.readFileSync(output, 'utf8').trim();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -143,6 +143,12 @@ test('the dry run is due on the paths of what it runs, and always when dispatche
     assert.equal(dueFor([f]), 'due=false', f);
   }
   assert.equal(dueFor([], 'workflow_dispatch'), 'due=true', 'always when dispatched');
+  // A dispatched draft comes with its solc, and a solc with a draft: refused here, before the builder starts.
+  assert.deepEqual([step.env.DRY_RUN_SPEC, step.env.DRY_RUN_SOLC], ['${{ inputs.dry-run-spec }}', '${{ inputs.dry-run-solc }}']);
+  const DRAFT = { DRY_RUN_SPEC: 'stake-attestation/onchain/foundry/listing/code_review.json' };
+  assert.equal(dueFor([], 'workflow_dispatch', { ...DRAFT, DRY_RUN_SOLC: '0.8.23' }), 'due=true');
+  for (const solc of ['', 'latest', '0.8']) assert.match(dueFor([], 'workflow_dispatch', { ...DRAFT, DRY_RUN_SOLC: solc }), /^exit 1: ::error::dry-run-spec names a draft, so dry-run-solc must name the solc release/, solc);
+  assert.equal(dueFor([], 'workflow_dispatch', { DRY_RUN_SOLC: '0.8.23' }), 'exit 1: ::error::dry-run-solc is read only with dry-run-spec');
   const checkout = due.steps.find((s) => String(s.uses ?? '').startsWith('actions/checkout@'));
   assert.equal(checkout.with['fetch-depth'], 2);
   assert.equal(checkout.with['persist-credentials'], false);

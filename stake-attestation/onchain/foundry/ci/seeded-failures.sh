@@ -36,6 +36,28 @@ cp -R "$onchain/foundry/lib" "$tmp/lib"
 printf ' ' >> "$tmp/lib/@openzeppelin/contracts/access/Ownable.sol"
 expect 1 "^PROBLEM: @openzeppelin/contracts/access/Ownable.sol: sha256 " "one byte added to a vendored file" node "$here/check-vendored-sources.js" --lib "$tmp/lib"
 
+# A release name that is a branch upstream, not a tag: a local repository stands for forge-std's, holding the
+# vendored files in one commit under a branch of the tag's name, and then under the tag itself.
+tag="$(node -e '
+  const fs = require("fs"), path = require("path");
+  const [lib, to, upstream] = process.argv.slice(1);
+  const manifest = JSON.parse(fs.readFileSync(path.join(lib, "vendored.json"), "utf8"));
+  manifest.sources = manifest.sources.filter((s) => s.id === "forge-std");
+  manifest.files = manifest.files.filter((f) => f.source === "forge-std");
+  for (const f of manifest.files) for (const copy of [path.join(to, f.path), path.join(upstream + ".git", f.from)]) {
+    fs.mkdirSync(path.dirname(copy), { recursive: true });
+    fs.copyFileSync(path.join(lib, f.path), copy);
+  }
+  const git = (...a) => require("child_process").execFileSync("git", ["-C", upstream + ".git", "-c", "user.name=seed", "-c", "user.email=seed@example.invalid", "-c", "commit.gpgsign=false", ...a]).toString().trim();
+  git("init", "-q", "-b", manifest.sources[0].tag); git("add", "-A"); git("commit", "-q", "-m", "seed");
+  Object.assign(manifest.sources[0], { repository: "file://" + upstream, commit: git("rev-parse", "HEAD") });
+  fs.writeFileSync(path.join(to, "vendored.json"), JSON.stringify(manifest));
+  console.log(manifest.sources[0].tag);
+' "$onchain/foundry/lib" "$tmp/lib-tag" "$tmp/upstream")"
+expect 1 "^PROBLEM: forge-std: file://.*/upstream has no tag $tag\$" "a branch upstream with the release's name, and no tag" node "$here/check-vendored-sources.js" --lib "$tmp/lib-tag" --upstream
+git -C "$tmp/upstream.git" -c tag.gpgsign=false tag "$tag"
+expect 0 "^forge-std: file://.*/upstream $tag \([0-9a-f]{40}\), [0-9]+ files\$" "the same commit under the tag itself" node "$here/check-vendored-sources.js" --lib "$tmp/lib-tag" --upstream
+
 # One function of an interface: taken out of the file, then out of the contract's ABI as Hardhat built it.
 cp -R "$onchain/foundry/test/base/interfaces" "$tmp/interfaces"
 grep -v 'function hold(' "$onchain/foundry/test/base/interfaces/IStakeAttestation.sol" > "$tmp/interfaces/IStakeAttestation.sol"
@@ -77,10 +99,27 @@ written() { # written FILE CALL
 }
 written Token.t.sol 'deal(address(sa), makeAddr("a)\
 b"), 1);'
-expect 1 "^PROBLEM: .*Token.t.sol .*: deal with a token$" "a test that writes a token's storage" node "$here/check-test-imports.js" --with "$tmp/Token.t.sol"
+expect 1 "^PROBLEM: .*Token.t.sol has a spelling this check refuses: deal with a token$" "a test that writes a token's storage" node "$here/check-test-imports.js" --with "$tmp/Token.t.sol"
 written Eth.t.sol 'deal(makeAddr("a)\
 b"), 1 ether);'
 expect 0 "^OK: no test imports" "the same label on the deal that gives ETH" node "$here/check-test-imports.js" --with "$tmp/Eth.t.sol"
+
+# The cheatcode contract by another name than vm, and vm as a value: each refused, as the same kind of problem.
+while IFS='|' read -r name spelling call; do
+  written "$name.t.sol" "$call"
+  expect 1 "^PROBLEM: .*$name.t.sol has a spelling this check refuses: the cheatcode contract other than as vm\.<an allowed name>\(: $spelling\$" "the cheatcode contract reached as: $spelling" node "$here/check-test-imports.js" --with "$tmp/$name.t.sol"
+done <<'CASES'
+Constant|StdConstants|StdConstants.VM.setEvmVersion("berlin");
+Alias|vm as a value|Vm other = vm; other.setEvmVersion("berlin");
+Cast|VM_ADDRESS|Vm(VM_ADDRESS).setEvmVersion("berlin");
+Safe|vmSafe|vmSafe.setEnv("A", "b");
+Literal|its address|VmSafe(0x7109709ecfa91a80626ff3989d68f67f5b1dd12d).getEvmVersion();
+Derived|the string its address is derived from|address(uint160(uint256(keccak256("hevm cheat code")))).call("");
+CASES
+
+# The word import in an assertion's message is not an import: this file imports the base and nothing else.
+written Messages.t.sol 'assertTrue(true, "import failed"); assertTrue(true, "next check");'
+expect 0 "^OK: no test imports" "two assertion messages, one with the word import" node "$here/check-test-imports.js" --with "$tmp/Messages.t.sol"
 
 # One byte of runtime code: Hardhat's artifact of StakeAttestation with its first opcode changed, so the length,
 # the settings and every reference's position stay what they were.

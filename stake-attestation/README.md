@@ -447,11 +447,11 @@ the claim and the record read back); CI builds and runs it as a claim's file.
 |---|---|
 | `forge build` and `forge test` at the root, before any `npm ci` | the committed files alone do not build, or a test fails |
 | `time-builds.js`, in a network namespace with no interface | the head commit's files do not build offline; the built tree, moved to another folder, writes an artifact again; a proof's build there writes again an artifact that was there; the test files do not declare the tests the script counts for each; on one of three runs with the runner's fuzz seed, a declared test does not run or does not pass |
-| `check-vendored-sources.js --upstream`, `--installed` | a vendored file is not its recorded bytes, its upstream's bytes, or the file Hardhat reads from `node_modules`; `vendored.json` and `package-lock.json` name different releases |
+| `check-vendored-sources.js --upstream`, `--installed` | a vendored file is not its recorded bytes, its upstream's bytes, or the file Hardhat reads from `node_modules`; a git source's tag is not a tag upstream, or names another commit; `vendored.json` and `package-lock.json` name different releases |
 | `compare-bytecode.js` | Hardhat's and forge's runtime code differ for StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens, EvaluationWallet or MockVerdiktaAggregator, outside each build's own immutable and link references (whose positions must agree) and solc's metadata trailer; forge built with other settings than `solidity.settings.cjs` and Hardhat's build info name, or from other sources |
 | `interfaces.js` | an interface is not made from its ABI, or differs from it |
-| `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file; one etches code, writes storage, mocks a call or uses a cheatcode the check has not allowed by name |
-| `seeded-failures.sh --rebuild` | a check passes on a seeded difference, or fails it for another reason than the seed's: a byte of a vendored file, a function of an interface, a forbidden import, a token's storage written, a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings) |
+| `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file; or its text has a spelling the check refuses: a call that etches code, writes storage or mocks a call, a cheatcode that is not on the check's list, the cheatcode contract reached in any way but `vm.<a listed name>(` |
+| `seeded-failures.sh --rebuild` | a check passes on a seeded difference, or fails it for another reason than the seed's: a byte of a vendored file, a release name that upstream has as a branch only, a function of an interface, a forbidden import, a token's storage written, the cheatcode contract by another name, a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings) |
 | the listing draft's step | the draft's `baseCommit` is not a full commit id and an ancestor of the head, or `foundry.toml`, the contracts, `foundry/lib`, `foundry/test` or `foundry/script` differ between the two |
 
 `shared/test/repo/foundry.test.js`, in the main workflow, holds `foundry.toml` to Hardhat's settings file, to
@@ -459,6 +459,11 @@ its own folders, an empty script folder, no remapping, no FFI and the one permis
 rules to this build's paths; and the workflow to no secret, pinned actions, `contents: read` and no call of
 another workflow. The import rule is held by walking the imports, not by a clock: the times are printed, never
 judged.
+
+`check-test-imports.js` reads spellings, in this repository's own test files and the probe. It is not a
+statement of what a test can do: it does not follow an address that is computed, assembly or a low-level call,
+and of forge-std's helpers it refuses only the ones that write or fork, by name. A reviewer reads a test for
+the rest.
 
 `.gitattributes` pins the vendored bytes (`onchain/foundry/lib/** -text`: never converted) and LF for the
 root's `foundry.toml`, `onchain/contracts/**` and `onchain/foundry/test/**`, whatever `core.autocrlf` says, so a
@@ -1433,7 +1438,8 @@ it holds the validation report to every step ok, validated under gVisor, with th
 the image. The call grants `packages: write`, because GitHub checks every called job's permissions before
 anything runs, publish's included, whatever its condition; no job that runs holds it. A dispatch of the workflow
 may name another draft of this repository for that same job to read (`dry-run-spec`, with `dry-run-solc`, the
-solc its setup must leave): the report then holds the build to the commit that draft lists. Nothing else of the
+solc release its setup must leave; one without the other is refused before the builder starts): the report then holds
+the build to the commit that draft lists. Nothing else of the
 call can be chosen, and it stays the one call of the builder workflow here.
 
 **Production signing** is `.github/workflows/stake-attestation-builder-sign.yml`, which Verdikta's

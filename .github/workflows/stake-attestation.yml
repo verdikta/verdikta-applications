@@ -21,7 +21,7 @@ on:
         type: string
         default: ''
       dry-run-solc:
-        description: With dry-run-spec, the solc release that draft's setup must leave in the image (0.8.23 for the draft above).
+        description: Required with dry-run-spec, and read only with it. The solc release that draft's setup must leave in the image (0.8.23 for the draft above).
         required: false
         type: string
         default: ''
@@ -152,6 +152,8 @@ jobs:
         id: paths
         env:
           EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN_SPEC: ${{ inputs.dry-run-spec }}
+          DRY_RUN_SOLC: ${{ inputs.dry-run-solc }}
           DRY_RUN_PATHS: |
             .github/workflows/stake-attestation.yml
             .github/workflows/stake-attestation-builder.yml
@@ -162,6 +164,10 @@ jobs:
             stake-attestation/builder/test/fixtures/seed-listing/
         run: |
           set -euo pipefail
+          # A dispatch names a draft and the solc its setup must leave, both or neither. Said here, before the
+          # builder runs: the report would refuse the pair only after the whole build.
+          if [ -n "$DRY_RUN_SPEC" ] && ! [[ "$DRY_RUN_SOLC" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::dry-run-spec names a draft, so dry-run-solc must name the solc release its setup leaves (0.8.23, say); it is '$DRY_RUN_SOLC'"; exit 1; fi
+          if [ -z "$DRY_RUN_SPEC" ] && [ -n "$DRY_RUN_SOLC" ]; then echo "::error::dry-run-solc is read only with dry-run-spec"; exit 1; fi
           if [ "$EVENT_NAME" != pull_request ]; then echo "due=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           set --
           while IFS= read -r path; do

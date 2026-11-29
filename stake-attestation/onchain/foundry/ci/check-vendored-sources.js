@@ -9,7 +9,8 @@
 // With --upstream, against each source:
 //   - an npm source: the registry's integrity for that version is the one recorded, the tarball downloaded
 //     from the recorded URL has it, and each file is the tarball's entry, byte for byte;
-//   - a git source: the tag names the recorded commit, and each file is that commit's blob, byte for byte.
+//   - a git source: the repository's tag of that name (refs/tags/<tag>, never a branch) names the recorded
+//     commit, and each file is that commit's blob, byte for byte.
 //
 //   node stake-attestation/onchain/foundry/ci/check-vendored-sources.js [--installed] [--upstream] [--lib <dir>]
 //
@@ -117,13 +118,21 @@ async function npmSource(source, files, tmp) {
 }
 
 function gitSource(source, files, tmp) {
-  const dir = path.join(fs.mkdtempSync(path.join(tmp, `${source.id}-`)), 'repo');
-  const git = (...a) => execFileSync('git', ['-c', 'advice.detachedHead=false', ...a], { maxBuffer: 64 << 20 });
-  // One commit's trees; each blob is fetched when it is read.
-  git('clone', '--quiet', '--filter=blob:none', '--no-checkout', '--depth', '1', '--branch', source.tag, `${source.repository}.git`, dir);
-  const commit = git('-C', dir, 'rev-parse', 'HEAD^{commit}').toString().trim();
-  if (commit !== source.commit) problems.push(`${source.id}: tag ${source.tag} names ${commit}, vendored.json has ${source.commit}`);
-  for (const f of files) compare(f, git('-C', dir, 'cat-file', 'blob', `${source.commit}:${f.from}`), `${f.from} at ${source.repository} ${source.tag}`);
+  const dir = fs.mkdtempSync(path.join(tmp, `${source.id}-`));
+  const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'init.defaultBranch=main', ...a], { maxBuffer: 64 << 20 });
+  const [url, ref] = [`${source.repository}.git`, `refs/tags/${source.tag}`];
+  // The tag by its full ref: a branch of that name is not the release.
+  if (!git('ls-remote', url, ref).toString().split('\n').some((line) => line.split('\t')[1] === ref)) {
+    problems.push(`${source.id}: ${source.repository} has no tag ${source.tag}`);
+    return;
+  }
+  // That ref alone, at depth 1; the commit it names, through the tag object if it has one.
+  git('init', '--quiet');
+  git('fetch', '--quiet', '--depth', '1', url, `+${ref}:${ref}`);
+  const commit = git('rev-parse', `${ref}^{commit}`).toString().trim();
+  // No blob is compared for a tag that names another commit.
+  if (commit !== source.commit) { problems.push(`${source.id}: tag ${source.tag} names ${commit}, vendored.json has ${source.commit}`); return; }
+  for (const f of files) compare(f, git('cat-file', 'blob', `${commit}:${f.from}`), `${f.from} at ${source.repository} ${source.tag}`);
   console.log(`${source.id}: ${source.repository} ${source.tag} (${commit}), ${files.length} files`);
 }
 

@@ -2,7 +2,7 @@
   "version": 1,
   "kind": "bug",
   "repo": "https://github.com/verdikta/verdikta-applications",
-  "baseCommit": "66be73860cd336079227dd9fa76bf91c73d9605d",
+  "baseCommit": "55b1403ebea21d2939e38a314873532a5f537af7",
   "env": {
     "from": "foundry"
   },

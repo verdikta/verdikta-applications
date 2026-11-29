@@ -1617,7 +1617,8 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      same bytes with the same sign-in, which the site takes once: if it took them the first time, the tool says
      `REQUEST_NOT_TAKEN` and sends nothing new in that run. Only a definite no (a 4xx) forgets the signed request.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
-     (`read-scan` on `listing:<id>`, held the same way) and saves it. On a 400, `refused` or `error` it prints the
+     (`read-scan` on `listing:<id>`, held the same way) and saves it. An answer is saved only whole (the arguments and
+     both archive CIDs) and only if it names this request's id, the scan's too; any other leaves the request as it was. On a 400, `refused` or `error` it prints the
      site's code and each issue, exits 1 and leaves the folder as it was before it asked: no request and no file of
      its answer, one a stopped run had half saved included.
   5. A ready result says whether the saved arguments of `list()` are the draft's, and where they differ (`listMatches`
@@ -1625,11 +1626,12 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      anything: `listMismatches`, which moved to the shared package (`shared/src/listMismatches.js`), one implementation
      for both. Windows the draft leaves out are common's defaults, an award is read in either of common's two forms,
      and the disclosure key is compared as the bytes `list()` stores. The oracle settings and the two CIDs are the
-     site's and are not compared. An array is compared item by item and a scalar is never an array: text that only
-     reads the same is no match. `request` refuses nothing on the report and sends nothing to the chain: refusing to
+     site's and are not compared. An array is compared item by item, a scalar is never an array, and a JSON number too
+     large to be exact is nobody's amount: text that only reads the same is no match. `request` refuses nothing on the report and sends nothing to the chain: refusing to
      send arguments that differ is for the verb that sends them (#258), as the page refuses for a request of its own.
-     `list.json` is what such a sender reads, so a run again holds it to the answer in `view.json`, the two CIDs
-     included (`SAVED_ANSWER_CHANGED`).
+     `list.json` is what such a sender reads, so every run on a ready request first holds the saved answer together,
+     before anything is said or signed on it: `view.json` is this request's, and `list.json` and
+     `validation-report.json` are what it holds, in any order of keys (`SAVED_ANSWER_CHANGED`).
 
 Not among these verbs: `list()` and the opening `fund()` (#258), upkeep and claims, a contract listing's signature, a
 wallet that is not a key file, a contract wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API

@@ -184,12 +184,12 @@ export function loadListingState(ctx, ws, maker) {
   return state;
 }
 
-/** A saved JSON file of the folder; a missing or spoiled one is said as that. */
+/** A saved JSON file of the folder's answer; one that is missing or spoiled is said as that. */
 export function readSaved(ws, name) {
   try {
     return JSON.parse(ws.read(name).toString('utf8'));
   } catch (err) {
-    throw err.code === 'FILE_MISSING' || err.code === 'FILE_NOT_PRIVATE' ? err : fail('SAVED_ANSWER_CHANGED', `${name} cannot be read.`);
+    throw err.code === 'FILE_NOT_PRIVATE' ? err : fail('SAVED_ANSWER_CHANGED', `${name} is missing or cannot be read.`);
   }
 }
 

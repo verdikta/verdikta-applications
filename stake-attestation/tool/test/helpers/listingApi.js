@@ -8,7 +8,7 @@
 // A test sets what the site does next on the object this returns: `status` and `statusCode`, `invalid` (the issues of
 // a 400, at the challenge or with `invalidAt: 'submit'` at the request), `outcome` (ready, refused or error),
 // `pending` (how many reads say building first), `scanStatus`, `tamper` (a function over a challenge before it is
-// answered), `alterList` (one over a ready listing's arguments of list()), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
+// answered), `alterView` and `alterScan` (one over a listing's view, or its scan, as it is read), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
 // and answered 202 with no id), and `viewDelayMs`, `statusDelayMs` and `scanDelayMs` (how long a read of a listing,
 // of the status, or a scan's challenge takes to answer).
 import crypto from 'node:crypto';
@@ -27,7 +27,7 @@ const LIMITS = { cpus: 2, memoryMb: 4096, buildSeconds: 13, testSeconds: 5, runS
 export async function startListingApi(w) {
   const api = { calls: [], listings: new Map(), challenges: new Map(), accepted: 0 };
   api.reset = () => Object.assign(api, {
-    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterList: null, dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
+    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
   });
   api.reset();
 
@@ -68,7 +68,7 @@ export async function startListingApi(w) {
       scan: api.scanStatus === 'done' ? { status: 'done', finishedAt: job.at } : { status: api.scanStatus },
       validationReport: { kind: 'verdikta-listing-validation', status: 'accepted', steps: [{ name: 'spec', status: 'ok' }, { name: 'build', status: 'ok' }] },
       archives: { listing: { cid: cids.listing }, dispute: { cid: cids.dispute } },
-      list: (api.alterList ?? ((l) => l))(plain({ params, listingCid: cids.listing, disputeCid: cids.dispute, knownIssueIds })),
+      list: plain({ params, listingCid: cids.listing, disputeCid: cids.dispute, knownIssueIds }),
       trust: 'dev',
     };
   }
@@ -101,7 +101,7 @@ export async function startListingApi(w) {
     if (method === 'GET' && job && !listing[2]) {
       const v = view(job);
       job.reads += 1;
-      return [200, v];
+      return [200, api.alterView ? api.alterView(v) : v];
     }
     if (method === 'POST' && job && listing[2] === '/scan/challenge') return [200, challenge('read-scan', `listing:${job.id}`, job.body.maker)];
     if (method === 'POST' && job && listing[2] === '/scan') {
@@ -112,7 +112,7 @@ export async function startListingApi(w) {
         signer = ethers.verifyMessage(authMessageText({ ...c, action: 'read-scan', resource: `listing:${job.id}` }), body.signature);
       } catch { /* below */ }
       if (!c || signer !== c.address) return [c ? 403 : 401, { error: c ? 'NOT_THE_MAKER' : 'CHALLENGE_UNKNOWN', detail: 'the sign-in does not check' }];
-      return [200, { id: job.id, maker: job.body.maker, status: 'done', scan: { version: 1, status: 'ok', tools: {}, files: { inScope: ['src/Vault.sol'], skipped: [] }, findings: [{ tool: 'slither', rule: 'reentrancy-eth', severity: 'High', path: 'src/Vault.sol', line: 12, message: SCAN_MARKER }] }, error: null }];
+      return [200, (api.alterScan ?? ((x) => x))({ id: job.id, maker: job.body.maker, status: 'done', scan: { version: 1, status: 'ok', tools: {}, files: { inScope: ['src/Vault.sol'], skipped: [] }, findings: [{ tool: 'slither', rule: 'reentrancy-eth', severity: 'High', path: 'src/Vault.sol', line: 12, message: SCAN_MARKER }] }, error: null })];
     }
     return [404, { error: 'NOT_FOUND' }];
   }

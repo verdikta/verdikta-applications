@@ -16,10 +16,11 @@ const ZERO_ADDRESS = '0x0000000000000000000000000000000000000000';
 const WEI = /^(?:0|[1-9][0-9]*)$/;
 const ETH = /^(0|[1-9][0-9]*)(?:\.([0-9]{1,18}))? ETH$/;
 /**
- * An argument as text, if it is a scalar; null for anything else. An array's text can read as a scalar's or as a
- * longer array's (['1'] as '1', ['1,2'] as '1,2'), and list() would not encode either as the argument it stands for.
+ * An argument as text, if it is a scalar that is exactly what was written; null for anything else. An array's text
+ * can read as a scalar's or as a longer array's (['1'] as '1', ['1,2'] as '1,2'), and a number past the integers a
+ * double holds was rounded when it was read: list() would not encode either as the argument it stands for.
  */
-const text = (v) => (['string', 'number', 'bigint'].includes(typeof v) ? String(v) : null);
+const text = (v) => (typeof v === 'string' || typeof v === 'bigint' || Number.isSafeInteger(v) ? String(v) : null);
 /** A count as a number: a number, or a string of decimal digits ('' and '1e3' are neither); NaN for anything else. */
 const num = (v) => (typeof v === 'string' && !WEI.test(v) ? NaN : Number(text(v) ?? NaN));
 const lower = (v) => (typeof v === 'string' ? v.toLowerCase() : null);

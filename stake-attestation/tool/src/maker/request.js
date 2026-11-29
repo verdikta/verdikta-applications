@@ -31,6 +31,8 @@ const ANSWER_FILES = Object.freeze(['request.json', 'view.json', 'validation-rep
 const ID = /^[0-9a-f]{32}$/;
 
 const text = (v) => (typeof v === 'string' ? v : '');
+/** A value as JSON with every object's keys in order: two saved values are the same when this text is. */
+const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 /** An issue as the site wrote it, cut to what is printed: a code, where, and the site's sentence. */
 const issue = (i, where) => ({ code: codeOf(i?.code), path: text(where ?? i?.path), detail: text(i?.detail) });
 
@@ -81,21 +83,33 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     if (!req) for (const name of ANSWER_FILES) ws.remove(name);
     let last = 'pending'; // the build's status as the site last gave it
     const result = (status, extra = {}) => ({ id: req?.id ?? null, site: ctx.site, maker, status: text(status), pending: false, ...extra });
-    const done = () => {
+    /**
+     * The saved answer of a ready request, held together before anything is said or signed on it: it is this
+     * request's, and list.json, which a sender reads, is the arguments the site answered, CIDs and all.
+     */
+    const answer = () => {
       const view = readSaved(ws, 'view.json');
-      // list.json is what a sender reads: it is the arguments the site answered, CIDs and all, or the run says so
-      const list = readSaved(ws, 'list.json');
-      if (JSON.stringify(list) !== JSON.stringify(view.list)) throw fail('SAVED_ANSWER_CHANGED', 'list.json is not the arguments of list() in view.json.');
+      if (view.id !== req.id) throw fail('SAVED_ANSWER_CHANGED', 'view.json is the answer to another request.');
+      for (const [name, part] of [['list.json', view.list], ['validation-report.json', view.validationReport ?? null]]) {
+        if (canon(readSaved(ws, name)) !== canon(part)) throw fail('SAVED_ANSWER_CHANGED', `${name} is not what view.json holds.`);
+      }
+      return { view, list: view.list };
+    };
+    const done = () => {
+      const { view, list } = answer();
       // the page's check, on every ready answer: said here and acted on by whatever sends list(), never by this verb
       const differs = listDiffers(draft, list);
-      return result('ready', { artifactHash: view.artifactHash, listingCid: list.listingCid, disputeCid: list.disputeCid, listMatches: differs.length === 0, listDiffers: differs, report: view.validationReport?.status ?? null, scan: req.scan, findings: req.findings ?? null });
+      return result('ready', { artifactHash: view.artifactHash, listingCid: list.listingCid, disputeCid: list.disputeCid, listMatches: differs.length === 0, listDiffers: differs, report: text(view.validationReport?.status) || null, scan: req.scan, findings: req.findings ?? null });
     };
     /** A draft the site will not build, by either route: its code and its issues, and nothing left saved. */
     const invalid = (answer) => {
       forget();
       return result('invalid', { code: codeOf(answer.json.error), issues: (Array.isArray(answer.json.issues) ? answer.json.issues : []).map((i) => issue(i)) });
     };
-    if (req?.stage === 'ready' && req.scan !== 'unread') return done();
+    if (req?.stage === 'ready') {
+      answer();
+      if (req.scan !== 'unread') return done();
+    }
     if (!acknowledge) {
       ctx.notice(req?.stage === 'ready' ? 'The listing is ready and saved. Its baseline scan is not read yet: that takes a sign-in message signed with the wallet, which costs nothing and moves no funds.' : requestNotice(ctx, body, key));
       throw fail('NEEDS_ACKNOWLEDGEMENT');
@@ -177,13 +191,17 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
         }
         if (got.status !== 200) throw fail('SITE_UNAVAILABLE', `${codeOf(got.json.error, `HTTP ${got.status}`)}.`);
         const view = got.json;
+        // an answer about another request says nothing of this one: it is neither saved nor taken for a refusal
+        if (view.id !== req.id) throw fail('SITE_UNAVAILABLE', `It answered request ${req.id} with another request's listing.`);
         if (view.status === 'refused' || view.status === 'error') {
           const said = result(view.status, refusalOf(view));
           forget();
           return said;
         }
         if (view.status === 'ready') {
-          if (!view.list?.params || typeof view.list.params !== 'object' || String(view.maker).toLowerCase() !== maker.toLowerCase()) throw fail('SITE_UNAVAILABLE', 'Its ready listing has no arguments of list() for this wallet.');
+          // saved only whole: an answer short of its arguments or of an archive CID leaves the request as it was
+          const whole = view.list?.params && typeof view.list.params === 'object' && [view.list.listingCid, view.list.disputeCid].every((c) => typeof c === 'string' && c !== '');
+          if (!whole || String(view.maker).toLowerCase() !== maker.toLowerCase()) throw fail('SITE_UNAVAILABLE', 'Its ready listing lacks the arguments of list() for this wallet, or an archive CID.');
           saveJson(ws, 'view.json', view);
           saveJson(ws, 'validation-report.json', view.validationReport ?? null);
           saveJson(ws, 'list.json', view.list);
@@ -217,6 +235,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       }
       if (asked.status !== 200) throw fail('SITE_REFUSED', `${codeOf(asked.json.error, `HTTP ${asked.status}`)}. The listing is saved; its scan was not read.`);
       if (got.status !== 200) throw fail('SITE_REFUSED', `${codeOf(got.json.error, `HTTP ${got.status}`)}. The listing is saved; its scan was not read.`);
+      if (got.json.id !== req.id) throw fail('SITE_UNAVAILABLE', 'It answered with another request\'s scan. The listing is saved; its scan was not read.');
       saveJson(ws, 'scan.json', { status: got.json.status ?? null, scan: got.json.scan ?? null, error: got.json.error ?? null });
       save(req = { ...req, scan: 'saved', findings: Array.isArray(got.json.scan?.findings) ? got.json.scan.findings.length : null });
       await ctx.step('request:scan-saved');

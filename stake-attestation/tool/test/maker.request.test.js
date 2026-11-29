@@ -203,7 +203,7 @@ test('a ready request says whether the arguments of list() the site answered are
   api.reset();
   // a site that answers a disclosure key of its own and nobody invited: arguments the page would not send
   const other = `0x${Buffer.from(codeReview.parseDisclosureKey(codeReview.generateDisclosureKeyPair().recipient)).toString('hex')}`;
-  api.alterList = (list) => ({ ...list, params: { ...list.params, disclosureKey: other, allowlist: [] } });
+  api.alterView = (v) => ({ ...v, list: { ...v.list, params: { ...v.list.params, disclosureKey: other, allowlist: [] } } });
   const dir = await makeListingDir(w, { allowlist: [INVITED] });
   const r = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true });
   assert.deepEqual([r.status, r.listMatches, r.listDiffers], ['ready', false, ['disclosureKey', 'allowlist']]);
@@ -221,10 +221,52 @@ test('a ready request says whether the arguments of list() the site answered are
   // and saved arguments that are not arguments at all differ in everything the rule covers
   put({});
   assert.equal((await makerOf(w, api).request({ listingDir: dir })).listDiffers.length, 12);
-  // list.json is what a sender reads: one that is no longer the site's answer, in a CID alone, is said, not reported on
+  // list.json is what a sender reads. With its keys in another order it is the same arguments; one that is no longer
+  // the site's answer, in a CID alone, is said and not reported on, and so is a saved answer to another request.
   put(view.list);
+  fs.writeFileSync(stateFile(dir, 'list.json'), JSON.stringify(Object.fromEntries(Object.entries({ ...view.list, params: Object.fromEntries(Object.entries(view.list.params).reverse()) }).reverse())));
+  assert.deepEqual((await makerOf(w, api).request({ listingDir: dir })).listDiffers, ['disclosureKey', 'allowlist']);
   fs.writeFileSync(stateFile(dir, 'list.json'), JSON.stringify({ ...view.list, listingCid: view.list.disputeCid }));
   await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes('list.json'));
+  put(view.list);
+  fs.writeFileSync(stateFile(dir, 'view.json'), JSON.stringify({ ...view, id: 'f'.repeat(32) }));
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes('another request'));
+  // the report's own file is held the same way, and a file that is gone is said as that
+  put(view.list);
+  fs.writeFileSync(stateFile(dir, 'validation-report.json'), JSON.stringify({ ...view.validationReport, status: 'refused' }));
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes('validation-report.json'));
+  fs.rmSync(stateFile(dir, 'validation-report.json'));
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes('validation-report.json is missing'));
+});
+
+test('a ready answer is saved only whole and only if it is this request\'s, and a saved one is held before anything is signed on it', async () => {
+  api.reset();
+  const dir = await makeListingDir(w);
+  // an archive CID is missing: nothing is saved, the request stays as it was sent
+  api.alterView = (v) => ({ ...v, list: { ...v.list, disputeCid: '' } });
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('archive CID'));
+  const { id, stage } = readState(dir).request;
+  assert.deepEqual([stage, saved(dir)], ['sent', [KEY_FILE, 'request.json', 'state.json']]);
+  // the site answers with another request's listing, refused: this request is neither refused nor forgotten
+  api.alterView = (v) => ({ ...v, id: 'f'.repeat(32), status: 'refused' });
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('another request'));
+  assert.equal(readState(dir).request.id, id);
+  // the whole answer, once the site gives it, is taken by the same id; the run stops before the scan is read
+  api.alterView = null;
+  const signer = recordingSigner(w);
+  await assert.rejects(makerOf(w, api, { signer, onStep: stopAt('request:ready') }).request({ listingDir: dir, acknowledge: true }), /stop/);
+  assert.deepEqual([readState(dir).request.id, api.posts('/api/listings').length], [id, 1]);
+  // list.json changed in a CID before the run again: nothing is signed for the scan, and it stays unread
+  const list = readState(dir, 'list.json');
+  fs.writeFileSync(stateFile(dir, 'list.json'), JSON.stringify({ ...list, listingCid: list.disputeCid }));
+  const calls = api.calls.length;
+  await assert.rejects(makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SAVED_ANSWER_CHANGED');
+  assert.deepEqual([signer.signed.messages, api.calls.length, readState(dir).request.scan], [[], calls, 'unread']);
+  // the file as it was, the scan is asked for: another request's scan is not saved as this one's
+  fs.writeFileSync(stateFile(dir, 'list.json'), JSON.stringify(list));
+  api.alterScan = (s) => ({ ...s, id: 'f'.repeat(32) });
+  await assert.rejects(makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('scan'));
+  assert.deepEqual([readState(dir).request.scan, saved(dir).includes('scan.json')], ['unread', false]);
 });
 
 test('a refused or failed request says the site\'s code and issues and changes nothing else: the folder can request again', async () => {

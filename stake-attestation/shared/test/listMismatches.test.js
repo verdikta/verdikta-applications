@@ -97,6 +97,9 @@ test('a key that does not decode, or arguments with a part missing, match nothin
     ['fixWindow', (l) => { l.params.fixWindow = [l.params.fixWindow]; }],
     ['disclosureKey', (l) => { l.params.disclosureKey = [l.params.disclosureKey]; }],
     ['revealWindow', (l) => { l.params.revealWindow = '6048e2'; }],
+    // a JSON number too large to be exact: 20000000000000001 reads as this too, so it is nobody's bond
+    ['bondWei', (l) => { l.params.bondWei = 20000000000000000; }],
+    ['awards', (l) => { l.params.awards[1] = 100000000000000000; }],
   ];
   for (const [field, change] of unlike) {
     const l = list();

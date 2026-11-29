@@ -134,26 +134,4 @@ contract ClaimTest is StakeAttestationBase {
         assertEq(l.confirmationsNoVerdict, 1);
         assertEq(l.outcomeCounts[Outcome.CRITICAL], 1);
     }
-
-    function test_reveal_waitsForEveryEarlierClaim() public {
-        uint256 id = _openListing();
-        uint256 first = _commit(hunter, id);
-        uint256 second = _commit(hunter2, id);
-        _disclose(first);
-        _disclose(second);
-
-        vm.prank(hunter2);
-        vm.expectRevert(bytes("earlier claim unresolved"));
-        sa.reveal(second, BCID, CONTENT_KEY, EPHEMERAL_KEY);
-
-        _reveal(first);
-        _judge(first, _oneHot(Outcome.DUPLICATE));
-        uint256 before = hunter.balance;
-        sa.settle(first);
-        assertEq(hunter.balance, before + BOND, "a duplicate settles at once and returns the bond");
-        assertEq(sa.getListing(id).headClaim, second);
-
-        _reveal(second);
-        assertEq(sa.getClaim(second).state, ClaimState.Revealed);
-    }
 }

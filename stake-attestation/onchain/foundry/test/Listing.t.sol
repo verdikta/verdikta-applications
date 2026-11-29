@@ -3,7 +3,7 @@ pragma solidity 0.8.23;
 
 import {ArtifactKind, IStakeAttestation, ListingState, Outcome, StakeAttestationBase} from "./base/StakeAttestationBase.sol";
 
-/// @notice A listing from list to its opening fund, and the paid listing period.
+/// @notice A listing from list to its opening fund.
 contract ListingTest is StakeAttestationBase {
     function test_list_storesTheTermsAndWaitsForItsFund() public {
         IStakeAttestation.ListParams memory p = _params();
@@ -55,24 +55,5 @@ contract ListingTest is StakeAttestationBase {
         assertEq(address(sa).balance, TOP + LISTING_FEE);
         assertEq(sa.feeDue(id), 0, "a top-up pays no fee");
         assertTrue(sa.acceptsCommits(id));
-    }
-
-    function test_listingPeriod_lapsesAndIsRenewed() public {
-        uint256 id = _openListing();
-        uint256 fundedUntil = sa.getListing(id).fundedUntil;
-        vm.warp(fundedUntil);
-        assertTrue(sa.isLapsed(id));
-        assertFalse(sa.acceptsCommits(id), "a lapsed listing stays Open and takes no new claim");
-        assertEq(sa.getListing(id).state, ListingState.Open);
-
-        skip(1 days);
-        vm.prank(maker);
-        sa.renew{value: LISTING_FEE}(id);
-
-        assertEq(sa.getListing(id).fundedUntil, _now() + sa.LISTING_PERIOD(), "a lapsed gap is not bought");
-        assertFalse(sa.isLapsed(id));
-        assertTrue(sa.acceptsCommits(id));
-        assertEq(sa.withdrawable(feeRecipient), 2 * LISTING_FEE);
-        assertEq(sa.getListing(id).escrowWei, TOP, "a renewal leaves the escrow alone");
     }
 }

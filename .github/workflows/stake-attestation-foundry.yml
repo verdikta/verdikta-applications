@@ -133,6 +133,42 @@ jobs:
           if ! git merge-base --is-ancestor "$commit" HEAD; then echo "::error::baseCommit $commit is not an ancestor of the head"; exit 1; fi
           git diff --exit-code --stat "$commit" HEAD -- foundry.toml stake-attestation/onchain/contracts stake-attestation/onchain/foundry/lib stake-attestation/onchain/foundry/test
 
+  experiment:
+    name: TEMPORARY diagnosis (${{ matrix.variant }})
+    # P48: why forge v1.8.5 compiles every contract again after one new test file, and why a build on a copied
+    # tree is cold. A later commit removes this job and foundry/ci/experiment.sh.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [base, noskip, sparse, dtl, lintdefault, nofsperm, testprofile, probefirst, sandbox, seed]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install forge (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          tarball="foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/foundry-rs/foundry/releases/download/${FOUNDRY_VERSION}/${tarball}"
+          echo "${FOUNDRY_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/foundry"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/foundry" forge
+          echo "$RUNNER_TEMP/foundry" >> "$GITHUB_PATH"
+      - name: The experiment
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: bash stake-attestation/onchain/foundry/ci/experiment.sh "$VARIANT"
+      - name: Keep what forge said
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: p48-exp-${{ matrix.variant }}
+          path: ${{ runner.temp }}/p48-exp-${{ matrix.variant }}/logs
+          if-no-files-found: ignore
+
   dry-run-due:
     name: Whether the listing draft's dry run is due
     # On a pull request, when it changes the draft or this workflow; always when the workflow is dispatched.

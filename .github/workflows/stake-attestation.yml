@@ -14,6 +14,17 @@ on:
       - '.gitattributes'
       - '.verdikta/**'
   workflow_dispatch:
+    inputs:
+      dry-run-spec:
+        description: A draft code_review.json in this repository for the builder's dry run to read in place of the seed listing's (stake-attestation/onchain/foundry/listing/code_review.json, say). Empty, the seed's.
+        required: false
+        type: string
+        default: ''
+      dry-run-solc:
+        description: With dry-run-spec, the solc release that draft's setup must leave in the image (0.8.23 for the draft above).
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -184,7 +195,8 @@ jobs:
       packages: write
     with:
       builder-ref: ${{ github.workflow_sha }}
-      spec: stake-attestation/builder/test/fixtures/seed-listing/code_review.json
+      # The seed listing's draft, or the one a dispatch names: one call of the builder workflow either way.
+      spec: ${{ inputs.dry-run-spec || 'stake-attestation/builder/test/fixtures/seed-listing/code_review.json' }}
       maker: '0xC8658795Faa64Ac57230c07F15055f33bD06aBDB'
       publish-repository: ghcr.io/verdikta/stake-env
       signing: production
@@ -197,6 +209,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: The draft a dispatch named, as this run's commit has it
+        if: inputs.dry-run-spec != ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: ${{ inputs.dry-run-spec }}
+          sparse-checkout-cone-mode: false
       - name: Download the listing folder the build job left
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -204,16 +223,22 @@ jobs:
           path: listing
       - name: Every step ok, on the class platform under gVisor, with the solc the setup downloaded
         env:
-          BASE_COMMIT: c5264e4b6ab5f088098d43ca4619fd74cf6148ab
+          # The seed listing's commit and solc are held here; a dispatched draft's commit is the one that draft lists.
+          BASE_COMMIT: ${{ inputs.dry-run-spec == '' && 'c5264e4b6ab5f088098d43ca4619fd74cf6148ab' || '' }}
+          DRAFT: ${{ inputs.dry-run-spec }}
           PUBLISH_REPOSITORY: ghcr.io/verdikta/stake-env
-          SOLC: 0.8.19
+          SOLC: ${{ inputs.dry-run-spec == '' && '0.8.19' || inputs.dry-run-solc }}
         run: |
           set -euo pipefail
           report=listing/validation-report.json
           spec=listing/code_review.json
+          if [ -z "$BASE_COMMIT" ]; then BASE_COMMIT=$(jq -r .baseCommit "$DRAFT"); fi
           echo "validation report: $(jq -r .status "$report")"
           jq -r '.steps[] | "  \(.name): \(.status), \(.durationMs / 1000) s\(if .detail then " (\(.detail))" else "" end)"' "$report"
           jq -r '.listingCheck.timings // {} | "code-runner timings: \(tojson)"' "$report"
+          jq -r '.listingCheck.limits // {} | "default limits: \(tojson)"' "$report"
+          jq -r '.limits // {} | "limits in code_review.json: \(tojson)"' "$report"
+          jq -r '.baseline // {} | "baseline: \(tojson)"' "$report"
           jq -r '.listingCheck.compilers.checked[]? | "the setup left solc \(.release) at \(.path)"' "$report"
           problems=$(jq -r --arg commit "$BASE_COMMIT" --arg repository "$PUBLISH_REPOSITORY" --arg solc "$SOLC" --slurpfile spec "$spec" '
             (if .status != "accepted" then "the listing is \(.status)" else empty end),

@@ -45,7 +45,7 @@ const LICENSES = { '@openzeppelin/contracts/LICENSE': ['openzeppelin-license', '
 /** [source, from] of a vendored path, or null for a path under no vendored folder. */
 function origin(file) {
   const folder = Object.keys(FOLDERS).find((f) => file.startsWith(f));
-  return LICENSES[file] || (folder ? [FOLDERS[folder][0], FOLDERS[folder][1] + file.slice(folder.length)] : null);
+  return Object.hasOwn(LICENSES, file) ? LICENSES[file] : folder ? [FOLDERS[folder][0], FOLDERS[folder][1] + file.slice(folder.length)] : null;
 }
 /** dir/rel, or null when rel leaves dir. */
 const inside = (dir, rel) => (path.resolve(dir, rel).startsWith(path.resolve(dir) + path.sep) ? path.resolve(dir, rel) : null);
@@ -82,7 +82,8 @@ function offline(manifest) {
   const ids = manifest.sources.map((s) => s.id);
   if (new Set(ids).size !== ids.length) problems.push('vendored.json names a source twice');
   for (const s of manifest.sources) {
-    if (!SOURCES[s.id] || Object.entries(SOURCES[s.id]).some(([key, value]) => s[key] !== value)) problems.push(`${s.id}: not a source this script names (${JSON.stringify(SOURCES[s.id] || null)})`);
+    const named = Object.hasOwn(SOURCES, s.id) ? SOURCES[s.id] : null;
+    if (!named || Object.entries(named).some(([key, value]) => s[key] !== value)) problems.push(`${s.id}: not a source this script names (${JSON.stringify(named)})`);
   }
   for (const p of present) problems.push(`${p} is vendored but not listed in vendored.json`);
   // The release Hardhat installs: package-lock.json's.

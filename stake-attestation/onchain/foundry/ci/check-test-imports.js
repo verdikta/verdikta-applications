@@ -8,10 +8,13 @@
 //   1. No file under stake-attestation/onchain/foundry/test imports, directly or through any chain of imports,
 //      a file under stake-attestation/onchain/contracts other than contracts/interfaces/. Every import is
 //      resolved as a relative path (./ or ../) or under an include path of foundry.toml, and must exist under
-//      the test folder, the vendored libraries or contracts/interfaces/, where its real path is: a symbolic link
-//      is judged by what it leads to, and one under the test folder is refused. No file read has a line end
-//      other than LF: solc ends a line, and a // comment with it, at CR, VT, FF, NEL, LS and PS as well, and
-//      what follows on that line is code.
+//      the test folder, the vendored libraries or contracts/interfaces/. No symbolic link is followed: an import
+//      that reaches its file through one is refused, and so is a link under the test folder. An import path
+//      has no backslash: solc decodes the escapes of that string, and this check reads it as written. No file
+//      read has a line end other than LF: solc ends a line, and a // comment with it, at CR, VT, FF, NEL, LS
+//      and PS as well, and what follows on that line is code.
+//      The rule is about imports. A copy of a contract's source placed in the test folder is a file of the
+//      test folder to this check: a reviewer reads for that.
 //   2. In the text of those files (the test folder and the probe, not the vendored libraries) three kinds of
 //      spelling are refused:
 //      - the cheatcode contract reached other than as `vm.<name>(` with a name on VM_ALLOWED (pranks, time,
@@ -48,7 +51,7 @@ if (argv.length || WITH === undefined || ROOT_OPTION === undefined) {
   console.error('usage: check-test-imports.js [--with <file>] [--root <dir>]');
   process.exit(1);
 }
-// Real paths: an import is judged by where its file really is, and so are the folders it may be in.
+// A real path, so that a path under it differs from its own real path only when a symbolic link is on the way.
 const ROOT = fs.realpathSync(ROOT_OPTION || path.resolve(__dirname, '../../../..'));
 const ONCHAIN = path.join(ROOT, 'stake-attestation/onchain');
 const CONTRACTS = path.join(ONCHAIN, 'contracts') + path.sep;
@@ -168,14 +171,17 @@ function main() {
     if (file.startsWith(TEST)) for (const what of stateWrites(text)) problems.push(`${shown(file)} has a spelling this check refuses: ${what}`);
     for (const spec of imports(text)) {
       if (spec === null) { problems.push(`an import this check cannot read, in ${shown(file)}`); continue; }
-      const named = /^\.\.?\//.test(spec) ? path.resolve(path.dirname(file), spec) : includes.map((dir) => path.join(dir, spec)).find((f) => fs.existsSync(f)) || null;
-      // A file is where its real path says: a link in an allowed folder is judged by what it leads to.
-      const target = named && fs.existsSync(named) ? fs.realpathSync(named) : named;
+      // solc decodes the escapes of an import's string; this check takes the path as written, so it has none.
+      if (spec.includes('\\')) { problems.push(`an import path with a backslash, in ${shown(file)}: ${spec}`); continue; }
+      const target = /^\.\.?\//.test(spec) ? path.resolve(path.dirname(file), spec) : includes.map((dir) => path.join(dir, spec)).find((f) => fs.existsSync(f)) || null;
       const via = [...chain, target || spec].map((f) => (path.isAbsolute(f) ? shown(f) : f)).join(' -> ');
       if (!target) problems.push(`an import that is neither relative nor under an include path: ${via}`);
       else if (target.startsWith(CONTRACTS) && !target.startsWith(ALLOWED[0])) problems.push(`a contract's source is imported: ${via}`);
       else if (!target.startsWith(TEST) && !ALLOWED.some((dir) => target.startsWith(dir))) problems.push(`an import from outside the test folder, the vendored libraries and contracts/interfaces: ${via}`);
       else if (!fs.existsSync(target)) problems.push(`an import that does not exist: ${via}`);
+      // No link is followed. solc resolves a linked file's own imports from the link's folder, the file's real
+      // folder is another, and a check that walked on from either would be reading one of two programs.
+      else if (fs.realpathSync(target) !== target) problems.push(`an import through a symbolic link: ${via}`);
       else queue.push([target, [...chain, target]]);
     }
   }

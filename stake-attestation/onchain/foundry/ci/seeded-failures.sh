@@ -59,6 +59,8 @@ relisted lib-from 'changed(); f.from = "package/" + path.relative(path.join(onch
 expect 1 "^PROBLEM: @openzeppelin/contracts/access/Ownable.sol: source openzeppelin, from package/\.\./" "the same, with a from that climbs out to the file itself" node "$here/check-vendored-sources.js" --lib "$tmp/lib-from" --installed
 relisted lib-source 'f.source = "forge-std"; f.from = "src/access/Ownable.sol"'
 expect 1 "^PROBLEM: @openzeppelin/contracts/access/Ownable.sol: source forge-std, from src/" "a file listed under another source than its folder's" node "$here/check-vendored-sources.js" --lib "$tmp/lib-source"
+relisted lib-named 'manifest.sources.push({ id: "constructor", kind: "git" })'
+expect 1 "^PROBLEM: constructor: not a source this script names" "a source the script does not name, with the name of something every object has" node "$here/check-vendored-sources.js" --lib "$tmp/lib-named"
 
 # A release name that is a branch upstream, not a tag: a local repository stands for forge-std's, holding the
 # vendored files in one commit under a branch of the tag's name, and then under the tag itself.

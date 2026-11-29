@@ -38,8 +38,14 @@ test('foundry.toml names the stake-attestation contracts and folders under them,
   const config = toml(read('foundry.toml'));
   assert.deepEqual(Object.keys(config).sort(), ['lint', 'profile.default'], 'one profile, and the linter switch');
   const p = config['profile.default'];
-  // Every folder it names is under the app's onchain folder. (Not named: forge's file of failed tests, whose
-  // default is cache/test-failures at the root; README, "The Foundry build".)
+  // The keys, each read below or held to Hardhat's settings in the next test: no other, so none (`extends`,
+  // say, which takes settings from another file) changes the build unseen.
+  assert.deepEqual(Object.keys(p).sort(), ['auto_detect_remappings', 'auto_detect_solc', 'cache_path', 'dynamic_test_linking', 'evm_version', 'ffi', 'fs_permissions', 'include_paths', 'libs', 'optimizer', 'optimizer_runs', 'out', 'remappings', 'script', 'skip', 'solc_version', 'src', 'test', 'via_ir']);
+  assert.deepEqual(config.lint, { lint_on_build: 'false' });
+  assert.equal(p.dynamic_test_linking, 'false');
+  // Every folder it names is under the app's onchain folder. (Not named, and at the root by forge's defaults:
+  // its files of failed tests and failing inputs under cache/, broadcast/ and snapshots/; README, "The Foundry
+  // build".)
   assert.equal(p.src, `"${ONCHAIN}/contracts"`);
   for (const key of ['test', 'script', 'out', 'cache_path']) assert.match(p[key], new RegExp(`^"${ONCHAIN}/foundry/[a-z]+"$`), key);
   // forge compiles what is in its script folder too. Nothing is: the timing check and the listing draft's step

@@ -355,9 +355,12 @@ forge build && forge test     # at the repository root; forge v1.8.5 is the rele
   (`onchain/solidity.settings.cjs`): solc 0.8.23, optimizer on with 200 runs, viaIR, and EVM `paris`, which
   Hardhat picks for this solc and records in its build info. The vendored files are found through one include
   path, `foundry/lib`, and no remapping (below, "Built in one folder, run in another"); no FFI, no RPC
-  endpoint, and one file permission: reading `foundry/lib`, for the hash test. One path is forge's default and
-  not under that folder: its file of failed tests, `cache/test-failures` at the root, which forge 1.6.0 writes
-  after a failing run only when a `cache/` folder is already there (the root has none). forge's linter is off for
+  endpoint, and one file permission: reading `foundry/lib`, for the hash test. Five paths are forge's defaults,
+  at the root and not under that folder (`forge config --json`, forge 1.6.0): `cache/test-failures`, its file
+  of failed tests; `cache/fuzz` and `cache/invariant`, for the inputs of a failing fuzz or invariant test;
+  `broadcast`, for scripts; and `snapshots`, for gas snapshots. The suite has no fuzz or invariant test, no
+  script and takes no snapshot, and forge 1.6.0 wrote the first after a failing run only when a `cache/`
+  folder was already there (the root has none). forge's linter is off for
   builds (it prints style advice on the contracts into every build log), and so is its preprocessing of
   sources (`dynamic_test_linking = false`): with it, forge v1.8.5 discards its whole cache when a source file
   is added or removed, so one new test file compiled every contract again.
@@ -452,8 +455,8 @@ the claim and the record read back); CI builds and runs it as a claim's file.
 | `check-vendored-sources.js --upstream`, `--installed` | a vendored file is not its recorded bytes, the bytes of the file its path names in its folder's source, or the file Hardhat reads from `node_modules`; `vendored.json` lists a file under another source or `from` than its folder gives, or names a source the script does not; a git source's tag is not a tag upstream, or names another commit; `vendored.json` and `package-lock.json` name different releases |
 | `compare-bytecode.js` | Hardhat's and forge's runtime code differ for StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens, EvaluationWallet or MockVerdiktaAggregator, outside each build's own immutable and link references (whose positions must agree) and solc's metadata trailer; forge built with other settings than `solidity.settings.cjs` and Hardhat's build info name, or from other sources |
 | `interfaces.js` | an interface is not made from its ABI, or differs from it; the interfaces folder holds anything the script does not make |
-| `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file, each file taken where its real path is; a file it reads has a line end other than LF; there is a symbolic link under the test folder; or a test's text has a spelling the check refuses: a call that etches code, writes storage or mocks a call, a cheatcode that is not on the check's list, the cheatcode contract reached in any way but `vm.<a listed name>(` |
-| `seeded-failures.sh --rebuild` | one of four checks passes on a seeded difference, or fails it for another reason than the seed's. `check-vendored-sources.js`: a byte of a vendored file, with its hash recorded or not, a `from` that climbs out of the package, a file under another source, a release name that upstream has as a branch only. `interfaces.js`: a function gone from an interface or from an ABI, a file it does not make. `check-test-imports.js`: a forbidden import, a token's storage written, the cheatcode contract by another name, a carriage return that ends a comment, a symbolic link. `compare-bytecode.js`: a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings). Not seeded: `time-builds.js`, the npm source of `--upstream`, the draft's step, the fuzz-seed step and `foundry.test.js` |
+| `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file; an import reaches its file through a symbolic link, or its path has a backslash; there is a symbolic link under the test folder; a file it reads has a line end other than LF; or a test's text has a spelling the check refuses: a call that etches code, writes storage or mocks a call, a cheatcode that is not on the check's list, the cheatcode contract reached in any way but `vm.<a listed name>(` |
+| `seeded-failures.sh --rebuild` | one of four checks passes on a seeded difference, or fails it for another reason than the seed's. `check-vendored-sources.js`: a byte of a vendored file, with its hash recorded or not, a `from` that climbs out of the package, a file under another source, a source the script does not name, a release name that upstream has as a branch only. `interfaces.js`: a function gone from an interface or from an ABI, a file it does not make. `check-test-imports.js`: a forbidden import, a token's storage written, the cheatcode contract by another name, a carriage return that ends a comment, three symbolic links, an import path with an escape. `compare-bytecode.js`: a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings). Not seeded: `time-builds.js`, the npm source of `--upstream`, the draft's step, the fuzz-seed step and `foundry.test.js` |
 | the listing draft's step | the draft's `baseCommit` is not a full commit id and an ancestor of the head, or `foundry.toml`, a root `remappings.txt` or `.env`, the contracts, `foundry/lib`, `foundry/test` or `foundry/script` differ between the two |
 
 `shared/test/repo/foundry.test.js`, in the main workflow, holds `foundry.toml` to Hardhat's settings file, the
@@ -469,8 +472,9 @@ solc compiles it. The import rule is held by `check-test-imports.js`, which walk
 
 `check-test-imports.js` reads spellings, in this repository's own test files and the probe. It is not a
 statement of what a test can do: it does not follow an address that is computed, assembly or a low-level call,
-and of forge-std's helpers it refuses only the ones that write or fork, by name. A reviewer reads a test for
-the rest.
+and of forge-std's helpers it refuses only the ones that write or fork, by name. Its first rule is about
+imports: a copy of a contract's source placed in the test folder is a file of the test folder to it. A reviewer
+reads a test for the rest.
 
 `.gitattributes` pins the vendored bytes (`onchain/foundry/lib/** -text`: never converted) and LF for the
 root's `foundry.toml`, `onchain/contracts/**` and `onchain/foundry/test/**`, whatever `core.autocrlf` says, so a

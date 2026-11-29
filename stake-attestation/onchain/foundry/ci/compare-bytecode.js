@@ -55,9 +55,17 @@ function options(argv) {
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, 'utf8'));
 
-/** Runtime bytecode as bytes; an unlinked library's 20-byte placeholder (__$...$__) reads as zeros. */
-function codeBytes(hex, what) {
-  const plain = String(hex).replace(/^0x/, '').replace(/__\$[0-9a-f]{34}\$__/g, '0'.repeat(40));
+/**
+ * Runtime bytecode as bytes. An unlinked library's 20-byte placeholder (__$...$__) reads as zeros, and must
+ * stand exactly where the artifact's link references say: `links`, the references' positions.
+ */
+function codeBytes(hex, links, what) {
+  const text = String(hex).replace(/^0x/, '');
+  const placeholders = [...text.matchAll(/__\$[0-9a-f]{34}\$__/g)].map((m) => m.index / 2).join(' ');
+  if (placeholders !== links.filter((r) => r.length === 20).map((r) => r.start).sort((a, b) => a - b).join(' ') || links.some((r) => r.length !== 20)) {
+    throw new Error(`${what}: the link placeholders are at [${placeholders}], the link references name [${links.map((r) => `${r.start}+${r.length}`).join(' ')}]`);
+  }
+  const plain = text.replace(/__\$[0-9a-f]{34}\$__/g, '0'.repeat(40));
   if (plain.length === 0 || !/^([0-9a-fA-F]{2})+$/.test(plain)) throw new Error(`${what}: not runtime bytecode`);
   return Buffer.from(plain, 'hex');
 }
@@ -104,10 +112,12 @@ function references(immutable, link) {
   for (const libraries of Object.values(link || {})) {
     for (const [library, list] of Object.entries(libraries)) (byLibrary[library] ||= []).push(...list);
   }
+  const linked = Object.values(byLibrary).flat();
   return {
     immutables: groups.map((g) => text(g).join(' ')).sort(),
     links: Object.entries(byLibrary).sort(([a], [b]) => (a < b ? -1 : 1)).map(([library, list]) => `${library}: ${text(list).join(' ')}`),
-    all: [...groups.flat(), ...Object.values(byLibrary).flat()],
+    linked,
+    all: [...groups.flat(), ...linked],
   };
 }
 
@@ -122,9 +132,9 @@ function masked(code, refs, limit, what) {
 }
 
 function side(hex, immutable, link, what) {
-  const raw = codeBytes(hex, what);
-  const trailer = splitTrailer(raw, what);
   const refs = references(immutable, link);
+  const raw = codeBytes(hex, refs.linked, what);
+  const trailer = splitTrailer(raw, what);
   return { code: masked(raw, refs, trailer.start, what).subarray(0, trailer.start), refs, trailer };
 }
 

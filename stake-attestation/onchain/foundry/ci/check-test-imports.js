@@ -9,12 +9,13 @@
 //      a file under stake-attestation/onchain/contracts other than contracts/interfaces/. Every import is
 //      resolved as forge resolves it (a relative path, or a path under an include path of foundry.toml) and
 //      must exist under the test folder, the vendored libraries or contracts/interfaces/.
-//   2. No file there etches code, writes storage or mocks a call (vm.etch, vm.store, vm.cloneAccount,
-//      vm.mockCall, forge-std's deployCodeTo, stdstore and token deal, and the like): a test starts from what
-//      a deployment has. Giving an account ETH with vm.deal is not one of them.
+//   2. No file there etches code, writes storage or mocks a call: a test starts from what a deployment has.
+//      A cheatcode is allowed by name (VM_ALLOWED: pranks, time, expectations, reads, and vm.deal, which gives
+//      an account ETH), so a new one is refused until it is read; the calls that write are refused on any
+//      receiver; forge-std's helpers that write are refused by name, and its deal when it is given a token.
 //
 // The proof probe (foundry/ci/probe), which time-builds.js copies into the test folder, is walked as if it
-// stood there.
+// stood there; a test file of its name would stand in its place, and is refused.
 //
 //   node stake-attestation/onchain/foundry/ci/check-test-imports.js [--with <file>]
 //
@@ -28,8 +29,27 @@ const ONCHAIN = path.resolve(__dirname, '../..');
 const ROOT = path.resolve(ONCHAIN, '../..');
 const CONTRACTS = path.join(ONCHAIN, 'contracts') + path.sep;
 const ALLOWED = [path.join(ONCHAIN, 'contracts/interfaces') + path.sep, path.join(ONCHAIN, 'foundry/lib') + path.sep];
+const VM_ALLOWED = new Set(['computeCreateAddress', 'deal', 'expectCall', 'expectEmit', 'expectRevert', 'getBlockTimestamp', 'getCode', 'getDeployedCode', 'label', 'parseJsonTypeArray', 'prank', 'readDir', 'readFile', 'readFileBinary', 'startPrank', 'stopPrank', 'toString', 'warp']);
 // From the vendored Vm.sol and StdCheats.sol: what puts code or storage where no transaction did, or answers for a contract.
-const WRITES = /\b(?:vm\s*\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs|cloneAccount|mockCall\w*|mockFunction)|deployCodeTo|destroyAccount|dealERC721|dealERC1155|stdstore|StdStorage)\b|(?<![.\w])deal\s*\(/;
+const WRITERS = /\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs|cloneAccount|mockCall\w*|mockFunction|resetNonce|setNonce\w*)\s*\(|\b(?:deployCodeTo|destroyAccount|dealERC721|dealERC1155|expectAndMockCall|stdstore|stdStorage|StdStorage)\b/;
+
+/** What `text` (Solidity, comments gone) does that a test may not, by the three rules above. */
+function stateWrites(text) {
+  const out = [...text.matchAll(/\bvm\s*\.\s*(\w+)/g)].filter((m) => !VM_ALLOWED.has(m[1])).map((m) => `vm.${m[1]}`);
+  if (WRITERS.test(text)) out.push(WRITERS.exec(text)[0].trim());
+  // deal(to, give) gives ETH, with vm. in front or not; deal(token, to, give) writes the token's storage.
+  for (const m of text.matchAll(/\bdeal\s*\(/g)) {
+    let depth = 1;
+    let commas = 0;
+    for (let i = m.index + m[0].length; i < text.length && depth > 0; i++) {
+      if ('([{'.includes(text[i])) depth++;
+      else if (')]}'.includes(text[i])) depth--;
+      else if (text[i] === ',' && depth === 1) commas++;
+    }
+    if (commas > 1) out.push('deal with a token');
+  }
+  return [...new Set(out)];
+}
 
 const TEST = path.join(ONCHAIN, 'foundry/test') + path.sep;
 const argv = process.argv.slice(2);
@@ -71,6 +91,7 @@ function main() {
   const includes = includePaths();
   const problems = [];
   const tests = [...sources(TEST), ...EXTRA.keys()];
+  for (const [as, from] of EXTRA) if (fs.existsSync(as)) problems.push(`${shown(as)} would stand in place of ${shown(from)}: a test file may not have the probe's name`);
   const seen = new Map(); // file -> the chain of imports that reached it
   const queue = tests.map((file) => [file, [file]]);
   while (queue.length) {
@@ -78,7 +99,7 @@ function main() {
     if (seen.has(file)) continue;
     seen.set(file, chain);
     const text = withoutComments(fs.readFileSync(EXTRA.get(file) || file, 'utf8'));
-    if (file.startsWith(TEST) && WRITES.test(text)) problems.push(`${shown(file)} etches code or writes storage (${WRITES.exec(text)[0]})`);
+    if (file.startsWith(TEST)) for (const what of stateWrites(text)) problems.push(`${shown(file)} etches code, writes storage, mocks a call or uses a cheatcode this check has not allowed: ${what}`);
     // import "x"; import "x" as y; import * as y from "x"; import {a, b as c} from "x";
     for (const m of text.matchAll(/\bimport\b[^;"']*["']([^"']+)["'][^;]*;/g)) {
       const spec = m[1];

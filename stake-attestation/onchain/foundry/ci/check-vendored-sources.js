@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-// Are the vendored files byte for byte what vendored.json says they came from? (issue #252; the layout and this
-// check follow verdikta-arbiter's arbiter-operator/foundry.)
+// Are the vendored files byte for byte what vendored.json says they came from? (issue #252; after
+// verdikta-arbiter's arbiter-operator/foundry.)
 //
 // Offline, as VendoredFiles.t.sol checks it: every file under stake-attestation/onchain/foundry/lib is listed
 // in vendored.json with its SHA-256, and nothing else is there; and each npm source is the version, tarball and
 // integrity stake-attestation/onchain/package-lock.json locks, so Hardhat and Foundry read one release.
-// With --installed, after `npm ci` in stake-attestation/onchain: each file of an npm source is byte for byte
-// the file Hardhat reads from node_modules.
+// With --installed, after `npm ci` there: each file of an npm source is the file Hardhat reads from node_modules.
 // With --upstream, against each source:
 //   - an npm source: the registry's integrity for that version is the one recorded, the tarball downloaded
 //     from the recorded URL has it, and each file is the tarball's entry, byte for byte;
@@ -94,8 +93,11 @@ function installed(manifest) {
 
 async function npmSource(source, files, tmp) {
   const meta = await (await fetch(`https://registry.npmjs.org/${source.package.replace('/', '%2f')}/${source.version}`)).json();
-  if (meta.dist.integrity !== source.integrity) problems.push(`${source.id}: the registry says ${meta.dist.integrity} for ${source.package}@${source.version}`);
-  if (meta.dist.tarball !== source.tarball) problems.push(`${source.id}: the registry's tarball is ${meta.dist.tarball}`);
+  // Nothing is downloaded, and so nothing unpacked, from a record the registry does not confirm.
+  if (meta.dist.integrity !== source.integrity || meta.dist.tarball !== source.tarball) {
+    problems.push(`${source.id}: the registry has ${meta.dist.tarball} (${meta.dist.integrity}) for ${source.package}@${source.version}`);
+    return;
+  }
   const response = await fetch(source.tarball);
   if (!response.ok) throw new Error(`${source.tarball}: HTTP ${response.status}`);
   const tarball = Buffer.from(await response.arrayBuffer());
@@ -130,7 +132,9 @@ async function main() {
   offline(manifest);
   console.log(`offline: ${manifest.files.length} files listed`);
   if (argv.includes('--installed')) installed(manifest);
-  if (argv.includes('--upstream')) {
+  // Upstream is read only for a record that already holds: the files' own hashes, and the release the lock locks.
+  if (argv.includes('--upstream') && problems.length) console.log('upstream: not read, the checks above failed');
+  else if (argv.includes('--upstream')) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vendored-'));
     try {
       for (const source of manifest.sources) {

@@ -4,18 +4,15 @@
 // For each of StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens and EvaluationWallet, and for
 // MockVerdiktaAggregator, which the Foundry test base deploys: the runtime bytecode of Hardhat's artifact
 // against forge's. Only what the compiler says differs by deployment or by build tool is set aside:
-//   - immutables: each side's own immutableReferences are zeroed in its own code, and the two sides must
-//     name the same positions, grouped the same way;
-//   - library links: each side's own link references are zeroed in its own code (an unlinked artifact holds
-//     a placeholder there, made from the library's path, which differs by tool), and the two sides must name
-//     the same positions for the same libraries;
+//   - immutables and library links: each side's own references are zeroed in its own code, and the two sides
+//     must name the same positions (an unlinked artifact holds a placeholder at a link, made from the
+//     library's path, which differs by tool);
 //   - solc's metadata trailer: the CBOR map whose length is the code's last two bytes. It holds the hash of
 //     the metadata, which records source paths. It is cut off each side and reported.
 // Every other byte must be equal. Then where each build came from: solc and settings as
-// stake-attestation/onchain/solidity.settings.cjs names them on both sides, the EVM version Hardhat's build
-// info records on both, the same source files by content hash, Hardhat's sources byte for byte the
-// repository's contracts and the vendored OpenZeppelin files, and no OpenZeppelin file vendored that these
-// contracts do not use.
+// stake-attestation/onchain/solidity.settings.cjs names them on both sides, the EVM version of Hardhat's build
+// info on both, the same sources by content hash, Hardhat's byte for byte the repository's contracts and the
+// vendored OpenZeppelin files, and no OpenZeppelin file vendored that these contracts do not use.
 //
 //   node stake-attestation/onchain/foundry/ci/compare-bytecode.js [--hardhat <artifacts dir>] [--forge-out <dir>]
 //

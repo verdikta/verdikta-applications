@@ -42,7 +42,8 @@ test('foundry.toml builds the stake-attestation contracts and reaches nothing el
   for (const key of ['test', 'script', 'out', 'cache_path']) assert.match(p[key], new RegExp(`^"${ONCHAIN}/foundry/[a-z]+"$`), key);
   // forge compiles what is in its script folder too. Nothing is: the timing check and the listing draft's step
   // read the contracts, the libraries and the tests. A script added there is added to both.
-  assert.equal(fs.existsSync(path.join(REPO_ROOT, JSON.parse(p.script))), false, 'the script folder holds files');
+  const scripts = path.join(REPO_ROOT, JSON.parse(p.script));
+  assert.deepEqual(fs.existsSync(scripts) ? fs.readdirSync(scripts, { recursive: true }).filter((f) => String(f).endsWith('.sol')) : [], [], 'the script folder holds Solidity files');
   assert.equal(p.libs, `["${ONCHAIN}/foundry/lib"]`);
   // No remapping, found or written: forge keeps remappings in its cache as absolute paths, and a listing is built
   // in one folder and run in another. The vendored files are found through the one include path.

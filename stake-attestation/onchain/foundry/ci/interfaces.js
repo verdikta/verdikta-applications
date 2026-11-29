@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // The interfaces the Foundry tests reach the contracts through (issue #252): made from the ABIs, and held to them.
 //
-// A test never imports the source of a large contract: with viaIR that compiles it again, and a claim's build
-// has 90 s on an arbiter (README, "The Foundry build"). So the test base deploys from the artifacts the first
-// build made and calls through the interfaces in foundry/test/base/interfaces/, which this script writes:
+// Tests reach the contracts through artifacts and the interfaces in foundry/test/base/interfaces/, never their
+// sources (README, "The Foundry build"). This script writes those files:
 //
 //   IStakeAttestation.sol        from StakeAttestation's ABI
 //   IStakeAttestationLens.sol    from StakeAttestationLens's ABI (its views also answer at StakeAttestation's address)
@@ -14,11 +13,10 @@
 //   node stake-attestation/onchain/foundry/ci/interfaces.js           check (CI)
 //   node stake-attestation/onchain/foundry/ci/interfaces.js --write   write the four files
 //
-// Run after `forge build` at the repository root; the check also needs `npx hardhat compile` in
-// stake-attestation/onchain. The check fails (exit 1) when
-//   - a file is not, byte for byte, what this script makes from forge's artifacts and the contract's source, or
-//   - a compiled interface's ABI differs from its contract's in a function, an event or an error, in forge's
-//     artifact or in Hardhat's: names, types, struct fields and their order, indexed, mutability.
+// Run after `forge build` at the root; the check also needs `npx hardhat compile` in stake-attestation/onchain.
+// It fails (exit 1) when a file is not, byte for byte, what this script makes, or when a compiled interface's
+// ABI differs from its contract's, in forge's artifact or in Hardhat's, in a function, an event or an error:
+// names, types, struct fields and their order, indexed, mutability.
 // Options: --forge-out <dir>, --hardhat <artifacts dir>, --dir <interfaces dir> (the seeded-failure steps use them).
 'use strict';
 

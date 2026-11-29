@@ -390,7 +390,7 @@ On a GitHub runner with forge v1.8.5 and no network (`time-builds.js`, run 46285
 57.6 s; the same tree, moved to another folder, 0.05 s; the build after adding the probe there 5.7 s, with no
 contract's artifact rewritten; a build with nothing changed 0.05 s; `forge test` 0.1 s; the build after a
 change to `StakeAttestation.sol` 24.3 s, which compiles StakeAttestation, ClaimLogic, RecordLogic and the lens
-again. Runners differ: the first build took 49.6 s on another.
+again.
 
 **A claim that carries a fix** has that fix built too, and a build that reaches the listing's `buildSeconds`
 makes the arbiter abstain on the whole run (verdikta-arbiter `code-runner/src/fix.js`; the fix is
@@ -423,10 +423,10 @@ The owner has set nothing, so the confirmation size is 0 and every counted award
 verdict (`_confirm`) or the confirmation deadline; a test that wants the shorter path sets the size first
 (`vm.prank(owner); sa.setConfirmAboveWei(...)`), which applies to listings made after it.
 
-The helpers are the Hardhat suite's `test/helpers/claims.js` in Solidity, with its values: `_params()` (the
-default listing's terms), `_list`, `_fund`, `_openListing` (list and the opening fund), `_commit`, `_disclose`,
-`_reveal`, `_revealedClaim` (the three), `_answer` (the aggregator's result for a request), `_judge` (the answer
-and `finalize`), `_confirm`, `_afterDisputeWindow`, `_oneHot` and `_vector`. Two things a proof should know:
+The helpers are the Hardhat suite's `test/helpers/claims.js` in Solidity, with its values: `_params()`,
+`_list`, `_fund`, `_openListing`, `_commit`, `_disclose`, `_reveal`, `_revealedClaim` (the three), `_answer` (the
+aggregator's result), `_judge` (the answer and `finalize`), `_confirm`, `_afterDisputeWindow`, `_oneHot` and
+`_vector`. Two things a proof should know:
 
 - **Read the time with `_now()`**, not `block.timestamp`. With viaIR the optimizer may read `block.timestamp`
   once in a test function and reuse the value after a `vm.warp` or a `skip`.
@@ -440,9 +440,8 @@ the claim and the record read back); CI builds and runs it as a claim's file.
 
 ### What CI holds
 
-`.github/workflows/stake-attestation-foundry.yml`, on pull requests that touch `foundry.toml`, `.gitattributes`
-or `onchain/`, with forge v1.8.5 taken by checksum. Each script is in `onchain/foundry/ci/` and says at its top
-what it holds.
+`.github/workflows/stake-attestation-foundry.yml`, with forge v1.8.5 taken by checksum. Each script is in
+`onchain/foundry/ci/` and says at its top what it holds.
 
 | Check | What fails it |
 |---|---|
@@ -468,9 +467,8 @@ applications here keep git's defaults.
 
 **To update a vendored file**, replace it with its upstream's bytes, record its SHA-256 and the new source in
 `vendored.json` (for OpenZeppelin, the version `onchain/package-lock.json` locks: update the lock first), then
-run `node onchain/foundry/ci/check-vendored-sources.js --installed --upstream`, `forge test` and
-`node onchain/foundry/ci/compare-bytecode.js`. A contract that imports a new OpenZeppelin file needs that file
-vendored: the comparison fails on a source forge did not compile, and on a vendored file no contract uses.
+run `check-vendored-sources.js --installed --upstream`, `forge test` and `compare-bytecode.js`. A contract that
+imports a new OpenZeppelin file needs it vendored: the comparison fails on a source forge did not compile.
 
 ### The listing's fields
 
@@ -489,8 +487,7 @@ vendored: the comparison fails on a source forge did not compile, and on a vendo
 The draft is not the listing: a listing is made through the site, by the maker
 `.verdikta/stake-control.json` names. It is what a dry run of the reusable builder workflow reads, and CI holds
 its `baseCommit` to an ancestor of the head that runs the same files. The dry run is the seed listing's job in
-`stake-attestation.yml`, dispatched with this draft in place of the seed's, so the builder workflow keeps one
-caller:
+`stake-attestation.yml`, dispatched with this draft, so the builder workflow keeps one caller:
 
 ```bash
 gh workflow run stake-attestation.yml --ref <branch> \
@@ -507,12 +504,11 @@ draft's, `code_review.json` has 90 s build, 30 s test and 360 s run. The baselin
 
 A listing's image is built in one folder, and the arbiters' runner runs the listing check and every claim in
 another, on the `out/` and `cache/` the image holds. forge v1.8.5 keeps a project's remappings in its cache
-file as absolute paths and discards the whole cache when they are not the project's, so with a remapping every
-build after the move was the first build again: the first dry run of this layout (run 46214691954) ended
-`LISTING_TOO_HEAVY`, its check's build stopped at 30 s. So the vendored files sit in folders named as their
-imports start, behind one include path, with `remappings = []`, and `time-builds.js` moves the built tree
-before it adds the proof, as the runner does. A listing whose `foundry.toml` has a remapping gets no warm
-build on the runner, whatever its size.
+file as absolute paths and discards the cache when they are not the project's: with a remapping, the first dry
+run of this layout (run 46214691954) ended `LISTING_TOO_HEAVY`, its check's build stopped at 30 s. So the
+vendored files sit in folders named as their imports start, behind one include path, with `remappings = []`,
+and `time-builds.js` moves the built tree before it adds the proof. A listing whose `foundry.toml` has a
+remapping gets no warm build on the runner, whatever its size.
 
 ## Running the site
 

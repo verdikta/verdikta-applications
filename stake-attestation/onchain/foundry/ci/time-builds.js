@@ -15,17 +15,17 @@
 //                  written again means the proof made forge compile something of the listing again
 //   warm build     forge build with nothing changed; it must write no artifact again
 //   suite          forge test, then twice more, with --fuzz-seed: on each run, exactly the test functions the
-//                  test files declare (the probe's with them) must run, and each must pass
+//                  test files declare (the probe's with them) must run, and each must pass; and the files must
+//                  declare the tests SUITE counts, file by file
 //   fix build      forge build after a change to StakeAttestation.sol, as a claim that carries a fix does. It
 //                  must rewrite StakeAttestation's artifact (or nothing was measured)
 //
-// The times are printed, never judged: a slow machine fails nothing here. What is judged is which artifacts a
-// build wrote and which tests ran, which no clock decides.
+// The times are printed, never judged. What is judged is which artifacts a build wrote and which tests ran.
 //
 //   node stake-attestation/onchain/foundry/ci/time-builds.js [--fuzz-seed <seed>]
 //
-// Needs forge on PATH with solc for foundry.toml's version installed (a first `forge build` installs it), and
-// git. Exit 0 when every build and test passed and the artifacts are as described, 1 otherwise.
+// Needs git, and forge on PATH with foundry.toml's solc installed (a first `forge build` installs it). Exit 0
+// when every build and test passed and the artifacts are as described, 1 otherwise.
 'use strict';
 
 const fs = require('fs');
@@ -41,6 +41,9 @@ const COPIED = ['foundry.toml', 'stake-attestation/onchain/contracts', 'stake-at
 const OUT = 'stake-attestation/onchain/foundry/out';
 const BUILT = ['StakeAttestation', 'ClaimLogic', 'RecordLogic', 'StakeAttestationLens', 'EvaluationWallet', 'MockVerdiktaAggregator'];
 const PROBE = 'ProofProbe.t.sol';
+// The suite, by test file and number of tests: a test renamed out of forge's sight, or a file gone, is a change
+// made here on purpose, never a smaller suite that still passes.
+const SUITE = { 'Claim.t.sol': 4, 'ClaimFails.t.sol': 3, 'CloseWithdraw.t.sol': 3, 'Deployment.t.sol': 4, 'Hold.t.sol': 3, 'Listing.t.sol': 2, 'Record.t.sol': 3, 'VendoredFiles.t.sol': 2, [PROBE]: 1 };
 const FIXED = 'stake-attestation/onchain/contracts/StakeAttestation.sol';
 
 function options(argv) {
@@ -91,6 +94,7 @@ function main() {
     if (rewritten(before).length) problems.push(`the build in another folder wrote ${rewritten(before).length} of ${Object.keys(before).length} artifacts again: ${rewritten(before).slice(0, 8).join(', ')}`);
 
     before = stamps(every());
+    if (fs.existsSync(path.join(dir, TESTS, PROBE))) throw new Error(`the test folder already holds ${PROBE}: the proof build would add nothing`);
     fs.copyFileSync(path.join(dir, PROBES, PROBE), path.join(dir, TESTS, PROBE));
     forge('proof build', ['build']);
     if (!fs.existsSync(path.join(out(), artifact('ProofProbeTest', PROBE)))) problems.push('the proof build wrote no artifact for the probe');
@@ -105,6 +109,8 @@ function main() {
     const declared = (d = path.join(dir, TESTS)) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? declared(path.join(d, e.name))
       : e.name.endsWith('.t.sol') ? [...fs.readFileSync(path.join(d, e.name), 'utf8').matchAll(/\bfunction\s+(test\w*)\s*\(/g)].map((m) => `${path.relative(dir, path.join(d, e.name))} ${m[1]}`) : []));
     const tests = declared().sort();
+    const counted = Object.fromEntries(Object.keys(SUITE).map((file) => [file, tests.filter((t) => path.basename(t.split(' ')[0]) === file).length]));
+    if (JSON.stringify(counted) !== JSON.stringify(SUITE) || tests.length !== Object.values(SUITE).reduce((a, b) => a + b, 0)) problems.push(`the test files declare ${JSON.stringify(counted)} (${tests.length} tests); SUITE has ${JSON.stringify(SUITE)}`);
     const seed = o.fuzzSeed ? ['--fuzz-seed', o.fuzzSeed] : [];
     for (let run = 1; run <= 3; run++) {
       const results = JSON.parse(forge(run === 1 ? 'suite' : null, ['test', '--json', ...seed]));

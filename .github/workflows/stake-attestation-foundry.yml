@@ -120,8 +120,9 @@ jobs:
           commit=$(jq -r .baseCommit "$DRAFT")
           echo "baseCommit $commit; the head is $(git rev-parse HEAD)"
           if [ "$(jq -r .repo "$DRAFT")" != https://github.com/verdikta/verdikta-applications ]; then echo "::error::the draft lists another repository"; exit 1; fi
-          # A full commit id, as the builder requires: never a name git would resolve (HEAD, a branch).
-          if ! printf '%s' "$commit" | grep -Eqx '[0-9a-f]{40}'; then echo "::error::baseCommit $commit is not a full lowercase commit id"; exit 1; fi
-          if ! git merge-base --is-ancestor "$commit^{commit}" HEAD; then echo "::error::baseCommit $commit is not an ancestor of the head"; exit 1; fi
+          # A full commit id, as the builder requires: never a name git would resolve (HEAD, a branch), nor the id
+          # of another object (an annotated tag's).
+          if ! printf '%s' "$commit" | grep -Eqx '[0-9a-f]{40}' || [ "$(git cat-file -t "$commit")" != commit ]; then echo "::error::baseCommit $commit is not a commit's full lowercase id"; exit 1; fi
+          if ! git merge-base --is-ancestor "$commit" HEAD; then echo "::error::baseCommit $commit is not an ancestor of the head"; exit 1; fi
           # Everything forge reads at the root: foundry.toml and its src, libs, test and script folders.
           git diff --exit-code --stat "$commit" HEAD -- foundry.toml stake-attestation/onchain/contracts stake-attestation/onchain/foundry/lib stake-attestation/onchain/foundry/test stake-attestation/onchain/foundry/script

@@ -18,7 +18,7 @@
 // The baseline scan is the maker's alone: the site hands it out for a second sign-in, read-scan, held the same way.
 import { within } from '../context.js';
 import { fail } from '../errors.js';
-import { heldDraft, loadListingState, readSaved, requestBody, requestDigest, saveJson } from './folder.js';
+import { heldDraft, listDiffers, loadListingState, readSaved, requestBody, requestDigest, saveJson } from './folder.js';
 import { CALL_TIMEOUT_MS, codeOf, holdSiteToChain, signIn, siteCall } from './site.js';
 
 const LIST_ACTION = 'list-version';
@@ -45,7 +45,7 @@ const requestNotice = (ctx, body, key) => [
   `This asks ${ctx.site} to build and sign a listing of ${text(body.spec.repo)} at ${text(body.spec.baseCommit)}, with ${body.maker} as its maker.`,
   `Disclosure key: ${key.recipient} (${key.bytes32}), this folder's. Hunters encrypt their proofs to it.`,
   `Invited hunters: ${body.allowlist.length || 'none, so every hunter may commit'}. Known issues: ${body.knownIssues?.length ?? 0}.`,
-  'It signs a sign-in message for this request with the wallet, and a second one to read the baseline scan. A sign-in message is not a transaction: it costs nothing and moves no funds. Nothing goes to the chain: maker open does that.',
+  'It signs a sign-in message for this request with the wallet, and a second one to read the baseline scan. A sign-in message is not a transaction: it costs nothing and moves no funds. Nothing goes to the chain.',
 ].join('\n');
 
 export async function runRequest(ctx, { listingDir, acknowledge = false, wait = false, maxWaitMs = REQUEST_WAIT_MAX_MS }) {
@@ -79,7 +79,9 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     const result = (status, extra = {}) => ({ id: req?.id ?? null, site: ctx.site, maker, status: text(status), pending: false, ...extra });
     const done = () => {
       const view = readSaved(ws, 'view.json');
-      return result('ready', { artifactHash: view.artifactHash, listingCid: view.list.listingCid, disputeCid: view.list.disputeCid, report: view.validationReport?.status ?? null, scan: req.scan, findings: req.findings ?? null });
+      // the page's check, on every ready answer: said here and acted on by whatever sends list(), never by this verb
+      const differs = listDiffers(draft, readSaved(ws, 'list.json'));
+      return result('ready', { artifactHash: view.artifactHash, listingCid: view.list.listingCid, disputeCid: view.list.disputeCid, listMatches: differs.length === 0, listDiffers: differs, report: view.validationReport?.status ?? null, scan: req.scan, findings: req.findings ?? null });
     };
     /** A draft the site will not build, by either route: its code and its issues, and nothing left saved. */
     const invalid = (answer) => {

@@ -3,7 +3,7 @@
 // and text from elsewhere loses its control characters. An error is printed by its code and fixed text; an unknown
 // one by its kind alone, since its message could quote anything.
 import fs from 'node:fs';
-import { FetchRequest, JsonRpcProvider, Network, Wallet, formatEther, isAddress, parseEther } from 'ethers';
+import { FetchRequest, JsonRpcProvider, Network, Wallet, formatEther, isAddress } from 'ethers';
 import { DISCLOSURE_KEY_NOTE } from '@verdikta/stake-attestation-shared/disclosure-key';
 import { STAKE_DOCUMENTS_NOTE } from '@verdikta/stake-attestation-shared/stake-documents';
 
@@ -37,7 +37,7 @@ export const TAKES = Object.freeze({
   status: { flags: ['--wait'], values: ['--max-wait-ms'] },
   claim: { flags: ['--waive-appeal'], values: [] },
   appeal: { flags: ['--yes'], values: [] },
-  maker: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--site', '--escrow'] },
+  maker: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--site'] },
 });
 
 /**
@@ -47,7 +47,6 @@ export const TAKES = Object.freeze({
 export const MAKER_VERBS = Object.freeze({
   keygen: { flags: [], values: [] },
   request: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--site'] },
-  open: { flags: ['--yes'], values: ['--escrow'] },
 });
 
 function usageError(text) {
@@ -298,16 +297,10 @@ function printRequest(out, r) {
     out(`Listing archive CID ${r.listingCid}`);
     out(`Dispute archive CID ${r.disputeCid}`);
     out(`Artifact hash ${r.artifactHash}`);
-    out(`The arguments of list() are saved (${LISTING_STATE_DIR}/list.json). maker open checks them against the draft before it sends anything.`);
+    out(`The arguments of list() are saved (${LISTING_STATE_DIR}/list.json). ${r.listMatches ? 'They are the draft\'s, by the rule the listing page uses, the disclosure key included.' : `They are NOT the draft's: they differ in ${r.listDiffers.join(', ')}. Do not send them to the chain.`}`);
     out(r.scan === 'saved' ? `Baseline scan: read for this wallet, ${r.findings ?? 'an unknown number of'} findings (${LISTING_STATE_DIR}/scan.json). It is yours alone: the site shows it to nobody else.`
       : r.scan === 'unread' ? 'Baseline scan: not read yet, since the time given to wait was over. Run request again to read it.' : `Baseline scan: none to read (${r.scan}).`);
   }
-}
-
-function printOpen(out, r) {
-  out(r.state === 'Open' ? `Listing ${r.listingId} is open until ${when(r.fundedUntil)}: escrow ${eth(r.escrowWei)}.` : `Listing ${r.listingId}: ${r.state}.`);
-  if (r.listTx) out(`list() transaction ${r.listTx}`);
-  if (r.fundTx) out(`fund() transaction ${r.fundTx}: listing fee ${eth(r.feeWei)}, and the escrow.`);
 }
 
 function claimTarget(positional) {
@@ -451,14 +444,13 @@ async function dispatch(verb, args, io, env, write) {
     }
     case 'maker': {
       const [sub, listingDir] = positional;
-      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'], '--escrow': options['--escrow'] };
+      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'] };
       const verbs = Object.keys(MAKER_VERBS);
       if (!Object.hasOwn(MAKER_VERBS, sub ?? '')) throw usageError(`maker needs a verb: ${verbs.slice(0, -1).join(', ')} or ${verbs.at(-1)}`);
       for (const name of Object.keys(given)) {
         if (given[name] !== undefined && !Object.values(MAKER_VERBS[sub]).flat().includes(name)) throw usageError(`maker ${sub} takes no ${name}`);
       }
       if (!listingDir) throw usageError(`maker ${sub} needs a listing folder`);
-      const acknowledge = given['--yes'] === true;
       if (sub === 'keygen') {
         // no wallet, chain or site: a key is made on this machine alone
         const r = await createMaker().keygen({ listingDir });
@@ -466,30 +458,21 @@ async function dispatch(verb, args, io, env, write) {
         else printKeygen(out, r);
         return 0;
       }
-      if (sub === 'request') {
-        if (given['--max-wait-ms'] !== undefined && !/^[0-9]+$/.test(given['--max-wait-ms'])) throw usageError('--max-wait-ms is a number');
-        const site = siteUrl(given['--site'] ?? env.VERDIKTA_SITE_URL);
-        // the folder's own check comes before the chain is asked anything: a draft with another key goes nowhere
-        createMaker({ scrub }).checkDraft({ listingDir });
-        // A wait's time starts here, as status --wait's does: the chain's first answers are part of it.
-        const wait = given['--wait'] === true;
-        const started = Date.now();
-        const limit = Math.min(REQUEST_WAIT_MAX_MS, given['--max-wait-ms'] === undefined ? REQUEST_WAIT_MAX_MS : Number(given['--max-wait-ms']));
-        const maker = createMaker({ ...shared, ...(await walletOptions(wait ? limit : undefined)), site });
-        const r = await maker.request({ listingDir, acknowledge, wait, maxWaitMs: Math.max(0, limit - (Date.now() - started)) });
-        if (json) write(io.stdout, asJson(r));
-        else printRequest(out, r);
-        // a build that is not over is the tool's "still pending"; a draft or a build the site refused is a refusal
-        if (r.pending) return 4;
-        return r.status === 'ready' ? 0 : 1;
-      }
-      if (given['--escrow'] !== undefined && !/^(0|[1-9][0-9]*)(\.[0-9]{1,18})?$/.test(given['--escrow'])) throw usageError('--escrow is an amount in ETH');
+      if (given['--max-wait-ms'] !== undefined && !/^[0-9]+$/.test(given['--max-wait-ms'])) throw usageError('--max-wait-ms is a number');
+      const site = siteUrl(given['--site'] ?? env.VERDIKTA_SITE_URL);
+      // the folder's own check comes before the chain is asked anything: a draft with another key goes nowhere
       createMaker({ scrub }).checkDraft({ listingDir });
-      const maker = createMaker({ ...shared, ...(await walletOptions()) });
-      const r = await maker.open({ listingDir, acknowledge, escrowWei: given['--escrow'] === undefined ? null : parseEther(given['--escrow']) });
+      // A wait's time starts here, as status --wait's does: the chain's first answers are part of it.
+      const wait = given['--wait'] === true;
+      const started = Date.now();
+      const limit = Math.min(REQUEST_WAIT_MAX_MS, given['--max-wait-ms'] === undefined ? REQUEST_WAIT_MAX_MS : Number(given['--max-wait-ms']));
+      const maker = createMaker({ ...shared, ...(await walletOptions(wait ? limit : undefined)), site });
+      const r = await maker.request({ listingDir, acknowledge: given['--yes'] === true, wait, maxWaitMs: Math.max(0, limit - (Date.now() - started)) });
       if (json) write(io.stdout, asJson(r));
-      else printOpen(out, r);
-      return 0;
+      else printRequest(out, r);
+      // a build that is not over is the tool's "still pending"; a draft or a build the site refused is a refusal
+      if (r.pending) return 4;
+      return r.status === 'ready' ? 0 : 1;
     }
     default:
       throw usageError(`unknown command '${verb}'`);

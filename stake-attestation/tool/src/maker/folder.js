@@ -3,13 +3,14 @@
 // <listing-dir>/.verdikta-listing/, as a claim folder has .verdikta-claim/ (workspace.js: mode 0700, each file 0600,
 // measured on every read, written atomically): disclosure-key.txt, the pair in age-keygen's format, whose private
 // half is in that file and nowhere else (no other file here, no output, no error and no log ever holds it);
-// state.json, where the folder stands (the request's id and stage, the listing's id, each transaction); request.json,
+// state.json, where the folder stands (the request's id and stage); request.json,
 // what the wallet signed for; view.json, the site's answer once the listing is ready; validation-report.json and
 // list.json, the builder's report and the arguments of list() from that answer; scan.json, the baseline scan.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { disclosureRecipientOf } from '@verdikta/stake-attestation-shared/disclosure-key';
+import { LIST_MISMATCH_FIELDS, listMismatches } from '@verdikta/stake-attestation-shared/list-mismatches';
 
 import { codeReview } from '../common.js';
 import { fail } from '../errors.js';
@@ -142,7 +143,7 @@ function holdDraftToKey(draft, key) {
 }
 
 /**
- * The folder's key and its draft, the one held to the other. Nothing here leaves this machine: both verbs start with
+ * The folder's key and its draft, the one held to the other. Nothing here leaves this machine: request starts with
  * it, and the CLI calls it before it asks the chain anything.
  */
 export function heldDraft(ctx, listingDir) {
@@ -156,12 +157,29 @@ export function heldDraft(ctx, listingDir) {
 /** The body of POST /api/listings, less its signature: the draft, with this wallet as its maker. */
 export const requestBody = (draft, maker) => ({ spec: draft.spec, ...(draft.knownIssues ? { knownIssues: draft.knownIssues } : {}), allowlist: draft.allowlist, maker, ...(draft.deploymentProof ? { deploymentProof: draft.deploymentProof } : {}) });
 
+/**
+ * Where the arguments of list() the site answered differ from the draft, by the rule the listing page uses before it
+ * asks the wallet anything (the shared package's listMismatches): the names of those that differ, none when they are
+ * the draft's. The windows a draft leaves out are @verdikta/common's defaults, as the site fills them in.
+ */
+export function listDiffers(draft, list) {
+  if (!isObject(list?.params)) return [...LIST_MISMATCH_FIELDS];
+  let stake;
+  try {
+    stake = codeReview.effectiveStake(draft.spec);
+  } catch {
+    stake = draft.spec.stake; // an amount common cannot read: the rule names it
+  }
+  const windows = Object.fromEntries(['fixWindowDays', 'disputeWindowHours', 'disclosureGraceHours', 'revealWindowDays'].map((k) => [k, stake[k]]));
+  return listMismatches({ ...draft, spec: { ...draft.spec, stake: { ...draft.spec.stake, ...windows } } }, list, keyBytes32);
+}
+
 /** The SHA-256 the site names in the sign-in it asks for: of the request as it is sent, less its signature. */
 export const requestDigest = (body) => crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');
 
 /** The folder's state, held to this chain, contract and wallet: a folder of another's is refused. */
 export function loadListingState(ctx, ws, maker) {
-  const state = ws.loadState() ?? { version: 1, chainId: String(ctx.chainId()), contract: ctx.contract, maker, request: null, open: null };
+  const state = ws.loadState() ?? { version: 1, chainId: String(ctx.chainId()), contract: ctx.contract, maker, request: null };
   if (state.chainId !== String(ctx.chainId()) || String(state.contract).toLowerCase() !== ctx.contract.toLowerCase() || String(state.maker).toLowerCase() !== maker.toLowerCase()) throw fail('STATE_MISMATCH');
   return state;
 }

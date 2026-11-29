@@ -79,6 +79,7 @@ test('with --yes it asks the status, signs the challenge it rebuilt, sends the r
   assert.deepEqual(readState(dir, 'list.json'), view.list);
   assert.equal(r.listingCid, view.list.listingCid);
   assert.equal(r.disputeCid, view.list.disputeCid);
+  assert.deepEqual([r.listMatches, r.listDiffers], [true, []], 'the arguments of list() are the draft\'s, by the page\'s rule');
   assert.ok(JSON.stringify(readState(dir, 'scan.json')).includes(SCAN_MARKER), 'the scan\'s findings, for this wallet');
   assert.deepEqual(saved(dir), [KEY_FILE, 'list.json', 'request.json', 'scan.json', 'state.json', 'validation-report.json', 'view.json']);
   for (const f of saved(dir)) assert.equal(fs.statSync(stateFile(dir, f)).mode & 0o777, 0o600, f);
@@ -97,9 +98,7 @@ test('a draft whose disclosure key is not the folder\'s is refused, naming both,
   const other = codeReview.generateDisclosureKeyPair();
   const offline = { provider: new Proxy({}, { get: () => { throw new Error('the chain was asked'); } }) };
   writeDraft(dir, { ...readDraft(dir), stake: { ...readDraft(dir).stake, disclosureKey: other.recipient } });
-  for (const verb of ['request', 'open']) {
-    await assert.rejects(makerOf(w, api, offline)[verb]({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DISCLOSURE_KEY_MISMATCH' && e.message.includes(other.recipient) && e.message.includes(mine), verb);
-  }
+  await assert.rejects(makerOf(w, api, offline).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DISCLOSURE_KEY_MISMATCH' && e.message.includes(other.recipient) && e.message.includes(mine));
   // a private key written where the public half goes is refused the same way, and never repeated
   writeDraft(dir, { ...readDraft(dir), stake: { ...readDraft(dir).stake, disclosureKey: other.identity } });
   await assert.rejects(makerOf(w, api, offline).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DISCLOSURE_KEY_MISMATCH' && !allForms(e).includes(other.identity));
@@ -198,6 +197,25 @@ test('the scan\'s sign-in is held the same way: a challenge for another listing 
   const now = () => Date.now() + (api.posts('/api/listings/challenge').length ? 3000 : 0);
   await assert.rejects(makerOf(w, api, { signer: signer2, now }).request({ listingDir: await makeListingDir(w), acknowledge: true, wait: true, maxWaitMs: 2000 }), (e) => e.code === 'SITE_UNAVAILABLE' && /time given/.test(e.message));
   assert.equal(signer2.signed.messages.length, 2, 'the request and the scan above, and nothing here');
+});
+
+test('a ready request says whether the arguments of list() the site answered are the draft\'s, and where they differ; it refuses nothing on it', async () => {
+  api.reset();
+  // a site that answers a disclosure key of its own and nobody invited: arguments the page would not send
+  const other = `0x${Buffer.from(codeReview.parseDisclosureKey(codeReview.generateDisclosureKeyPair().recipient)).toString('hex')}`;
+  api.alterList = (list) => ({ ...list, params: { ...list.params, disclosureKey: other, allowlist: [] } });
+  const dir = await makeListingDir(w, { allowlist: [INVITED] });
+  const r = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true });
+  assert.deepEqual([r.status, r.listMatches, r.listDiffers], ['ready', false, ['disclosureKey', 'allowlist']]);
+  // a run again says it from what the folder holds, in the text and in --json, and still ends 0
+  const said = await runCli(w, ['maker', 'request', dir], { extra: makerEnv(w, api) });
+  assert.equal(said.code, 0, said.stderr);
+  assert.match(said.stdout, /They are NOT the draft's: they differ in disclosureKey, allowlist\. Do not send them to the chain\./);
+  const json = JSON.parse((await runCli(w, ['maker', 'request', dir, '--json'], { extra: makerEnv(w, api) })).stdout);
+  assert.deepEqual([json.listMatches, json.listDiffers], [false, ['disclosureKey', 'allowlist']]);
+  // saved arguments that are not arguments at all differ in everything the rule covers
+  fs.writeFileSync(stateFile(dir, 'list.json'), '{}');
+  assert.equal((await makerOf(w, api).request({ listingDir: dir })).listDiffers.length, 12);
 });
 
 test('a refused or failed request says the site\'s code and issues and changes nothing else: the folder can request again', async () => {
@@ -378,6 +396,7 @@ test('the private half of the disclosure key is in no output, no error, no JSON 
   const runs = [];
   for (const args of [[], ['--yes', '--wait', '--json'], ['--yes']]) runs.push(await runCli(w, ['maker', 'request', dir, ...args], { extra: makerEnv(w, api) }));
   assert.deepEqual(runs.map((r) => r.code), [3, 0, 0], runs.map((r) => r.stderr).join(''));
+  assert.match(runs[2].stdout, /list\.json\)\. They are the draft's, by the rule the listing page uses/);
   // every output, everything that went to the site, and every other file of the folder
   for (const text of [...runs.flatMap((r) => [r.stdout, r.stderr]), ...api.calls.map((c) => JSON.stringify(c.body)), otherFiles(dir)]) {
     assert.ok(!text.includes(identityIn(dir)));

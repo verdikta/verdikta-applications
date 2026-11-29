@@ -70,7 +70,7 @@ node stake-attestation/shared/bin/check-forbidden-words.js stake-attestation .gi
 | `onchain/` | Hardhat (solc 0.8.23, gas reporter, solidity-coverage, contract sizer), `StakeAttestation` (listings, P2a; claims up to the request, P2b; finalize and settlement, P2c; disputes and failed rounds, P2d; late claims and the record, P2e; the narrow INVALID and the confirmation, P17; the hunter's appeal, P16) with its linked libraries `ClaimLogic` and `RecordLogic`, `StakeAttestationLens` and `EvaluationWallet`, the `IVerdiktaAggregator` interface, the mock aggregator and the deploy scripts. | `npx hardhat test`, `npm run coverage:check`, `npx hardhat size-contracts` |
 | `server/` | Express API, port 5009: the listing flow (P4a) runs the builder, builds the listing and dispute archives, pins them and returns the arguments of `list()`; the baseline scan between listing and open, its findings served to the maker's wallet only (P4b2); the indexer, keeper, listing feed, record mirror, labels and badge (P4b1) over one deployment; the project's proof, refused listing attempts counted by reason, what counts on the record, the fork label (P8, P9). | `npm test`, `npm run test:builder`, `npm run abi` |
 | `client/` | Vite + React site, port 5176: the maker's listing flow, the disclosure key made in the browser, and decrypt-and-check (P6a); the record page, the badge embed, the feed, the maker's release, roll forward and dispute, pending evaluations watched, the baseline scan read (P6b); a top-up, renew, close and withdraw on a listing's page. | `npm test`, `npx playwright test` |
-| `tool/` | `verdikta-attest`, the hunter's CLI and the library it wraps (P5): `check`, `commit`, `reveal`, `status`, `claim`, and `appeal` (P18); and a maker's listing verbs under `maker` (P50): `keygen`, `request`, `open`. See "The hunter tool". | `npm test` |
+| `tool/` | `verdikta-attest`, the hunter's CLI and the library it wraps (P5): `check`, `commit`, `reveal`, `status`, `claim`, and `appeal` (P18); and a maker's first verbs under `maker` (P50): `keygen`, `request`. See "The hunter tool". | `npm test` |
 | `shared/` | Code shared by the packages (the banned-words helper, the rules of the project's proof, the warning every listing page carries, "did the builder sign this listing") and the app's repository checks. | `npm test` |
 | `builder/` | `verdikta-build-env`, the environment builder (P3a): builds and pushes a listing's env image, checks a contract's verified source, validates the listing on the arbiters' code-runner and signs `attestation.json`; the baseline scan, for the maker only (P3b); `verdikta-control-check`, what git says about a listing's repository (P8); the listing's proof, refused before anything is built (P9). The reusable workflow that runs it is `.github/workflows/stake-attestation-builder.yml`. | `npm test`, `npm run test:docker` |
 | `e2e/` | The scripted local end-to-end round (P7): every piece together, with nothing live. See "The local round". | `npm test`, `npm run round` |
@@ -1329,7 +1329,7 @@ real contract cannot produce is not added to the mock.
 `tool/` (node P5) is the hunter's side of a claim, a CLI and a library (`createHunter`, `src/hunter.js`): the CLI only parses
 arguments and prints. Base Sepolia and local nodes only, for now: any other chain is refused. An agent that has only the
 site's URL learns all of this from the site's `/agents.txt` ("The client", **For agents**). The same tool has a maker's
-listing verbs, under one command word: "The maker's verbs", at the end of this section.
+first verbs, under one command word: "The maker's verbs", at the end of this section.
 
 A claim folder holds `finding.json`, `report.md`, `poc.patch` and optionally `fix.patch`.
 
@@ -1560,34 +1560,31 @@ ended with no verdict.
 
 ### The maker's verbs
 
-A maker lists a version on the site's pages, or with three verbs of the same tool (node P50, issue #255), so that an
-agent can do it. `maker` is one command word with verbs under it; the library's `createMaker` (`src/maker/index.js`) is
-what the CLI wraps. `request` and `open` need the wallet, `VERDIKTA_CONTRACT` and the RPC, as a hunter's verbs do;
-`request` also takes the site's address (`--site` or `VERDIKTA_SITE_URL`, the public site by default; https, or http on
-this machine).
+A maker lists a version on the site's pages. Its first two steps, making the disclosure key and requesting the
+listing, also have verbs of the same tool (node P50, issue #255), so that an agent can do them; sending `list()` and the
+opening `fund()` is the listing page's (a verb for it is issue #258). `maker` is one command word with verbs under it;
+the library's `createMaker` (`src/maker/index.js`) is what the CLI wraps. `request` needs the wallet,
+`VERDIKTA_CONTRACT` and the RPC, as a hunter's verbs do, and takes the site's address (`--site` or
+`VERDIKTA_SITE_URL`, the public site by default; https, or http on this machine).
 
 ```bash
 verdikta-attest maker keygen ./listing                  # the disclosure key pair; prints its public half only
 # write ./listing/code_review.json: the draft, with the age recipient keygen printed as stake.disclosureKey
 verdikta-attest maker request ./listing                 # what it would sign and send; nothing is signed or sent
 verdikta-attest maker request ./listing --yes --wait    # sign in, send, follow the build; exit 4 while it runs: run it again
-verdikta-attest maker open ./listing                    # the terms, the live fee, the escrow, the total; nothing is sent
-verdikta-attest maker open ./listing --yes              # list(), then the opening fund()
-verdikta-attest maker open ./listing --yes --escrow 3   # the same, with more escrow than the top award
 ```
 
 **The listing folder.** The maker writes the draft in it: `code_review.json` (what the listing API takes as `spec`) and,
 when the listing has them, `known_issues.json`, `allowlist.json` (the invited hunters' addresses) and
 `deployment_proof.json` (a contract listing's `{ signer, signature, creationTx? }`, passed on as it is: making that
 signature is not the tool's). The tool keeps its own files in `./listing/.verdikta-listing/`, mode 0700 with each file
-0600, as a claim folder's are kept (`src/workspace.js`): `disclosure-key.txt`, `state.json` (the request's id and stage,
-the listing's id, each transaction), `request.json`, `view.json` (the site's answer), `validation-report.json`,
-`list.json` (the arguments of `list()`) and `scan.json`. Back that folder up: the private half of the disclosure key is
+0600, as a claim folder's are kept (`src/workspace.js`): `disclosure-key.txt`, `state.json` (the request's id and
+stage), `request.json`, `view.json` (the site's answer), `validation-report.json`, `list.json` (the arguments of
+`list()`) and `scan.json`. Back that folder up: the private half of the disclosure key is
 in it and nowhere else, and without it no proof a hunter discloses to the listing can be read.
 
-**One folder holds one listing.** Once a folder has a request, under way or ready, a changed draft is refused there, by
-`request` and by `open` (`DRAFT_CHANGED`), and nothing replaces it; a refusal leaves the folder as it was, and it can
-ask again. A new version of the code, a fix to roll the stake forward to among them, is a new listing folder with its
+**One folder holds one listing.** Once a folder has a request, under way or ready, a changed draft is refused there
+(`DRAFT_CHANGED`), and nothing replaces it; a refusal leaves the folder as it was, and it can ask again. A new version of the code, a fix to roll the stake forward to among them, is a new listing folder with its
 own draft, and a key of its own from `maker keygen` or the same key, copied there without printing it. These make the
 tool's folder new, at the modes the tool takes (0700, and 0600 for the key): they stop if it is there, so no key is ever
 written over, and git ignores the folder before the key is in it.
@@ -1621,41 +1618,16 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
      (`read-scan` on `listing:<id>`, held the same way) and saves it. On a 400, `refused` or `error` it prints the
      site's code and each issue, exits 1 and leaves the folder as it was before it asked.
-- **`maker open`** makes the listing page's checks, then sends `list()` and the opening `fund()`:
-  - The saved arguments of `list()` must be the draft's, by the rule the page uses: `listMismatches`, which moved to the
-    shared package (`shared/src/listMismatches.js`), one implementation for both. Windows the draft leaves out are
-    common's defaults, an award is read in either of common's two forms, and the disclosure key is compared as the
-    bytes `list()` stores. `LIST_MISMATCH` names what differs, on every run; the rest of the draft (the scope, the
-    documents, the commands) is held to the request by its digest. The oracle settings and the two
-    CIDs are the site's: printed, all six settings, and not compared.
-  - It prints the terms, the listing fee read from the contract now, the escrow (the top award, or `--escrow`) and the
-    total before anything goes out; without `--yes` it signs and sends nothing, a saved transaction included.
-  - A version the wallet already lists (`activeListingOf`) is not listed again: `ALREADY_LISTED` names that listing.
-  - Before the payment the listing is read again, with `feeDue()` and the wallet's nonce at one block, whose hash is
-    read before and after them: still Listed, and still storing every argument of this folder's `list()`. The fee must be the one the terms named
-    (`FEE_CHANGED`), and it goes in as `expectedFeeWei`. A listing found Open is not paid. Nothing is signed while a
-    transaction of the wallet is not mined (`WALLET_BUSY`, exit 4): it may be this payment, sent from elsewhere.
-  - An opening is sent only at a listing fee above 0 (`ZERO_FEE_OPENING` at 0, where the listing page is the way). An
-    open listing's fee due is 0, so the contract refuses every later `fund()` this tool signed, in any order and after
-    any replaced block: none can be taken as a top-up. At a fee of 0 the contract could not tell the two apart.
-  - Each transaction is signed once, at that nonce, saved before it is sent, and sent only if the wallet's nonce is
-    still its own. The folder signs one `fund()`, and while that one is outstanding it signs no other. It is outstanding
-    until the chain has used its nonce (it was mined, or another transaction took the nonce); no node's view of a pool
-    is asked. Until then it stays saved, also when its listing is gone, and its escrow is the folder's: the terms show
-    it, and another `--escrow` is `ESCROW_SIGNED`. Once the chain has settled it, the run says what it did, that escrow
-    is the default and `--escrow` may name another.
-  - A run again reads the chain, never its own record, also after a block that held a transaction was replaced. Saved
-    bytes go out again only at the wallet's next nonce: ahead of it they stay saved (`WALLET_BUSY`). A saved `fund()`
-    goes out only while it is exactly the payment due (this listing, the fee due now, that escrow). One that is not
-    (the fee changed, or the listing has another id) is never sent. If no node was ever offered it, which a mark saved
-    before its first send says, it is let go and the payment due is signed. If one was, nothing is signed in its place:
-    the terms say why, `--yes` is `WALLET_BUSY`, and the chain settles it once the wallet's nonce passes its own.
-  - The result names a transaction of the folder's only for what its receipt shows it did: `Listed` for its `list()`,
-    `Opened` for its `fund()`. One that paid into another listing, which a replaced block gave the id it names, is
-    `FUND_ELSEWHERE` on every run, and nothing more is signed. A listing closed before it was opened is `LISTING_CHANGED`.
+  5. A ready result says whether the saved arguments of `list()` are the draft's, and where they differ (`listMatches`
+     and `listDiffers`, in the text and in `--json`), by the rule the listing page uses before it asks the wallet
+     anything: `listMismatches`, which moved to the shared package (`shared/src/listMismatches.js`), one implementation
+     for both. Windows the draft leaves out are common's defaults, an award is read in either of common's two forms,
+     and the disclosure key is compared as the bytes `list()` stores. The oracle settings and the two CIDs are the
+     site's and are not compared. `request` refuses nothing on it and sends nothing to the chain: refusing to send
+     arguments that differ is for whatever sends them, the page today.
 
-Not among these verbs: upkeep and claims, a contract listing's signature, a wallet that is not a key file, a contract
-wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API
+Not among these verbs: `list()` and the opening `fund()` (#258), upkeep and claims, a contract listing's signature, a
+wallet that is not a key file, a contract wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API
 (`tool/test/helpers/listingApi.js`): its sign-in is the shared package's own, and `tool/test/maker.shapes.test.js` holds
 its routes and the fields of its answers to the server's source.
 

@@ -8,7 +8,7 @@
 // A test sets what the site does next on the object this returns: `status` and `statusCode`, `invalid` (the issues of
 // a 400, at the challenge or with `invalidAt: 'submit'` at the request), `outcome` (ready, refused or error),
 // `pending` (how many reads say building first), `scanStatus`, `tamper` (a function over a challenge before it is
-// answered), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
+// answered), `alterList` (one over a ready listing's arguments of list()), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
 // and answered 202 with no id), and `viewDelayMs`, `statusDelayMs` and `scanDelayMs` (how long a read of a listing,
 // of the status, or a scan's challenge takes to answer).
 import crypto from 'node:crypto';
@@ -27,7 +27,7 @@ const LIMITS = { cpus: 2, memoryMb: 4096, buildSeconds: 13, testSeconds: 5, runS
 export async function startListingApi(w) {
   const api = { calls: [], listings: new Map(), challenges: new Map(), accepted: 0 };
   api.reset = () => Object.assign(api, {
-    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
+    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterList: null, dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
   });
   api.reset();
 
@@ -68,7 +68,7 @@ export async function startListingApi(w) {
       scan: api.scanStatus === 'done' ? { status: 'done', finishedAt: job.at } : { status: api.scanStatus },
       validationReport: { kind: 'verdikta-listing-validation', status: 'accepted', steps: [{ name: 'spec', status: 'ok' }, { name: 'build', status: 'ok' }] },
       archives: { listing: { cid: cids.listing }, dispute: { cid: cids.dispute } },
-      list: plain({ params, listingCid: cids.listing, disputeCid: cids.dispute, knownIssueIds }),
+      list: (api.alterList ?? ((l) => l))(plain({ params, listingCid: cids.listing, disputeCid: cids.dispute, knownIssueIds })),
       trust: 'dev',
     };
   }

@@ -4,7 +4,6 @@
 import { makeContext } from '../context.js';
 import { fail } from '../errors.js';
 import { heldDraft, runKeygen } from './folder.js';
-import { runOpen } from './open.js';
 import { runRequest } from './request.js';
 import { siteUrl } from './site.js';
 
@@ -21,7 +20,7 @@ export function createMaker(options = {}) {
    * yes: a caller's "false", read from a form or the environment, signs and sends nothing.
    */
   const said = (verb, run) => async (o) => {
-    if (!ctx.onNotice) throw fail('USAGE', `${verb} needs onNotice, for what must be said before anyone signs or pays.`);
+    if (!ctx.onNotice) throw fail('USAGE', `${verb} needs onNotice, for what must be said before anyone signs.`);
     return run(ctx, { ...o, acknowledge: o?.acknowledge === true });
   };
   return Object.freeze({
@@ -33,7 +32,7 @@ export function createMaker(options = {}) {
      */
     keygen: (o) => runKeygen(o),
     /**
-     * Holds the folder's draft to the folder's key, on this machine alone: what request and open do first.
+     * Holds the folder's draft to the folder's key, on this machine alone: what request does first.
      * @param {{ listingDir: string }} o @returns {{ recipient: string, bytes32: string }} the folder's key
      */
     checkDraft: (o) => heldDraft(ctx, o.listingDir).key,
@@ -44,11 +43,5 @@ export function createMaker(options = {}) {
      * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
      */
     request: said('request', runRequest),
-    /**
-     * Sends list() and the opening fund() for the folder's ready listing, with the listing page's checks. Nothing is
-     * signed or sent without `acknowledge`; `escrowWei` is the escrow (default: the top award).
-     * @param {{ listingDir: string, acknowledge?: boolean, escrowWei?: bigint }} o
-     */
-    open: said('open', runOpen),
   });
 }

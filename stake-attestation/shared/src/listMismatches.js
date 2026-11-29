@@ -1,7 +1,7 @@
 // Where the arguments of list() the site answers differ from what the maker sent (design §13.2; node P50). The
-// listing page and the tool's `maker open` send list() only when this names nothing, so a listing goes on-chain with
-// the maker's own disclosure key and terms whatever a server answered. One implementation for both: it lived in the
-// client (src/lib/draft.js), which now takes it from here. Nothing of node and no dependency in this file: the client
+// listing page sends list() only when this names nothing, so a listing goes on-chain with the maker's own disclosure
+// key and terms whatever a server answered, and the tool's `maker request` says what it names. One implementation
+// for both: it lived in the client (src/lib/draft.js), which now takes it from here. Nothing of node and no dependency in this file: the client
 // bundles it.
 //
 // The oracle settings are the site's, not the maker's, and are not compared; nor are the two archive CIDs, which the

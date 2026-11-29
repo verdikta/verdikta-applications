@@ -1,5 +1,5 @@
 // Node P50: the check of list()'s arguments against what the maker sent, one implementation for the listing page and
-// the tool's `maker open`. The page's cases are the client's own (client/test/draft.test.js, unchanged); here is the
+// the tool's `maker request`. The page's cases are the client's own (client/test/draft.test.js, unchanged); here is the
 // rule itself, argument by argument, on a request as the page sends it and on a draft as a maker writes one by hand:
 // award amounts in either of common's two forms.
 import { test } from 'node:test';

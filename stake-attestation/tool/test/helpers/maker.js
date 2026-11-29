@@ -44,7 +44,7 @@ export function recordingSigner(w) {
 
 /** The library on this world's chain; `api` is the site (helpers/listingApi.js). `options` override anything. */
 export function makerOf(w, api = null, options = {}) {
-  return createMaker({ provider: w.provider, signer: makerWallet(w), contract: w.address, site: api?.url, pollMs: 1, waitMs: 4000, receiptGraceMs: 20, onNotice: () => {}, ...options });
+  return createMaker({ provider: w.provider, signer: makerWallet(w), contract: w.address, site: api?.url, pollMs: 1, onNotice: () => {}, ...options });
 }
 
 /** A listing folder: the key made by `maker keygen`, and a draft that names it. */

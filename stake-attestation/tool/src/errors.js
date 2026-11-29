@@ -10,7 +10,6 @@
 const LATE_CLAIM_INSTEAD = 'A late claim is judged and recorded, and pays no award: in a folder where nothing is saved yet, commit --late prints its terms and its price, and with --yes files one. In a prepared folder, commit --late first looks for a claim of these files on the chain, and discloses one it finds, --yes or not. Nothing was pinned or sent.';
 
 export const ERROR_TEXTS = Object.freeze({
-  ALREADY_LISTED: 'This wallet already lists this version, and a version has one listing per maker until it is closed. Nothing was sent.',
   APPEAL_REFUSED: 'The contract would refuse this appeal. Nothing was sent.',
   APPEAL_REVERTED: 'The appeal transaction reverted. Run appeal again to see where the claim stands.',
   ARCHIVE_INVALID: 'The listing archive is not, byte for byte, what the listing flow issues for its files, so the builder did not sign this listing. Refused.',
@@ -31,9 +30,6 @@ export const ERROR_TEXTS = Object.freeze({
   DISCLOSURE_KEY_MISSING: 'This folder has no disclosure key. Run maker keygen on it first, and put the key it prints in the draft.',
   DRAFT_CHANGED: 'The draft is not the one this folder\'s request was made for: the site builds, or has built, the two archives of that one. One folder holds one listing: restore the draft, or write the changed one in a new listing folder. Nothing was signed or sent.',
   DRAFT_INVALID: 'The listing folder\'s draft cannot be read.',
-  ESCROW_BELOW_TOP_AWARD: 'The escrow is below the listing\'s top award, and the contract opens a listing only at that or more. Nothing was sent.',
-  ESCROW_SIGNED: 'This folder has a fund() signed already, with another escrow than --escrow gives. Run open without --escrow: it says what that one pays, and with --yes sends it. Nothing was sent.',
-  FEE_CHANGED: 'The listing fee changed after the terms were printed, so nothing was paid. Run the same command again: it prints the terms with the fee as it is now.',
   FILE_CHANGED: 'A saved file is not what the commitment says. Nothing was pinned or sent.',
   FILE_ERROR: 'A file could not be read or written.',
   FILE_EXISTS: 'A file of that name is there already, and it is never replaced.',
@@ -41,8 +37,6 @@ export const ERROR_TEXTS = Object.freeze({
   FILE_NOT_PRIVATE: 'A file or folder here is readable by someone else, is a link, or belongs to another user. Refused rather than repaired, since its contents may have been seen. On a Windows drive, mounted in WSL or not, every file reads this way: keep the folder on a Linux or macOS path.',
   FINDING_INVALID: 'finding.json would settle INVALID: fix it first. Nothing was sent.',
   FOLDER_BUSY: 'Another run of this tool holds this folder.',
-  FUND_ELSEWHERE: 'A fund() this folder signed was mined, and paid into another listing than this folder\'s: a replaced block gave that listing the id it names. Its escrow is in that listing, which this wallet can close to take it back. While the chain says so, nothing else is signed from this folder: list this version from a new folder.',
-  FUND_REVERTED: 'The fund transaction paid nothing into the listing: it reverted, or its nonce went to another transaction. Run open again to see where the listing stands.',
   INPUTS_CHANGED: 'The claim files changed since this commit was prepared, and nothing has been signed. Restore them, or pass --restart to draw new keys for the new files.',
   INSUFFICIENT_FUNDS: 'This wallet cannot pay for this. Nothing was sent.',
   INTERNAL: 'The tool failed unexpectedly.',
@@ -51,16 +45,11 @@ export const ERROR_TEXTS = Object.freeze({
   LATE_NEEDS_NEW_FOLDER: 'A late claim is not started over: --restart is refused for one, and a changed late claim goes in a new folder. Copy finding.json, report.md and the patches to a new folder and run commit --late there. Keep this folder as it is: nothing in it was deleted, and nothing was pinned or sent.',
   LATE_PRICE_CHANGED: 'The price of this late claim changed after its terms were printed, so nothing was signed or sent. Run the same command again: it prints the terms with the price as it is now.',
   LISTING_ARCHIVE_INVALID: 'That is no listing archive this tool can read.',
-  LISTING_CHANGED: 'The listing read again before the payment is not the one this folder listed, or it takes no opening payment now. Nothing was paid.',
   LISTING_LOST: 'The site no longer knows this request: it keeps listing requests in memory, and a restart forgets them. Nothing was listed. Run request again to send the draft anew.',
   LISTING_NOT_ACCEPTING: 'This listing takes no commits now.',
   LISTING_NOT_FOUND: 'No such listing on this contract.',
-  LISTING_NOT_READY: 'This folder holds no ready listing. Run maker request first: open sends only what a finished request saved.',
   LISTING_ON_HOLD: `This listing is on hold: its maker stopped new commits on it, and a hold is not lifted, so it takes late claims only from now on. ${LATE_CLAIM_INSTEAD}`,
   LISTING_TAKES_COMMITS: 'This listing takes commits, so it takes no late claim: --late is for a listing that takes none any more. Run commit without --late. Nothing was pinned or sent.',
-  LIST_ARGUMENTS_INVALID: 'The saved arguments of list() cannot be used. Nothing was sent.',
-  LIST_MISMATCH: 'The arguments of list() the site answered are not the draft\'s, so nothing was sent: list() would store terms or a disclosure key the maker did not write. If the draft changed since the request, restore it, or write the changed one in a new listing folder.',
-  LIST_REVERTED: 'The list transaction made no listing: it reverted, or its nonce went to another transaction. Run open again to see where it stands.',
   NEEDS_ACKNOWLEDGEMENT: 'Read the above, then run again with --yes. Nothing was sent.',
   NETWORK_NOT_ALLOWED: 'This tool is for Base Sepolia and local nodes for now. Refused.',
   NOTHING_TO_WITHDRAW: 'This wallet has nothing to withdraw.',
@@ -108,11 +97,10 @@ export const ERROR_TEXTS = Object.freeze({
   STATE_MISMATCH: 'This folder belongs to another wallet, listing, chain or contract.',
   TX_PENDING: 'The transaction is not mined yet. It stays saved: run the same command again to wait for it, and no second one is sent.',
   USAGE: 'Usage error.',
-  WALLET_BUSY: 'A transaction of this wallet is not mined yet, and it may be the one this command would send: run the same command again once it is. Nothing was sent.',
+  WALLET_BUSY: 'A transaction of this wallet is not mined yet, and it may be this appeal: run appeal again once it is. Nothing was sent.',
   WALLET_KEY_FILE: 'The wallet key file must be a regular file only you can read (0600 or 0400). A Windows drive, mounted in WSL or not, cannot give a file that mode: keep it on a Linux or macOS path.',
   WALLET_KEY_INVALID: 'The wallet key is not 32 bytes of hex.',
   WALLET_KEY_MISSING: 'This needs a wallet: VERDIKTA_WALLET_KEY in the environment, or --key-file <path>.',
-  ZERO_FEE_OPENING: 'The listing fee is 0, and at 0 the contract cannot tell an opening fund() from a top-up: a second one, sent after a replaced block, would be taken as more escrow. This tool opens a listing only at a fee above 0, where the contract refuses any second one; the site\'s listing page opens one at any fee. Nothing was signed or sent.',
 });
 
 const EXIT = Object.freeze({ USAGE: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4 });

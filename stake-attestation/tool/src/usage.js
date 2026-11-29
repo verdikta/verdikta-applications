@@ -18,7 +18,7 @@ export const COMMANDS = {
   status: 'Show a claim\'s state and its pending evaluation',
   claim: 'Finalize, settle and withdraw a claim\'s payout',
   appeal: 'Appeal an INVALID to the dispute panel, or re-trigger the appeal\'s round',
-  maker: 'A maker\'s verbs, on a listing folder: keygen, request, open',
+  maker: 'A maker\'s verbs, on a listing folder: keygen, request',
 };
 
 export const USAGE = `Usage: verdikta-attest <command> [options]
@@ -26,7 +26,7 @@ export const USAGE = `Usage: verdikta-attest <command> [options]
 The command-line tool of Verdikta stake attestation. A hunter proves a bug in a
 staked version of someone's code with a runnable test, discloses it to the maker
 first, and has the Verdikta arbiters judge it after the fix window: check to appeal.
-A maker lists and stakes a version of their code: the verbs under maker.
+A maker lists and stakes a version of their code: its first steps are under maker.
 
 Commands:
 ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`).join('\n')}
@@ -65,7 +65,7 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      address or another), its transaction and block, and what its Settled event paid and left owed
   appeal <claim-dir|claim-id> [--yes]
                      pays the live dispute fee for one round of the dispute panel; prints it, and sends only with --yes
-  maker <verb> <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--site <url>] [--escrow <eth>]
+  maker <verb> <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--site <url>]
                      a maker's verbs, each with the options of its own line here and no other:
                        maker keygen <listing-dir>
                      makes the folder's disclosure key pair. The private half goes to a file only you can read,
@@ -78,18 +78,12 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      it: the site must name this chain and contract, the wallet signs only a sign-in message this
                      tool has built itself, the signed request is saved before it is sent, and the answer is saved:
                      the validation report, both archive CIDs, the arguments of list() and the baseline scan.
+                     It says whether those arguments are the draft's, by the rule the listing page uses, and
+                     where they differ; it sends nothing to the chain.
                      --wait follows the build for up to --max-wait-ms (15 minutes at most; it is the whole run's
                      time, the chain's first answers included); a build not over yet is exit 4, and a run again
                      goes on from the saved id. A refused or failed request is said by the site's code and issues,
                      exit 1, and the folder can ask again
-                       maker open <listing-dir> [--yes] [--escrow <eth>]
-                     sends list() and the opening fund(). It refuses unless the saved arguments of list() are the
-                     draft's, the disclosure key above all. It prints the terms, the listing fee read now, the
-                     escrow (the top award, or --escrow for more) and the total, and sends only with --yes. A
-                     version this wallet already lists is named, and not listed twice; the listing is read again
-                     before the payment, and the fee is named as the expected fee: at a listing fee of 0 nothing
-                     is sent, since the contract could not refuse a second payment. While a transaction of the
-                     wallet is not mined it signs nothing new: exit 4, run it again
 
 A claim folder holds finding.json, report.md, poc.patch and optionally fix.patch. commit keeps its
 files in <claim-dir>/.verdikta-claim/: back that folder up, since losing its keys forfeits the bond.
@@ -98,17 +92,16 @@ A run that stops can be run again: it goes on from what was saved, and never pay
 A listing folder holds the maker's draft: code_review.json, and known_issues.json, allowlist.json and
 deployment_proof.json when the listing has them. The maker's verbs keep their files in
 <listing-dir>/.verdikta-listing/: the disclosure key, the request and the site's answer, the report,
-the scan, the arguments of list(), the listing's id and each transaction. Back that folder up: the
-private half of the disclosure key is in it and nowhere else, and without it no proof a hunter
-discloses to the listing can be read. A maker's run that stops can be run again too: it goes on
-from the folder, sends no second request for a draft whose request is under way or ready, and
-never lists or pays twice.
+the scan and the arguments of list(). Back that folder up: the private half of the disclosure key is
+in it and nowhere else, and without it no proof a hunter discloses to the listing can be read. A
+maker's run that stops can be run again too: it goes on from the folder, and sends no second request
+for a draft whose request is under way or ready.
 
 One folder holds one listing: once it has a request, under way or ready, a changed draft is refused
-there, by request and by open. A new version of the code is a new listing folder, with its own draft
-and a key of its own from maker keygen, or with the same key, copied there without printing it. These
-make the tool's folder new (they stop if it is there, so no key is ever written over) and have git
-ignore it before the key is in it:
+there. A new version of the code is a new listing folder, with its own draft and a key of its own
+from maker keygen, or with the same key, copied there without printing it. These make the tool's
+folder new (they stop if it is there, so no key is ever written over) and have git ignore it before
+the key is in it:
   mkdir -p <new-dir> && mkdir -m 700 <new-dir>/.verdikta-listing && echo '*' > <new-dir>/.verdikta-listing/.gitignore \\
     && cp -p <listing-dir>/.verdikta-listing/disclosure-key.txt <new-dir>/.verdikta-listing/
 

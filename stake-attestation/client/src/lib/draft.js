@@ -182,5 +182,5 @@ export function toListingRequest(form) {
 
 // Where the server's list() arguments differ from the request the maker sent: the client sends list() only when this
 // names nothing, so the listing goes on-chain with the maker's own disclosure key and terms whatever the server
-// answered. The rule is the shared package's (node P50), one implementation for this page and the tool's `maker open`.
+// answered. The rule is the shared package's (node P50), one implementation for this page and the tool's `maker request`.
 export { listMismatches } from '@verdikta/stake-attestation-shared/list-mismatches';

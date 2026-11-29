@@ -89,12 +89,11 @@ test('maker keygen refuses to replace a key that is there, and never widens or r
 test('maker without a verb, with an unknown one, or with a flag its verb does not take is a usage error', async () => {
   const dir = tmpDir('sa-listing-');
   for (const [argv, said] of [
-    [['maker'], /maker needs a verb: keygen, request or open/],
-    [['maker', 'frobnicate', dir], /maker needs a verb: keygen, request or open/],
+    [['maker'], /maker needs a verb: keygen or request/],
+    [['maker', 'frobnicate', dir], /maker needs a verb: keygen or request/],
     [['maker', 'keygen'], /maker keygen needs a listing folder/],
     [['maker', 'keygen', dir, '--yes'], /maker keygen takes no --yes/],
-    [['maker', 'open', dir, '--site', 'http://127.0.0.1:1'], /maker open takes no --site/],
-    [['maker', 'request', dir, '--escrow', '1'], /maker request takes no --escrow/],
+    [['maker', 'keygen', dir, '--site', 'http://127.0.0.1:1'], /maker keygen takes no --site/],
     [['maker', 'keygen', dir, 'more'], /too many arguments/],
   ]) {
     const res = await cli(argv);

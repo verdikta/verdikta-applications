@@ -1633,13 +1633,18 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
     Listed, and still storing every argument of this folder's `list()`. The fee must be the one the terms named
     (`FEE_CHANGED`), and it goes in as `expectedFeeWei`. A listing found Open is not paid. Nothing is signed while a
     transaction of the wallet is not mined (`WALLET_BUSY`, exit 4): it may be this payment, sent from elsewhere.
-  - Each transaction is signed once, at that nonce, and saved before it is sent. Once a `fund()` is signed, its escrow is
-    the folder's: the terms show it, and another `--escrow` is `ESCROW_SIGNED`.
-  - A run again reads the chain, never its own record, also after a block that held a transaction was replaced. The
-    saved bytes go out again if they are not mined: a `fund()` only while it is exactly the payment due (this listing,
-    the fee due now, that escrow) and its nonce is the wallet's next. Any other saved `fund()` is never sent, and
-    nothing new is signed while the node still holds it (`WALLET_BUSY`). The folder's own `fund()` is named as the
-    payment only when its receipt says so, and a listing closed before it was ever opened is `LISTING_CHANGED`.
+  - Each transaction is signed once, at that nonce, and saved before it is sent. While a `fund()` is saved, its escrow is
+    the folder's: the terms show it, and another `--escrow` is `ESCROW_SIGNED`. Once it is let go (it reverted, or its
+    nonce went to another transaction), that escrow is the default and `--escrow` may name another.
+  - A run again reads the chain, never its own record, also after a block that held a transaction was replaced. Saved
+    bytes go out again if they are not mined, and only at the wallet's next nonce: ahead of it they stay saved
+    (`WALLET_BUSY`). A `fund()` goes out only while it is exactly the payment due (this listing, the fee due now, that
+    escrow). Any other is never sent: nothing new is signed while the node still holds it (`WALLET_BUSY`), and once it
+    does not, a new one is signed at the same nonce and the old hash is kept, so the folder can still say which opened
+    the listing.
+  - The result names a transaction of the folder's only for what its receipt shows it did: `Listed` for its `list()`,
+    `Opened` for its `fund()` (one mined on an open listing is a top-up, and is said as that). A listing closed before
+    it was ever opened is `LISTING_CHANGED`.
 
 Not among these verbs: upkeep and claims, a contract listing's signature, a wallet that is not a key file, a contract
 wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API

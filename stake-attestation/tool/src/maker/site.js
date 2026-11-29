@@ -63,12 +63,15 @@ export const codeOf = (value, otherwise = 'UNNAMED') => (typeof value === 'strin
 export async function siteCall(ctx, name, { id, body, timeoutMs = CALL_TIMEOUT_MS } = {}) {
   const [method, route] = SITE_ROUTES[name].split(' ');
   const url = `${ctx.site}${route.replace(':id', encodeURIComponent(id ?? ''))}`;
+  // a call that is over its time is stopped, not left to finish behind a run that has gone on
+  const stop = new AbortController();
   try {
     return await within((async () => {
       const res = await ctx.fetch(url, {
         method,
         cache: 'no-store',
         redirect: 'error',
+        signal: stop.signal,
         ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) } : {}),
       });
       const json = await res.json();
@@ -77,14 +80,15 @@ export async function siteCall(ctx, name, { id, body, timeoutMs = CALL_TIMEOUT_M
       return { status: res.status, json };
     })(), Math.min(CALL_TIMEOUT_MS, timeoutMs), () => Object.assign(fail('SITE_UNAVAILABLE', 'It took too long.'), { timedOut: true }));
   } catch (err) {
+    stop.abort();
     if (err instanceof ToolError) throw err;
     throw fail('SITE_UNAVAILABLE');
   }
 }
 
 /** Refuses a site that does not serve this tool's chain and contract. Called before anything is signed. */
-export async function holdSiteToChain(ctx) {
-  const { status, json } = await siteCall(ctx, 'status');
+export async function holdSiteToChain(ctx, { timeoutMs } = {}) {
+  const { status, json } = await siteCall(ctx, 'status', { timeoutMs });
   const chain = status === 200 && /^[0-9]{1,20}$/.test(String(json.chainId)) ? BigInt(json.chainId) : null;
   const contract = status === 200 && typeof json.contract === 'string' && isAddress(json.contract) ? json.contract : null;
   if (chain === ctx.chainId() && contract !== null && contract.toLowerCase() === ctx.contract.toLowerCase()) return;

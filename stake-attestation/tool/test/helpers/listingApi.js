@@ -9,7 +9,8 @@
 // a 400, at the challenge or with `invalidAt: 'submit'` at the request), `outcome` (ready, refused or error),
 // `pending` (how many reads say building first), `scanStatus`, `tamper` (a function over a challenge before it is
 // answered), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
-// and answered 202 with no id) and `viewDelayMs` (how long a read of a listing takes to answer).
+// and answered 202 with no id), and `viewDelayMs` and `statusDelayMs` (how long a read of a listing, or of the
+// status, takes to answer).
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { ethers } from 'ethers';
@@ -26,7 +27,7 @@ const LIMITS = { cpus: 2, memoryMb: 4096, buildSeconds: 13, testSeconds: 5, runS
 export async function startListingApi(w) {
   const api = { calls: [], listings: new Map(), challenges: new Map(), accepted: 0 };
   api.reset = () => Object.assign(api, {
-    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, dropAnswer: false, noId: false, viewDelayMs: 0,
+    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0,
   });
   api.reset();
 
@@ -133,7 +134,7 @@ export async function startListingApi(w) {
       }
       if (api.dropAnswer && req.method === 'POST' && route === '/api/listings') return res.destroy();
       res.writeHead(status, { 'content-type': 'application/json' });
-      return setTimeout(() => res.end(JSON.stringify(out)), req.method === 'GET' && route.startsWith('/api/listings/') ? api.viewDelayMs : 0);
+      return setTimeout(() => res.end(JSON.stringify(out)), req.method !== 'GET' ? 0 : route === '/api/status' ? api.statusDelayMs : api.viewDelayMs);
     });
   });
   await new Promise((r) => { server.listen(0, '127.0.0.1', r); });

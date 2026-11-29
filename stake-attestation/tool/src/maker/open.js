@@ -10,10 +10,12 @@
 //     held a transaction can be replaced. A listing counts as this folder's only if it stores every argument of
 //     this folder's list(), encoded again from what the chain holds.
 //   - Nothing is signed or sent without `acknowledge` (--yes), saved transactions included, and the terms are said
-//     before anything goes out. Once a fund() is signed the folder's escrow is that one's: the terms show it, and a
-//     later signature, if one is needed, is for the same escrow. The signed bytes are sent again only while they are
-//     exactly the payment due (this listing, the fee due now, that escrow) and their nonce is the wallet's next. Any
-//     other saved fund() is never sent, and nothing new is signed while the node still holds it.
+//     before anything goes out. While a fund() is saved the folder's escrow is that one's, and the terms show it.
+//     Saved bytes are sent again only at the wallet's next nonce, by one read of it, and a fund() only while it is
+//     exactly the payment due (this listing, the fee due now, that escrow). Any other saved fund() is never sent:
+//     nothing new is signed while the node still holds it, and its hash is kept when the record lets it go.
+//   - The result names a transaction of the folder's only for what its receipt shows it did: Listed for its list(),
+//     Opened for its fund(). A fund() mined on a listing that was open is a top-up, and is said as that.
 //   - A wallet that already lists this version gets that listing named, and no second one.
 //   - Each transaction is signed once, at the wallet's next nonce as the chain has it, and saved before it is sent. A
 //     run again sends those bytes at that nonce or reads their receipt. Nothing new is signed while a transaction of
@@ -99,10 +101,15 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, escrowWei 
       state.open = open = next;
       ws.saveState(state);
     };
-    const unlisted = () => ({ ...open, stage: 'new', listingId: null, listTx: null, fundTx: null, feeWei: undefined });
-    /** The saved fund() is let go: what it was signed to escrow stays the folder's escrow. */
-    const unpaid = () => ({ ...open, stage: 'listed', fundTx: null, feeWei: undefined });
+    const unlisted = () => ({ ...open, stage: 'new', listingId: null, listTx: null, fundTx: null });
+    /**
+     * The saved fund() is let go. With `kept`, it may still be mined somewhere this run cannot see: its hash and its fee
+     * stay in the record, so that if it is what opens the listing, the folder says so.
+     */
+    const unpaid = (kept = false) => ({ ...open, stage: 'listed', fundTx: null, ...(kept ? { retired: [...(open.retired ?? []), { hash: open.fundTx.hash, feeWei: open.fundTx.feeWei }] } : {}) });
     const receiptOf = (rec) => ctx.rpc(() => ctx.provider.getTransactionReceipt(rec.hash));
+    /** The contract's events in a receipt, parsed. */
+    const eventsOf = (receipt) => receipt.logs.filter((x) => same(x.address, ctx.contract)).map((x) => ctx.parseLog(x)).filter(Boolean);
     const stateOf = (l) => LISTING_STATES[Number(l.state)];
     /** Whether a listing on the chain stores every argument of this folder's list(): they are encoded again from it. */
     const isOurs = (l) => {
@@ -119,10 +126,26 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, escrowWei 
         throw err;
       }
     };
-    /** The listing as a result. This folder's fund() and its fee are named only when `paid`: its receipt says it opened it. */
-    const resultOf = (l, paid) => ({ listingId: BigInt(open.listingId), state: stateOf(l), maker, artifactHash, listTx: open.listTx?.hash ?? null, fundTx: paid ? open.fundTx.hash : null, feeWei: paid ? BigInt(open.feeWei ?? 0) : 0n, escrowWei: l.escrowWei, fundedUntil: l.fundedUntil });
+    /** Of this folder's transactions, the one whose receipt on the chain now holds `event` for this listing; else null. */
+    const provenBy = async (recs, event) => {
+      for (const rec of recs.filter(Boolean)) {
+        const receipt = await receiptOf(rec);
+        if (receipt?.status === 1 && eventsOf(receipt).some((e) => e.name === event && String(e.args.listingId) === open.listingId)) return rec;
+      }
+      return null;
+    };
+    /**
+     * The listing as a result. A transaction of this folder's is named only for what its receipt shows it did: the
+     * list() that made the listing (Listed), the fund() that opened it (Opened; a fund() mined on an open listing is a
+     * top-up, and opens nothing). The record alone names neither.
+     */
+    const resultOf = async (l) => {
+      const listed = await provenBy([open.listTx], 'Listed');
+      const paid = await provenBy([open.fundTx, ...(open.retired ?? [])], 'Opened');
+      return { listingId: BigInt(open.listingId), state: stateOf(l), maker, artifactHash, listTx: listed?.hash ?? null, fundTx: paid?.hash ?? null, feeWei: BigInt(paid?.feeWei ?? 0), escrowWei: l.escrowWei, fundedUntil: l.fundedUntil };
+    };
     /** The Listed event of this wallet in a mined list()'s receipt, or undefined. */
-    const listedBy = (receipt) => receipt.logs.filter((x) => same(x.address, ctx.contract)).map((x) => ctx.parseLog(x)).find((e) => e?.name === 'Listed' && same(e.args.maker, maker));
+    const listedBy = (receipt) => eventsOf(receipt).find((e) => e.name === 'Listed' && same(e.args.maker, maker));
     /** This wallet's listing of this version, and whether it stores this folder's arguments. */
     const activeListing = async () => {
       const id = await ctx.read('activeListingOf', [artifactHash, maker]);
@@ -139,14 +162,28 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, escrowWei 
     };
     /**
      * A listing found open, or further along in its life: nothing is due. Whether this folder's fund() opened it is
-     * read from that transaction's receipt on every run, never from the record, and the record of it is kept.
+     * read from the chain on every run, never from the record, and the record of it is kept.
      */
     const opened = async (l) => {
       if (l.openedAt === 0n) throw fail('LISTING_CHANGED', `Listing ${open.listingId}, ${stateOf(l)}: it was closed before it was ever opened.`);
-      const paid = open.fundTx ? (await receiptOf(open.fundTx))?.status === 1 : false;
-      if (!paid) ctx.notice(`Listing ${open.listingId} is open already, and not by a payment of this folder's.`);
+      const r = await resultOf(l);
+      if (!r.fundTx) ctx.notice(`Listing ${open.listingId} is open already, and not by a payment of this folder's.`);
+      if (!r.fundTx && open.fundTx && (await receiptOf(open.fundTx))?.status === 1) ctx.notice(`This folder's fund(), transaction ${open.fundTx.hash}, was mined once the listing was open: the contract took it as a top-up of the escrow.`);
       if (open.stage !== 'opened') save({ ...open, stage: 'opened' });
-      return resultOf(l, paid);
+      return r;
+    };
+    /**
+     * Sends saved bytes again, by one read of the wallet's nonce. At that nonce they go out. Behind it, the chain
+     * says what became of them. Ahead of it they stay saved and unsent: waiting in a pool, they could follow another
+     * opening of the listing as a top-up.
+     */
+    const sendSaved = async (rec) => {
+      if (!(await receiptOf(rec))) {
+        const next = await ctx.rpc(() => ctx.provider.getTransactionCount(maker, 'latest'));
+        if (next < rec.nonce) throw fail('WALLET_BUSY', `Transaction ${rec.hash} of this folder is signed at nonce ${rec.nonce}, and the wallet's next is ${next}: it goes out once the transactions before it are mined.`);
+        if (next === rec.nonce) await ctx.broadcast(rec);
+      }
+      return ctx.waitMined(rec);
     };
     /**
      * Whether the fund() an earlier run signed is exactly the payment due: fund(this listing, `fee`), with the fee
@@ -159,7 +196,9 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, escrowWei 
       if (same(tx.to, ctx.contract) && tx.data === ctx.encode('fund', [open.listingId, fee]) && tx.value === fee + escrow) return true;
       const { hash } = open.fundTx;
       if (await ctx.rpc(() => ctx.provider.getTransaction(hash))) throw fail('WALLET_BUSY', `This folder's fund(), transaction ${hash}, is not the payment due now and is still pending: once its nonce is used, run open again.`);
-      save(unpaid());
+      // this node does not hold it; another may. A new one is signed at the wallet's next nonce, which is this one's
+      // while it is unmined, so only one of the two can be mined, and the record keeps this one's hash to tell which
+      save(unpaid(true));
       return false;
     };
 
@@ -185,10 +224,11 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, escrowWei 
     }
     if (l && stateOf(l) !== 'Listed') return opened(l);
 
-    // The escrow: the one a fund() of this folder was signed for, once one was; else --escrow, or the top award.
+    // The escrow: while a fund() of this folder is saved, the one it was signed for, and no other. Once that one is
+    // let go, its escrow is what a run without --escrow takes, and --escrow may name another.
     const kept = open.escrowWei === undefined ? null : BigInt(open.escrowWei);
-    if (kept !== null && escrowWei !== null && escrowWei !== kept) throw fail('ESCROW_SIGNED', `Its escrow is ${eth(kept)}.`);
-    const escrow = kept ?? escrowWei ?? top;
+    if (open.fundTx && escrowWei !== null && escrowWei !== kept) throw fail('ESCROW_SIGNED', `Its escrow is ${eth(kept)}.`);
+    const escrow = open.fundTx ? kept : escrowWei ?? kept ?? top;
     if (escrow < top) throw fail('ESCROW_BELOW_TOP_AWARD', `The top award is ${eth(top)}.`);
     const due = l ? await ctx.read('feeDue', [open.listingId]) : await ctx.read('listingFeeWei');
     // A fund() an earlier run signed, on a listing that is Listed: mined and reverted, or still to be mined.
@@ -214,7 +254,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, escrowWei 
 
     if (!l) {
       let outcome;
-      if (open.listTx) outcome = await ctx.settleSaved(open.listTx);
+      if (open.listTx) outcome = await sendSaved(open.listTx);
       else {
         const found = await activeListing();
         if (found) throw alreadyListed(found);
@@ -254,13 +294,8 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, escrowWei 
     if (fee !== due) throw fail('FEE_CHANGED', `It is ${eth(fee)} now, not ${eth(due)}. Listing ${open.listingId} is listed and not yet open.`);
     let outcome;
     // The saved fund() is held to the listing as it is at this block, which may be one this run has just listed again.
-    if (await savedFundIsDue(fee, escrow)) {
-      // its nonce must be the wallet's next: sent ahead of an earlier nonce it would wait in the pool, and could then
-      // follow another opening of the listing as a top-up
-      const next = await ctx.rpc(() => ctx.provider.getTransactionCount(maker, blockTag));
-      if (open.fundTx.nonce > next) throw fail('WALLET_BUSY', `This folder's fund() is signed at nonce ${open.fundTx.nonce}, and the wallet's next is ${next}: it goes out once the transactions before it are mined.`);
-      outcome = await ctx.settleSaved(open.fundTx);
-    } else {
+    if (await savedFundIsDue(fee, escrow)) outcome = await sendSaved(open.fundTx);
+    else {
       const value = due + escrow;
       const data = ctx.encode('fund', [open.listingId, due]);
       const nonce = await freeNonce(blockTag);
@@ -268,7 +303,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, escrowWei 
       if (await ctx.rpc(() => ctx.provider.getBalance(maker)) < value + FUND_GAS_ALLOWANCE * price.maxFeePerGas) throw fail('INSUFFICIENT_FUNDS', `Listing ${open.listingId} is listed and not yet open: fund() needs ${eth(value)} and its gas.`);
       const estimate = await ctx.estimate({ data, value });
       const rec = await ctx.sign({ data, value, gasLimit: (estimate * 5n) / 4n + 10000n, nonce });
-      save({ ...open, stage: 'fund-signed', fundTx: rec, feeWei: String(due), escrowWei: String(escrow) });
+      save({ ...open, stage: 'fund-signed', fundTx: { ...rec, feeWei: String(due) }, escrowWei: String(escrow) });
       await ctx.step('open:fund-signed');
       await ctx.broadcast(rec);
       await ctx.step('open:fund-sent');
@@ -281,6 +316,6 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, escrowWei 
     }
     save({ ...open, stage: 'opened' });
     await ctx.step('open:opened');
-    return resultOf(await ctx.readSettled('getListing', [open.listingId]), true);
+    return opened(await ctx.readSettled('getListing', [open.listingId]));
   });
 }

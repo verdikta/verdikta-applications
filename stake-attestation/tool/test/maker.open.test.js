@@ -245,13 +245,21 @@ test('a fund() signed before a stop is said by its own bytes, and what a replace
   const signer = recordingSigner(w);
   const resent = await makerOf(w, api, { signer }).open({ listingDir: dir, acknowledge: true });
   assert.deepEqual([resent.state, resent.fundTx, signer.signed.transactions.length, (await chain()).held], ['Open', r.fundTx, 0, before_.held + LISTING_FEE_WEI + THREE]);
-  // the listing itself is taken back: list() goes out again, and the saved fund(), which is still the payment of
-  // the listing that makes, with it: the escrow it was signed for, and no new signature
+  // the listing itself is taken back, and the wallet lists the same arguments from elsewhere in its place: the
+  // listing is the folder's by its terms, its saved fund() is still its payment, and the folder's list() made nothing
   await w.rpc('evm_revert', [origin]);
+  const empty = await w.rpc('evm_snapshot');
+  const list = readState(dir, 'list.json');
+  await (await w.sa.connect(w.maker).list(list.params, list.listingCid, list.disputeCid, list.knownIssueIds)).wait();
+  const adopted = await makerOf(w, api, { signer }).open({ listingDir: dir, acknowledge: true });
+  assert.deepEqual([adopted.state, adopted.listTx, adopted.fundTx, adopted.escrowWei, signer.signed.transactions.length], ['Open', null, r.fundTx, THREE, 0]);
+  // taken back once more, with nothing in its place: list() goes out again, and the saved fund(), which is still the
+  // payment of the listing that makes, with it: the escrow it was signed for, and no new signature
+  await w.rpc('evm_revert', [empty]);
   const said = [];
   const anew = await makerOf(w, api, { signer, onNotice: (t) => said.push(t) }).open({ listingDir: dir, acknowledge: true });
   assert.match(said.join('\n'), /Escrow: 3\.0 ETH/);
-  assert.deepEqual([anew.state, anew.escrowWei, anew.fundTx, signer.signed.transactions.length, (await chain()).listings], ['Open', THREE, r.fundTx, 0, before_.listings + 1n]);
+  assert.deepEqual([anew.state, anew.escrowWei, anew.listTx, anew.fundTx, signer.signed.transactions.length, (await chain()).listings], ['Open', THREE, r.listTx, r.fundTx, 0, before_.listings + 1n]);
 });
 
 test('a listing closed before it was ever opened is not taken for an opening, and a saved fund() is never sent ahead of its nonce or forgotten while it may still be mined', async () => {
@@ -277,6 +285,14 @@ test('a listing closed before it was ever opened is not taken for an opening, an
     await w.sa.connect(w.maker).fund(id, 0n, { value: TOP });
     await w.mine(2);
     assert.equal((await w.sa.getListing(id)).escrowWei, TOP, 'paid once');
+    // Had those bytes been sent all the same (here the test sends them, as a pool the tool never asked could), the
+    // contract takes them as a top-up: mined, and not the opening, so the folder does not name them as the payment.
+    await w.rpc('evm_setAutomine', [true]);
+    await w.rpc('eth_sendRawTransaction', [readState(dir2).open.fundTx.raw]);
+    const notices = [];
+    const topped = await makerOf(w, api, { onNotice: (t) => notices.push(t) }).open({ listingDir: dir2, acknowledge: true });
+    assert.deepEqual([topped.state, topped.fundTx, topped.escrowWei], ['Open', null, 2n * TOP]);
+    assert.match(notices.join('\n'), /took it as a top-up/);
   } finally {
     await w.rpc('evm_setAutomine', [true]);
     await (await w.sa.setListingFee(LISTING_FEE_WEI)).wait();
@@ -300,9 +316,31 @@ test('a listing closed before it was ever opened is not taken for an opening, an
     const notices = [];
     await assert.rejects(makerOf(w, api, { onNotice: (t) => notices.push(t) }).open({ listingDir: dir3 }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
     assert.match(notices.join('\n'), /Escrow: 3\.0 ETH/);
+    // Through a node that does not hold it, with the fee changed again, the record lets the bytes go and keeps the
+    // hash: when that transaction opens the listing after all, the folder names it.
+    await setFee(2n * LISTING_FEE_WEI);
+    const request = async (call) => (call.method === 'eth_getTransactionByHash' ? null : w.hre.network.provider.request(call));
+    const elsewhere = new ethers.BrowserProvider({ request }, 31337, { cacheTimeout: -1, staticNetwork: true });
+    await assert.rejects(makerOf(w, api, { provider: elsewhere }).open({ listingDir: dir3 }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
+    assert.deepEqual([readState(dir3).open.fundTx, readState(dir3).open.retired.map((x) => x.hash)], [null, [saved]]);
+    await setFee(LISTING_FEE_WEI);
     await w.mine();
     const done = await makerOf(w, api).open({ listingDir: dir3, acknowledge: true });
-    assert.deepEqual([done.state, done.fundTx, done.escrowWei], ['Open', saved, 3n * 10n ** 18n]);
+    assert.deepEqual([done.state, done.fundTx, done.feeWei, done.escrowWei], ['Open', saved, LISTING_FEE_WEI, 3n * 10n ** 18n]);
+
+    // A fund() that was mined and reverted is over: its escrow is no longer the folder's only one.
+    await w.rpc('evm_setAutomine', [true]);
+    const dir4 = await readyDir();
+    await assert.rejects(makerOf(w, api, { onStep: stopAt('open:listed') }).open({ listingDir: dir4, acknowledge: true }), /stop/);
+    await w.rpc('evm_setAutomine', [false]);
+    await assert.rejects(makerOf(w, api, { waitMs: 30 }).open({ listingDir: dir4, acknowledge: true, escrowWei: 3n * 10n ** 18n }), (e) => e.code === 'TX_PENDING');
+    await setFee(2n * LISTING_FEE_WEI);
+    await w.mine();
+    await setFee(LISTING_FEE_WEI);
+    await w.rpc('evm_setAutomine', [true]);
+    await assert.rejects(makerOf(w, api).open({ listingDir: dir4, acknowledge: true }), (e) => e.code === 'FUND_REVERTED');
+    const smaller = await makerOf(w, api).open({ listingDir: dir4, acknowledge: true, escrowWei: TOP });
+    assert.deepEqual([smaller.state, smaller.escrowWei], ['Open', TOP]);
   } finally {
     await w.rpc('evm_setAutomine', [true]);
   }

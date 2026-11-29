@@ -275,13 +275,20 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   assert.deepEqual([api.accepted, api.posts('/api/listings/challenge').length], [1, 1]);
   // a run that stopped while it was forgetting a request leaves the request's file without its state: it asks anew
   api.reset();
-  // (and a state left without its request's file does too, whichever of the two a stop took)
-  for (const gone of ['state.json', 'request.json']) {
-    const dir2 = await makeListingDir(w);
-    await assert.rejects(makerOf(w, api, { onStep: stopAt('request:signed') }).request({ listingDir: dir2, acknowledge: true }), /stop/);
-    fs.rmSync(stateFile(dir2, gone));
-    assert.equal((await makerOf(w, api).request({ listingDir: dir2, acknowledge: true, wait: true })).status, 'ready', gone);
-  }
+  const dir2 = await makeListingDir(w);
+  await assert.rejects(makerOf(w, api, { onStep: stopAt('request:signed') }).request({ listingDir: dir2, acknowledge: true }), /stop/);
+  fs.rmSync(stateFile(dir2));
+  assert.equal((await makerOf(w, api).request({ listingDir: dir2, acknowledge: true, wait: true })).status, 'ready');
+  // A signed request whose file is lost is still that request: the draft's digest is the saved one's, so the same
+  // bytes go out with the same sign-in. If the site took it the first time, there is no second build.
+  api.reset();
+  api.dropAnswer = true;
+  const dir3 = await makeListingDir(w);
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir3, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE');
+  api.dropAnswer = false;
+  fs.rmSync(stateFile(dir3, 'request.json'));
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir3, acknowledge: true }), (e) => e.code === 'REQUEST_NOT_TAKEN');
+  assert.deepEqual([api.accepted, api.posts('/api/listings/challenge').length], [1, 1]);
 });
 
 test('a build that is not over ends with the tool\'s still-pending code; a run again goes on from the saved id and sends no second request', async () => {
@@ -311,7 +318,12 @@ test('a build that is not over ends with the tool\'s still-pending code; a run a
   const slow = Date.now();
   assert.equal((await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 400 })).pending, true);
   assert.ok(Date.now() - slow < 2500, `${Date.now() - slow} ms`);
-  api.viewDelayMs = 0;
+  // nor a status that is slow, when the run only follows a build it has sent
+  Object.assign(api, { viewDelayMs: 0, statusDelayMs: 4000 });
+  const held = Date.now();
+  assert.equal((await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 400 })).pending, true);
+  assert.ok(Date.now() - held < 2500, `${Date.now() - held} ms`);
+  api.statusDelayMs = 0;
   const cli = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--max-wait-ms', '20'], { extra: makerEnv(w, api) });
   assert.equal(cli.code, 4, cli.stderr);
   assert.match(cli.stdout, /: (building|pending)\.\nThe build is not over/);

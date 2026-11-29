@@ -72,11 +72,6 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     let req = state.request;
     if (req && req.site !== ctx.site) throw fail('STATE_MISMATCH', `Its request was sent to ${req.site}.`);
     if (req && req.digest !== digest) throw fail('DRAFT_CHANGED');
-    // a signed request whose own file is gone cannot be sent: it is forgotten, and the folder asks anew
-    if (req?.stage === 'signed' && ws.readOptional('request.json') === null) {
-      forget();
-      req = null;
-    }
     let last = 'pending'; // the build's status as the site last gave it
     const result = (status, extra = {}) => ({ id: req?.id ?? null, site: ctx.site, maker, status: text(status), pending: false, ...extra });
     const done = () => {
@@ -93,8 +88,16 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       ctx.notice(req?.stage === 'ready' ? 'The listing is ready and saved. Its baseline scan is not read yet: that takes a sign-in message signed with the wallet, which costs nothing and moves no funds.' : requestNotice(ctx, body, key));
       throw fail('NEEDS_ACKNOWLEDGEMENT');
     }
-    // Every run that goes on from here signs or sends something: first, the site is this deployment's.
-    await holdSiteToChain(ctx);
+    // Every run that goes on from here signs or sends something: first, the site is this deployment's. A run that
+    // only follows a build it has already sent has its wait for this too.
+    const until = started + Math.min(REQUEST_WAIT_MAX_MS, maxWaitMs);
+    const following = wait && req?.stage === 'sent';
+    try {
+      await holdSiteToChain(ctx, following ? { timeoutMs: Math.max(1, until - ctx.now()) } : {});
+    } catch (err) {
+      if (following && err.timedOut) return result(last, { pending: true });
+      throw err;
+    }
 
     // The request: signed here, or saved by a run that stopped before the site's answer reached the folder.
     if (!req) {
@@ -107,8 +110,10 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       await ctx.step('request:signed');
     }
     if (req.stage === 'signed') {
-      // the saved bytes, not the draft read now: they are what the wallet signed for
-      const sent = await siteCall(ctx, 'submit', { body: { ...readSaved(ws, 'request.json'), auth: req.auth } });
+      // the request the wallet signed for: the draft's digest is the saved one's, so this body is those bytes, with
+      // or without the file that recorded them, and the sign-in is the saved one, never a new one
+      if (ws.readOptional('request.json') === null) saveJson(ws, 'request.json', body);
+      const sent = await siteCall(ctx, 'submit', { body: { ...body, auth: req.auth } });
       if (sent.status === 202 && ID.test(text(sent.json.id))) {
         last = text(sent.json.status) || last;
         save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id });
@@ -129,7 +134,6 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     // whole run's: no look is started once it is over, each look has what is left of it, and a build that is not over
     // by then is said as still pending, with the last status the site gave.
     if (req.stage === 'sent') {
-      const until = started + Math.min(REQUEST_WAIT_MAX_MS, maxWaitMs);
       const poll = ctx.pollMs ?? POLL_MS;
       for (;;) {
         const left = until - ctx.now();

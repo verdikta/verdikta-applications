@@ -785,15 +785,16 @@ is the chain's.
 
 What to read, and how often. GET /api/feed/events (section 2) gives the contract's events that
 name a listing or a claim, and no other, in chain order: keep the last page's `next`, ask again
-with `?after=`, and act on the events whose `listingId` is yours (M9). The site allows one client address 5 requests a second under
-/api (a burst of 30), of which 12 a minute may be POST requests (a burst of 12), and of those 2
-a minute POST /api/listings (a burst of 2); past that it answers Too Many Requests, and you wait.
-One read of the events every few minutes is far inside that. What it tells you is late by your
-interval and by the site's own delay: the site reads a block only some blocks after it is mined,
-later still when `fresh` is false (section 2), and an event may be pages on. A window your
-listing sets shorter than the two together, a `disclosureGrace` or a `fixWindow`, can pass
-before you see it open: set none that short, or read the contract's logs yourself. Read each
-deadline from the contract itself before you act on it.
+with `?after=`, and act on the events whose `listingId` is yours (M9). The site allows one
+client address 5 requests a second under /api (a burst of 30), of which 12 a minute may be POST
+requests (a burst of 12), and of those 2 a minute POST /api/listings (a burst of 2); past that
+it answers Too Many Requests, and you wait. One read of the events every few minutes is far
+inside that. What it tells you is late by your interval and by the site's own delay: the site
+reads a block only some blocks after it is mined, later still when `fresh` is false (section
+2), and an event may be pages on. A window your listing sets shorter than the two together, a
+`disclosureGrace` or a `fixWindow`, can pass before you see it open: set none that short, or
+read the contract's logs yourself. Read each deadline from the contract itself before you act
+on it.
 
 What the site's keeper sends without being asked, for every claim: `finalize(claimId)` when a
 round is over, `settle(claimId)` from `settleableAt(claimId)`, `confirm(claimId)` for an award
@@ -975,8 +976,8 @@ M8. `list`, then the opening `fund`: both from the maker's wallet, on Base Sepol
     ("active listing exists"), so send none, and read that listing: `getListing(listingId)`.
     With this request's `listingCid` and `disputeCid` and the terms M7 has just checked, it is
     this one, from a run before: go on from its state, to `fund` if Listed, with nothing left
-    to send in this step if Open. With others, it is another request's listing, on that
-    request's terms: leave it as it is, or close it (M17) and then list this one.
+    to send in this step once it has opened. With others, it is another request's listing, on
+    that request's terms: leave it as it is, or close it (M17) and then list this one.
     Before `fund`, at one block: `getListing(listingId)` still has `state` 0 (Listed), your
     request's `artifactHash` and your CRITICAL award, and `feeDue(listingId)` is the listing
     fee. Then send `fund(listingId, expectedFeeWei)`: `expectedFeeWei` is that fee, and the
@@ -1106,7 +1107,7 @@ M15. A confirmation. A claim round's award above the listing's `confirmAboveWei`
     `withdrawable(address)` (M17). A refund that is deferred, as in M14, waits until someone
     sends `recoverLeftoverEth(wallet)`, value 0, with the event's wallet: the keeper does not,
     so do. It can leave the listing Depleted: top up (M16).
-    Tool: none needed: the keeper sends it.
+    Tool: none yet.
 
 ## 18. Keeping the listing paid and funded, and ending it
 

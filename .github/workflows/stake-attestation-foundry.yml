@@ -131,3 +131,32 @@ jobs:
           if [ "$(jq -r .repo "$DRAFT")" != https://github.com/verdikta/verdikta-applications ]; then echo "::error::the draft lists another repository"; exit 1; fi
           if ! git merge-base --is-ancestor "$commit" HEAD; then echo "::error::baseCommit $commit is not an ancestor of the head"; exit 1; fi
           git diff --exit-code --stat "$commit" HEAD -- foundry.toml stake-attestation/onchain/contracts stake-attestation/onchain/foundry/lib stake-attestation/onchain/foundry/test
+
+  experiment:
+    name: TEMPORARY diagnosis (${{ matrix.variant }})
+    # P48, round 3: is the cache's absolute remappings what makes a moved tree build cold? A later commit removes
+    # this job and foundry/ci/experiment.sh.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [mini-noremap, mini-remap, noremap-layout]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install forge (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          tarball="foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/foundry-rs/foundry/releases/download/${FOUNDRY_VERSION}/${tarball}"
+          echo "${FOUNDRY_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/foundry"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/foundry" forge
+          echo "$RUNNER_TEMP/foundry" >> "$GITHUB_PATH"
+      - name: The experiment
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: bash stake-attestation/onchain/foundry/ci/experiment.sh "$VARIANT"

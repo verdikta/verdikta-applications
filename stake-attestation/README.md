@@ -1615,10 +1615,14 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      and a run again goes on from the saved id. A wait that runs out once the listing is ready leaves the scan unread
      for the next run. A run that got no usable answer sends the
      same bytes with the same sign-in, which the site takes once: if it took them the first time, the tool says
-     `REQUEST_NOT_TAKEN` and sends nothing new in that run. Only a definite no (a 4xx) forgets the signed request.
+     `REQUEST_NOT_TAKEN` and sends nothing new in that run. Only a definite no (a 4xx) forgets the signed request; any
+     other answer with no id is said with the site's code, if it gave one.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
-     (`read-scan` on `listing:<id>`, held the same way) and saves it. An answer is saved only whole (the arguments and
-     both archive CIDs) and only if it names this request's id, the scan's too; any other leaves the request as it was. On a 400, `refused` or `error` it prints the
+     (`read-scan` on `listing:<id>`, held the same way) and saves it. An answer is saved only whole (the arguments,
+     both archive CIDs, the artifact hash and the accepted report) and only if it names this request's id; any other
+     leaves the request as it was. The scan is saved only if it is this request's and holds a document, or the error
+     that says why there is none. A scan that was not run has nothing to read (`not_run`); one the site has not
+     finished stays to be read. On a 400, `refused` or `error` it prints the
      site's code and each issue, exits 1 and leaves the folder as it was before it asked: no request and no file of
      its answer, one a stopped run had half saved included.
   5. A ready result says whether the saved arguments of `list()` are the draft's, and where they differ (`listMatches`
@@ -1630,8 +1634,9 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      large to be exact is nobody's amount: text that only reads the same is no match. `request` refuses nothing on the report and sends nothing to the chain: refusing to
      send arguments that differ is for the verb that sends them (#258), as the page refuses for a request of its own.
      `list.json` is what such a sender reads, so every run on a ready request first holds the saved answer together,
-     before anything is said or signed on it: `view.json` is this request's, and `list.json` and
-     `validation-report.json` are what it holds, in any order of keys (`SAVED_ANSWER_CHANGED`).
+     before anything is said or signed on it: `view.json` is this request's and whole, and `list.json` and
+     `validation-report.json` are what it holds, in any order of keys (`SAVED_ANSWER_CHANGED`). A folder restored
+     without its `scan.json` reads the scan again.
 
 Not among these verbs: `list()` and the opening `fund()` (#258), upkeep and claims, a contract listing's signature, a
 wallet that is not a key file, a contract wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API

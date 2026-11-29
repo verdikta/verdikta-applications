@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { disclosureRecipientOf } from '@verdikta/stake-attestation-shared/disclosure-key';
-import { LIST_MISMATCH_FIELDS, listMismatches } from '@verdikta/stake-attestation-shared/list-mismatches';
+import { listMismatches } from '@verdikta/stake-attestation-shared/list-mismatches';
 
 import { codeReview } from '../common.js';
 import { fail } from '../errors.js';
@@ -163,7 +163,6 @@ export const requestBody = (draft, maker) => ({ spec: draft.spec, ...(draft.know
  * the draft's. The windows a draft leaves out are @verdikta/common's defaults, as the site fills them in.
  */
 export function listDiffers(draft, list) {
-  if (!isObject(list?.params)) return [...LIST_MISMATCH_FIELDS];
   let stake;
   try {
     stake = codeReview.effectiveStake(draft.spec);
@@ -184,10 +183,12 @@ export function loadListingState(ctx, ws, maker) {
   return state;
 }
 
-/** A saved JSON file of the folder's answer; one that is missing or spoiled is said as that. */
+/** A saved JSON file of the folder's answer, an object; one that is missing, spoiled or anything else is said as that. */
 export function readSaved(ws, name) {
   try {
-    return JSON.parse(ws.read(name).toString('utf8'));
+    const value = JSON.parse(ws.read(name).toString('utf8'));
+    if (!isObject(value)) throw new Error('not an object');
+    return value;
   } catch (err) {
     throw err.code === 'FILE_NOT_PRIVATE' ? err : fail('SAVED_ANSWER_CHANGED', `${name} is missing or cannot be read.`);
   }

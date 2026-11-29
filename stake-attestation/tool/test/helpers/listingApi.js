@@ -8,7 +8,8 @@
 // A test sets what the site does next on the object this returns: `status` and `statusCode`, `invalid` (the issues of
 // a 400, at the challenge or with `invalidAt: 'submit'` at the request), `outcome` (ready, refused or error),
 // `pending` (how many reads say building first), `scanStatus`, `tamper` (a function over a challenge before it is
-// answered), `alterView` and `alterScan` (one over a listing's view, or its scan, as it is read), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
+// answered), `alterView` and `alterScan` (one over a listing's view, or its scan, as it is read), `submitAnswer` (what a
+// request with a good sign-in is answered, in the place of a job), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
 // and answered 202 with no id), and `viewDelayMs`, `statusDelayMs` and `scanDelayMs` (how long a read of a listing,
 // of the status, or a scan's challenge takes to answer).
 import crypto from 'node:crypto';
@@ -27,7 +28,7 @@ const LIMITS = { cpus: 2, memoryMb: 4096, buildSeconds: 13, testSeconds: 5, runS
 export async function startListingApi(w) {
   const api = { calls: [], listings: new Map(), challenges: new Map(), accepted: 0 };
   api.reset = () => Object.assign(api, {
-    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
+    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, submitAnswer: null, dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
   });
   api.reset();
 
@@ -63,8 +64,11 @@ export async function startListingApi(w) {
     const cids = { listing: w.ipfs.put(archives.listing), dispute: w.ipfs.put(archives.dispute) };
     const { params, knownIssueIds } = listParamsFor(built, { knownIssues, allowlist });
     if (spec.artifact?.kind === 'contract') params.artifact = { kind: 1, repo: spec.repo, baseCommit: spec.baseCommit, chainId: BigInt(spec.artifact.chainId), addr: ethers.getAddress(spec.artifact.address.toLowerCase()) };
+    const a = params.artifact;
+    const coder = ethers.AbiCoder.defaultAbiCoder();
     return {
       ...out,
+      artifactHash: ethers.keccak256(Number(a.kind) === 1 ? coder.encode(['uint8', 'string', 'string', 'uint64', 'address'], [1, a.repo, a.baseCommit, a.chainId, a.addr]) : coder.encode(['uint8', 'string', 'string'], [0, a.repo, a.baseCommit])),
       scan: api.scanStatus === 'done' ? { status: 'done', finishedAt: job.at } : { status: api.scanStatus },
       validationReport: { kind: 'verdikta-listing-validation', status: 'accepted', steps: [{ name: 'spec', status: 'ok' }, { name: 'build', status: 'ok' }] },
       archives: { listing: { cid: cids.listing }, dispute: { cid: cids.dispute } },
@@ -92,6 +96,7 @@ export async function startListingApi(w) {
       } catch (err) {
         return [401, { error: 'MAKER_SIGNATURE_INVALID', detail: err.message }];
       }
+      if (api.submitAnswer) return api.submitAnswer;
       api.accepted += 1;
       const made = { id: crypto.randomBytes(16).toString('hex'), body: signed, at: new Date().toISOString(), reads: 0, pending: api.pending, outcome: api.outcome };
       api.listings.set(made.id, made);

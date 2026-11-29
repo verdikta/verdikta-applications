@@ -75,7 +75,7 @@ test('the stand-in site answers what the server answers: its routes, the fields 
     const doc = await call('POST', `/api/listings/${ready.id}/scan`, { nonce: sc.nonce, signature: await wallet.signMessage(sc.message) });
     assert.deepEqual(Object.keys(doc.json), scan[1].split(', ').map((p) => p.split(':')[0]));
     assert.deepEqual([(await call('GET', `/api/listings/${'0'.repeat(32)}`)).json.error, (await call('POST', '/api/listings', { ...body, auth: { nonce: sc.nonce, signature: '0x' } })).json.error], ['LISTING_NOT_FOUND', 'MAKER_SIGNATURE_INVALID']);
-    for (const [file, code] of [['app.js', 'LISTING_NOT_FOUND'], ['listing/request.js', 'LISTING_REQUEST_INVALID'], ['listing/service.js', 'MAKER_SIGNATURE_INVALID'], ['app.js', 'SCAN_NOT_READY']]) assert.ok(server(file).includes(`'${code}'`), code);
+    for (const [file, code] of [['app.js', 'LISTING_NOT_FOUND'], ['listing/request.js', 'LISTING_REQUEST_INVALID'], ['listing/service.js', 'MAKER_SIGNATURE_INVALID'], ['app.js', 'SCAN_NOT_READY'], ['listing/buildBudget.js', 'BUILD_BUDGET_UNAVAILABLE']]) assert.ok(server(file).includes(`'${code}'`), code);
   } finally {
     await api.close();
   }

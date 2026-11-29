@@ -303,7 +303,7 @@ test('every verdikta-attest command they name is one of the CLI\'s, and each fla
 
 test('every --flag anywhere in them is the CLI\'s, or one of the few another command line owns', () => {
   const parsed = parsedFlags();
-  const FOREIGN = new Map([['--branch', /^\s*git clone /], ['--cached', /\bgit diff --cached\b/], ['--match-test', /\bforge test --match-test\b/], ['--ignore-scripts', /\bnpm ci\b/], ['--max-time', /^\s*curl /], ['--max-filesize', /^\s*curl /]]);
+  const FOREIGN = new Map([['--branch', /^\s*git clone /], ['--cached', /\bgit diff --cached\b/], ['--match-test', /\bforge test --match-test\b/], ['--ignore-scripts', /\bnpm ci\b/], ['--max-time', /^\s*curl /]]);
   for (const [name, text] of docs()) {
     lines(text).forEach((line, i) => {
       for (const m of line.matchAll(/(?<![\w-])--[a-z][a-z-]*/g)) {
@@ -737,8 +737,9 @@ test('no per-listing value is stated as a fact: no amount, address or hash, and 
       // the maker's part (node P49): a dispute statement's size and the proof file's, each the code's own
       String(codeReview.MAX_DISPUTE_STATEMENT_BYTES),
       String(controlFileMaxBytes()),
-      // and the most the site's page reads of a disclosed ciphertext, the bound M10 gives curl
+      // and the most the site's page reads of a disclosed ciphertext, with the one byte more at which M10's read stops
       String(maxCiphertextBytes()),
+      String(maxCiphertextBytes() + 1),
     ]);
     for (const m of stripped.matchAll(/(?<!\w|\d\.)\d{3,}(?!\w|\.\d)/g)) assert.ok(allowed.has(m[0]), `${name}: ${m[0]} is a number nothing here checks (a listing's value?)`);
     assert.doesNotMatch(stripped, /\b\d+(?:\.\d+)?\s*(?:ETH|wei|gwei)\b/i, `${name}: an amount`);
@@ -1588,7 +1589,7 @@ const FACTS = {
     ['11', 'Past it the listing takes no commit until you renew (M16)', SOL, 'return l.state == ListingState.Open && block.timestamp < l.fundedUntil'],
     ['11', 'A listing left Depleted: an award, or a confirmation\'s fee (M15), took its escrow under its CRITICAL award', LOGIC, 'if (l.state == StakeAttestation.ListingState.Open && escrow < l.awards[3]) { l.state = StakeAttestation.ListingState.Depleted;'],
     ['11', 'the listing takes no commit until a top-up reopens it', LOGIC, 'if (l.state == StakeAttestation.ListingState.Depleted && escrow >= l.awards[3] && l.owedWei == 0) { l.state = StakeAttestation.ListingState.Open;'],
-    ['11', 'an award the escrow could not pay stays owed until then (M16)', LOGIC, 'paid = award < escrow ? award : escrow; owed = award - paid;'],
+    ['11', 'an award the escrow could not pay stays owed until a top-up pays it, which comes first (M16)', LOGIC, 'paid = award < escrow ? award : escrow; owed = award - paid;', LOGIC, 'rest = l.owedWei != 0 ? payOwed(claims, l, owedQ, withdrawable, listingId, amount) : amount;'],
     ['11', 'GET /api/feed/events (section 2) gives the contract\'s events that name a listing or a claim, and no other, in chain order: keep the last page\'s `next`, ask again with `?after=`, and act on the events whose `listingId` is yours (M9)', 'server/src/chain/abi.js', '.filter((f) => f.type === \'event\' && f.inputs.some((i) => i.name === \'listingId\' || i.name === \'claimId\'))', SITE_INDEX, 'events: page, next: last ? `${last.blockNumber}:${last.logIndex}` : after'],
     ['11', 'the site reads a block only some blocks after it is mined, later still when `fresh` is false (section 2), and an event may be pages on', 'server/src/config.js', 'const confirmations = integer(env, \'SA_CONFIRMATIONS\', 10, { max: 100000 });', SITE_INDEX, 'function events({ after = null, limit = 100 } = {}) {'],
     ['11', 'A window your listing sets shorter than the two together, a `disclosureGrace` or a `fixWindow`, can pass before you see it open: set none that short, or read the contract\'s logs yourself', SOL, 'uint32 fixWindow; // <= MAX_FIX_WINDOW; 0 allowed uint32 disputeWindow; // MIN_DISPUTE_WINDOW..MAX_WINDOW uint32 disclosureGrace; // <= fixWindow'],
@@ -1624,9 +1625,9 @@ const FACTS = {
     ['M10', '`getClaim(claimId)` has `ciphertextCid`, `ciphertextSha256` and `archiveHash`', SOL, 'bytes32 archiveHash; // sha256 of the plaintext archive bytes32 ciphertextSha256; // sha256 of the archive encrypted to the disclosure key', SOL, 'string ciphertextCid; // from disclose'],
     ['M10', 'Your key is the listing\'s: the bytes32 of the recipient `age-keygen -y disclosure.key` prints (section 13) is `disclosureKey` in `getListing(listingId)`', CHECK, 'if (disclosureKeyBytes32(recipient).toLowerCase() !== String(listingKey).toLowerCase()) return result(\'wrongKey\', \'key\');'],
     ['M10', 'If not, the mistake is yours, not the hunter\'s: find the right key, and flag nothing', CHECK, 'const FLAGGABLE = new Set([\'bad\', \'unavailable\']);'],
-    ['M10', 'Fetch the ciphertext, bounded as the site\'s page bounds it, to a minute and 64 mebibytes: curl -fsSL --max-time 60 --max-filesize 67108864 -o ciphertext.age "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" Its sha256 is `ciphertextSha256`', 'client/src/lib/fetchCiphertext.js', 'export const MAX_CIPHERTEXT_BYTES = 64 * 1024 * 1024; export const GATEWAY_TIMEOUT_MS = 60_000;', 'client/src/lib/fetchCiphertext.js', 'fetchImpl(`${gateway}/ipfs/${cid}`', CHECK, 'if (ciphertextHash !== String(claim.ciphertextSha256).toLowerCase()) {'],
-    ['M10', '`-L` follows a redirect, as the page does: only a final answer that is a success is the gateway\'s delivery. Look at the file\'s size too', 'client/src/lib/fetchCiphertext.js', 'if (!res.ok) throw fail(\'http\', { status: res.status });', 'client/src/lib/fetchCiphertext.js', 'if (declared > maxBytes) throw fail(\'tooLarge\', { max: maxBytes });'],
-    ['M10', 'When a gateway does not deliver (an error, a refusal, no whole file in that time), ask another before you call it undelivered. Bytes delivered with another sha256 are a bad disclosure as they are: ask no other gateway', 'client/src/lib/fetchCiphertext.js', 'const MOVES_ON = new Set([\'network\', \'http\']);', 'client/src/lib/fetchCiphertext.js', 'if (!MOVES_ON.has(err.reason?.key)) throw err;'],
+    ['M10', 'Fetch the ciphertext, bounded as the site\'s page bounds it, to a minute and 64 mebibytes: curl -sSL --max-time 60 -w \'%{stderr}%{http_code}\\n\' "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" | head -c 67108865 > ciphertext.age', 'client/src/lib/fetchCiphertext.js', 'export const MAX_CIPHERTEXT_BYTES = 64 * 1024 * 1024; export const GATEWAY_TIMEOUT_MS = 60_000;', 'client/src/lib/fetchCiphertext.js', 'fetchImpl(`${gateway}/ipfs/${cid}`'],
+    ['M10', 'It follows redirects, as the page does, and prints the final answer\'s status. A gateway has delivered only with a 2xx status and a file of at most 67108864 bytes: `head` stops the read one byte past that. Then its sha256 is `ciphertextSha256`', 'client/src/lib/fetchCiphertext.js', 'if (!res.ok) throw fail(\'http\', { status: res.status });', 'client/src/lib/fetchCiphertext.js', 'if (declared > maxBytes) throw fail(\'tooLarge\', { max: maxBytes });', CHECK, 'if (ciphertextHash !== String(claim.ciphertextSha256).toLowerCase()) {'],
+    ['M10', 'When a gateway does not deliver (an error, another status, no whole file in that time), ask another before you call it undelivered. A file over the cap is undelivered, whatever the gateway. Bytes delivered with another sha256 are a bad disclosure as they are: ask no other gateway', 'client/src/lib/fetchCiphertext.js', 'const MOVES_ON = new Set([\'network\', \'http\']);', 'client/src/lib/fetchCiphertext.js', 'if (!MOVES_ON.has(err.reason?.key)) throw err;'],
     ['M10', 'Decrypt it: `age -d -i disclosure.key -o archive.zip ciphertext.age`. The sha256 of archive.zip is `archiveHash`', AGE, 'The maker decrypts with stock `age -d` (or decryptDisclosure).', KEY, 'The key file, in age-keygen\'s format, so stock `age -d -i <file>` reads it.', CHECK, 'if (archiveHash !== String(claim.archiveHash).toLowerCase()) {'],
     ['M10', 'The archive holds finding.json, report.md, poc.patch and perhaps fix.patch (section 6)', 'tool/src/archive.js', '{ name: codeReview.FINDING_FILE, bytes: Buffer.from(finding) }, { name: codeReview.REPORT_FILE, bytes: Buffer.from(report) }, { name: codeReview.POC_PATCH_FILE, bytes: Buffer.from(pocPatch) },'],
     ['M10', 'section 8\'s `check` runs the arbiters\' gates on a folder with those files, in its sandbox, and needs no wallet: `verdikta-attest check <folder> --listing <listingId>`', 'tool/src/check.js', 'const inputs = readClaimInputs(claimDir);', 'tool/src/cli.js', 'const chain = listingId !== undefined ? await chainOptions() : {}; const hunter = createHunter({ ...shared, ...chain, runner });'],
@@ -1723,7 +1724,7 @@ const FACTS = {
     ['M15', 'It cannot be sent while an award is owed on the listing or the escrow is under the fee. A round that ends with no verdict may be asked again until the deadline, from the escrow each time', LOGIC, 'require(l.owedWei == 0, "awards owed");', LOGIC, 'require(escrow >= fee, "escrow below fee");', KEEPER, 'and again after a round with no verdict until the deadline'],
     ['M15', 'From the deadline, with no round open and no verdict of the panel, the first verdict is paid; a round still open then is waited for, and its verdict stands', RULES, 'the confirmation deadline. From it on, with no round open and no dispute-panel', RULES, 'verdict, the first verdict pays.', LENS, 'Judged (a Disputed claim waits for its round\'s finalize).'],
     ['M15', 'A verdict you contest is yours to dispute, inside the dispute window (M14)', SOL, 'the dispute window is the confirmation, so none starts before the window ends.'],
-    ['M15', 'The fee, the dispute fee, comes out of the listing\'s escrow, and what the round does not spend goes back to the listing', LOGIC, 'uint256 fee = _panelFee(l, verdikta); uint256 escrow = l.escrowWei; require(escrow >= fee, "escrow below fee"); escrow -= fee;', SOL, 'as a top-up of the listing would (ClaimLogic.topUp)'],
+    ['M15', 'The fee, the dispute fee, comes out of the listing\'s escrow, and what the round does not spend goes back to the listing, or, once the listing has closed, to your `withdrawable(address)` (M17)', LOGIC, 'uint256 fee = _panelFee(l, verdikta); uint256 escrow = l.escrowWei; require(escrow >= fee, "escrow below fee"); escrow -= fee;', SOL, 'as a top-up of the listing would (ClaimLogic.topUp)', LOGIC, 'if (l.state == StakeAttestation.ListingState.Closed) { withdrawable[l.maker] += amount; emit StakeAttestation.ConfirmationRefunded(claimId, listingId, 0, 0, amount);'],
     ['M16', 'its state Open, no hold, its escrow at least its CRITICAL award, the chain\'s time before its `fundedUntil`', SOL, 'return l.state == ListingState.Open && block.timestamp < l.fundedUntil && l.escrowWei >= l.awards[3] && _heldAt[listingId] == 0;'],
     ['M16', '`renew(listingId)`, on an Open or a Depleted listing, its value exactly `listingFeeWei()`; any other reverts ("wrong fee")', SOL, 'require(l.state == ListingState.Open || l.state == ListingState.Depleted, "not renewable"); uint256 fee = listingFeeWei; require(msg.value == fee, "wrong fee");'],
     ['M16', 'It adds LISTING_PERIOD to `fundedUntil`, or runs it from now once the period has ended (`isLapsed(listingId)`)', SOL, 'uint256 from = l.fundedUntil > block.timestamp ? l.fundedUntil : block.timestamp;'],
@@ -1736,8 +1737,8 @@ const FACTS = {
     ['M17', 'It is refused while a claim on it is open ("claims pending"; a late claim does not count) or an award is owed ("amount owed": top up first)', SOL, 'require(l.pendingClaims == 0, "claims pending"); require(l.owedWei == 0, "amount owed");', SOL, 'uint256 pendingClaims; // claims neither settled nor expired (P2b); never a late claim (P2e)'],
     ['M17', 'Before you send, at one block: the listing is yours and not Closed, its `pendingClaims` and `owedWei` are 0, and its `escrowWei` is the amount you expect back', ACTIONS, 'if (mine === null || !closeTerms(mine).can || !same(mine.maker, account) || BigInt(mine.escrowWei) !== terms.escrowWei) {'],
     ['M17', 'A closed listing takes late claims only, and none if it never opened; you may list the same version anew', LENS, '|| (l.state == StakeAttestation.ListingState.Closed && l.openedAt != 0)', SOL, 'delete activeListingOf[l.artifactHash][maker];'],
-    ['M17', 'A payment it could not push waits in `withdrawable(address)`, and the receipt then has a `PaymentDeferred` event', SOL, 'if (!ok) { withdrawable[to] += amount; emit PaymentDeferred(to, amount); }'],
-    ['M17', 'when it is not 0 send `withdraw()`, value 0, which pays the caller', ACTIONS, 'if (amount === 0n) {', SOL, '(bool ok,) = payable(msg.sender).call{value: amt}("");'],
+    ['M17', 'A payment it could not push waits in `withdrawable(address)`, with a `PaymentDeferred` event in the receipt; so does, with no such event, a confirmation\'s unspent fee that comes back once the listing has closed', SOL, 'if (!ok) { withdrawable[to] += amount; emit PaymentDeferred(to, amount); }', LOGIC, 'withdrawable[l.maker] += amount; emit StakeAttestation.ConfirmationRefunded(claimId, listingId, 0, 0, amount);'],
+    ['M17', 'Read `withdrawable(address)` for your address after the close and after each claim of the listing settles, and when it is not 0 send `withdraw()`, value 0, which pays the caller', ACTIONS, 'if (amount === 0n) {', SOL, '(bool ok,) = payable(msg.sender).call{value: amt}("");'],
     ['M17', 'So it is with a bond an INVALID claim forfeits to you and with a dispute\'s unspent fee', LOGIC, 'payee = l.maker;', SOL, '_payOrCredit(payee, refunded);'],
   ],
 };
@@ -1883,7 +1884,7 @@ test('node P49: the maker\'s part gives every step in order, from the wallet nam
   for (const label of labels.slice(1)) assert.ok(new RegExp(`\\b${label}\\b`).test(said(agents(), 'M4')), `M4 names the message's ${label}`);
   // M10: the fetch's two bounds are the page's, as curl takes them and as the sentence says them
   assert.equal(maxCiphertextBytes(), 64 * 1024 * 1024);
-  assert.ok(said(agents(), 'M10').includes(`to a minute and 64 mebibytes: curl -fsSL --max-time ${gatewaySeconds()} --max-filesize ${maxCiphertextBytes()} `));
+  assert.ok(said(agents(), 'M10').includes(`to a minute and 64 mebibytes: curl -sSL --max-time ${gatewaySeconds()} -w `) && said(agents(), 'M10').includes(` | head -c ${maxCiphertextBytes() + 1} > ciphertext.age It follows`) && said(agents(), 'M10').includes(`a file of at most ${maxCiphertextBytes()} bytes`));
   assert.equal(gatewaySeconds(), 60, 'a minute');
   // M3 and M1: the links lead to files that exist, and the proof file is the shared rule's
   assert.ok(fs.existsSync(path.join(APP, 'docs', 'control-proof.md')) && said(agents(), 'M1').includes(`https://github.com/${APPS_REPO}/blob/${TOOL_REF}/stake-attestation/docs/control-proof.md`));
@@ -1982,8 +1983,8 @@ test('node P49: the disclosure key is an age key: how it is made, its two forms,
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   assert.ok(order.every((at) => at > 0));
   const m10 = makerSteps(agents()).get(10).flat;
-  const told = ['Your key is the listing\'s', 'Fetch the ciphertext', 'Its sha256 is `ciphertextSha256`', 'Decrypt it', 'is `archiveHash`'].map((s) => m10.indexOf(s));
-  assert.deepEqual(told, [...told].sort((a, b) => a - b), 'M10 gives the steps in the page\'s order');
+  const told = ['Your key is the listing\'s', 'Fetch the ciphertext', 'its sha256 is `ciphertextSha256`', 'Decrypt it', 'is `archiveHash`'].map((s) => m10.indexOf(s));
+  assert.ok(told.every((at) => at > 0) && told.join() === [...told].sort((a, b) => a - b).join(), 'M10 gives the steps in the page\'s order');
 });
 
 test('node P49: for each call a maker sends, the checks the site\'s page makes before it sends are said as the caller\'s own', () => {
@@ -2012,7 +2013,7 @@ const NO_TOOL = /^none (?:yet|needed: [^.]+)\.$/;
 /** The hunter's commands. Any other command of the CLI is a maker's, and a step's Tool line names it. */
 const HUNTER_COMMANDS = ['check', 'commit', 'reveal', 'status', 'claim', 'appeal'];
 /** What in the tool's source would do a step that sends no call: a request to the site's API, a key pair, a decryption. */
-const TOOL_SIGNS = [[2, /generateDisclosureKeyPair/], [4, /\/api\/listings\/deployment-message/], [5, /\/api\/listings\/challenge/], [6, /\/scan\b/], [9, /\/api\/feed\/events/], [10, /decryptDisclosure/], [14, /\/dispute-statement/], [18, /\/api\/records\//]];
+const TOOL_SIGNS = [[2, /generateDisclosureKeyPair/], [4, /\/api\/listings\/deployment-message/], [5, /\/api\/listings(?:\/challenge|['"`]|\/\$\{[^}]+\}(?!\/scan))/], [6, /\/scan\b/], [9, /\/api\/feed\/events/], [10, /decryptDisclosure/], [14, /\/dispute-statement/], [18, /\/api\/records\//]];
 /** Whether a source of the tool's sends a function of the contract. */
 const sendsIn = (src, fn) => new RegExp(`(?:send\\(ctx, |encode\\()'${fn}'`).test(src);
 
@@ -2057,6 +2058,8 @@ test('node P49: each step says whether a tool verb does it: none does today, and
     [['M14'], `${src}\nawait send(ctx, 'recoverLeftoverEth', [wallet]);`, commands()],
     [['M4'], `${src}\nawait post('/api/listings/deployment-message', body);`, commands()],
     [['M5'], `${src}\nawait post('/api/listings/challenge', body);`, commands()],
+    [['M5'], `${src}\nawait post('/api/listings', { ...body, auth });`, commands()],
+    [['M5'], `${src}\nconst view = await get(\`/api/listings/\${id}\`);`, commands()],
     [['M6'], `${src}\nawait post(\`/api/listings/\${id}/scan/challenge\`, {});`, commands()],
     [['M14'], `${src}\nawait post(\`/api/claims/\${claimId}/dispute-statement\`, body);`, commands()],
     [['M2'], `${src}\nconst pair = generateDisclosureKeyPair();`, commands()],
@@ -2125,7 +2128,10 @@ test('node P49: a seeded wrong fact in the maker\'s part fails: a route, an argu
     ['a live listing closed on a retry', (t) => unsaid(t, 'checks'), (t) => t.replace('with nothing left\n    to send in this step if Open', 'and close it (M17) if Open')],
     ['the claim\'s wallet for the event\'s', (t) => unsaid(t, 'checks'), (t) => t.replace('not in the claim, whose `disputeWallet` a later round replaces', 'or in the claim\'s `disputeWallet`')],
     ['what the recovery carries', stepProblems, (t) => t.replace('`recoverLeftoverEth(wallet)`, value 0, with it', '`recoverLeftoverEth(wallet)` with it')],
-    ['a redirect taken for the ciphertext', (t) => unsaid(t, 'key'), (t) => t.replace('curl -fsSL --max-time', 'curl -fsS --max-time')],
+    ['a redirect taken for the ciphertext', (t) => unsaid(t, 'key'), (t) => t.replace('curl -sSL --max-time', 'curl -sS --max-time')],
+    ['any status taken for a delivery', (t) => unsaid(t, 'key'), (t) => t.replace('only with a 2xx status and a file', 'with a file')],
+    ['a refund after the close left unread', (t) => unsaid(t, 'checks'), (t) => t.replace('so does, with no\n    such event, a confirmation\'s unspent fee', 'never a confirmation\'s unspent fee')],
+    ['an owed award tied to a reopening', (t) => unsaid(t, 'when'), (t) => t.replace('stays owed until a top-up pays it, which comes first (M16)', 'stays owed until then (M16)')],
     ['a round open at the deadline', (t) => unsaid(t, 'checks'), (t) => t.replace('with no round open\n    and no verdict of the panel', 'with no verdict of the panel')],
     ['every event in the feed', (t) => unsaid(t, 'when'), (t) => t.replace('gives the contract\'s events that\nname a listing or a claim, and no other,', 'gives every event of the contract,')],
     ['the fix window\'s end as the proof\'s publication', (t) => unsaid(t, 'when'), (t) => t.replace('and it is the reveal that makes the proof public', 'and the proof is public')],

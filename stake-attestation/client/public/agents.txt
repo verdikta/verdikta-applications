@@ -781,7 +781,7 @@ is the chain's.
   you renew (M16).
 - A listing left Depleted: an award, or a confirmation's fee (M15), took its escrow under its
   CRITICAL award. It has no length: the listing takes no commit until a top-up reopens it, and an
-  award the escrow could not pay stays owed until then (M16).
+  award the escrow could not pay stays owed until a top-up pays it, which comes first (M16).
 
 What to read, and how often. GET /api/feed/events (section 2) gives the contract's events that
 name a listing or a claim, and no other, in chain order: keep the last page's `next`, ask again
@@ -880,10 +880,7 @@ the result and pins two archives. Then your wallet puts the listing on the chain
 The API's paths, here and below, are on https://verifiers.verdikta.org.
 
 M1. The proof file. The commit you list holds `.verdikta/stake-control.json`, a regular file of
-    at most 4096 bytes:
-
-        { "version": 1, "maker": "<your wallet's address>" }
-
+    at most 4096 bytes: { "version": 1, "maker": "<your wallet's address>" }
     Those two members and no other; the address EIP-55 checksummed or all lower case. The commit
     is on one of the repository's own branches or tags, and the repository is public, at
     https://<host>/<owner>/<name> on a host of `control.gitHosts` in GET /api/status. A commit
@@ -1008,13 +1005,13 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
       prints (section 13) is `disclosureKey` in `getListing(listingId)`. If not, the mistake is
       yours, not the hunter's: find the right key, and flag nothing.
     - Fetch the ciphertext, bounded as the site's page bounds it, to a minute and 64 mebibytes:
-          curl -fsSL --max-time 60 --max-filesize 67108864 -o ciphertext.age "https://gateway.pinata.cloud/ipfs/<ciphertextCid>"
-      Its sha256 is `ciphertextSha256`. `-L` follows a redirect, as the page does: only a final
-      answer that is a success is the gateway's delivery. Look at the file's size too: an older
-      curl does not hold the cap when it is not told a body's length. When a gateway does not
-      deliver (an error, a refusal, no whole file in that time), ask another before you call it
-      undelivered. Bytes delivered with another sha256 are a bad disclosure as they are: ask no
-      other gateway.
+          curl -sSL --max-time 60 -w '%{stderr}%{http_code}\n' "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" | head -c 67108865 > ciphertext.age
+      It follows redirects, as the page does, and prints the final answer's status. A gateway
+      has delivered only with a 2xx status and a file of at most 67108864 bytes: `head` stops
+      the read one byte past that. Then its sha256 is `ciphertextSha256`. When a gateway does
+      not deliver (an error, another status, no whole file in that time), ask another before
+      you call it undelivered. A file over the cap is undelivered, whatever the gateway. Bytes
+      delivered with another sha256 are a bad disclosure as they are: ask no other gateway.
     - Decrypt it: `age -d -i disclosure.key -o archive.zip ciphertext.age`. The sha256 of
       archive.zip is `archiveHash`.
     - Both hashes match: the disclosure is good. The archive holds finding.json, report.md,
@@ -1104,8 +1101,8 @@ M15. A confirmation. A claim round's award above the listing's `confirmAboveWei`
     and no verdict of the panel, the first verdict is paid; a round still open then is waited
     for, and its verdict stands. A verdict you contest is yours to dispute, inside the dispute
     window (M14). The fee, the dispute fee, comes out of the listing's escrow, and what the
-    round does not spend goes back to the listing. It can leave the listing Depleted: top up
-    (M16).
+    round does not spend goes back to the listing, or, once the listing has closed, to your
+    `withdrawable(address)` (M17). It can leave the listing Depleted: top up (M16).
     Tool: none needed: the keeper sends it.
 
 ## 18. Keeping the listing paid and funded, and ending it
@@ -1136,9 +1133,12 @@ M17. Close and withdraw. `close(listingId)`, value 0, ends the listing and retur
     `escrowWei` is the amount you expect back. It cannot be undone. A closed listing takes late
     claims only, and none if it never opened; you may list the same version anew.
     The contract pays your wallet directly. A payment it could not push waits in
-    `withdrawable(address)`, and the receipt then has a `PaymentDeferred` event: read it for
-    your address, and when it is not 0 send `withdraw()`, value 0, which pays the caller. So it
-    is with a bond an INVALID claim forfeits to you and with a dispute's unspent fee. Cost: gas.
+    `withdrawable(address)`, with a `PaymentDeferred` event in the receipt; so does, with no
+    such event, a confirmation's unspent fee that comes back once the listing has closed. Read
+    `withdrawable(address)` for your address after the close and after each claim of the
+    listing settles, and when it is not 0 send `withdraw()`, value 0, which pays the caller. So
+    it is with a bond an INVALID claim forfeits to you and with a dispute's unspent fee. Cost:
+    gas.
     Tool: none yet.
 
 ## 19. The record and the badge

@@ -355,7 +355,10 @@ forge build && forge test     # at the repository root; forge v1.8.5 is the rele
   (`onchain/solidity.settings.cjs`): solc 0.8.23, optimizer on with 200 runs, viaIR, and EVM `paris`, which
   Hardhat picks for this solc and records in its build info. Remappings name the vendored files only; no FFI,
   no RPC endpoint, and one file permission: reading `foundry/lib`, for the hash test. forge's linter is off for
-  builds (it prints style advice on the contracts into every build log).
+  builds (it prints style advice on the contracts into every build log). `dynamic_test_linking = false`: forge
+  v1.8.5 preprocesses sources by default, and then discards its whole cache when a source file is added or
+  removed, so one new test file compiled every contract again; off, a test is compiled as written, and a new
+  one alone.
 - **What it compiles**: everything under `contracts/` except `contracts/test/StakeAttestationHarness.sol`,
   which is Hardhat's: StakeAttestation with setters no deployment has, and a second full viaIR compile of the
   contract. The mocks are built. The test base deploys `MockVerdiktaAggregator`; the other four are a few dozen
@@ -386,6 +389,11 @@ forge 1.6.0, for one new test file:
 | imports `StakeAttestation.sol` for its type only, deploys with `vm.deployCode` | 18 s |
 | inherits the base, takes a claim to a settled verdict and reads the record (`ci/probe/ProofProbe.t.sol`) | 4 s |
 | imports nothing of this repository | 1.1 s |
+
+On a GitHub runner with forge v1.8.5, in the folder the first build was made in (`time-builds.js`, run
+46283189053): the first build 47.2 s; the build after adding that probe 4.4 s, with no contract's artifact
+rewritten; a build with nothing changed 0.04 s; `forge test` 0.09 s; the build after a change to
+`StakeAttestation.sol` 19.8 s, which compiles StakeAttestation, ClaimLogic, RecordLogic and the lens again.
 
 So the base deploys from the artifacts the first build made (`vm.deployCode`), and every call goes through an
 interface in `test/base/interfaces/`. `node onchain/foundry/ci/interfaces.js --write` writes
@@ -484,12 +492,19 @@ vendored: the comparison fails on a source forge did not compile, and on a vendo
 - `stake.scope`: `stake-attestation/onchain/contracts/**` without `contracts/mocks/**` and `contracts/test/**`.
 - `limits`: `buildSeconds` 90 and `runSeconds` 360, the class's most, because these contracts compile slowly.
 
-The draft is CI's evidence that such a listing is accepted, not the listing: a listing is made through the
-site, by the maker `.verdikta/stake-control.json` names. The workflow's dry run is the reusable builder
-workflow on the draft with `build-only` and `runtime: runsc`, as `stake-attestation.yml` runs it for the seed
-listing: it fetches the draft's commit, runs the setup, and validates the image on the pinned code-runner under
-gVisor on the runner's loopback registry; nothing is published or signed. It runs when a pull request changes
-the draft or the workflow, and on `workflow_dispatch`.
+The draft is not the listing: a listing is made through the site, by the maker
+`.verdikta/stake-control.json` names. It is what a dry run of the reusable builder workflow reads (`build-only`,
+`runtime: runsc`, as `stake-attestation.yml` runs it for the seed listing), and CI holds its `baseCommit` to an
+ancestor of the head that runs the same files.
+
+**A listing of this repository is refused today**, and the cause is not in these files. The first dry run
+(run 46214691954) ended `LISTING_TOO_HEAVY`: the listing check's build ran past 30 s. The check, like every
+claim, builds in another folder than the one the image's setup built in, and forge v1.8.5 discards its cache
+when the project's folder changes: the cache file records the remappings as absolute paths. So that build is
+the first build again, 47 s on a GitHub runner, where the check allows 30 s and a claim's build has 90 s on an
+arbiter. The same holds for a claim that carries a fix: its build is the whole build, not the 19.8 s above.
+Until the image is built in the folder it runs in, or forge's cache survives the move, the times above are a
+developer's, not a claim's.
 
 ## Running the site
 

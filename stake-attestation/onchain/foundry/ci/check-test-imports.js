@@ -12,11 +12,11 @@
 //      points, and nothing is listed or read through one. First, before anything is listed or read: the test
 //      folder, the probe's and foundry.toml, each path taken from the repository's root down; if one is a link
 //      or under one, the check ends there. Then, where it is met: a link under the test folder, in the probe's
-//      folder, or given with --with. Last, when an import is resolved: a path that is not its file's real
-//      path is refused, and that file is not read. An import path has no backslash: solc decodes the escapes of that
-//      string, and this check reads it as written. No file read has a line end other than LF: solc ends a
-//      line, and a // comment with it, at CR, VT, FF, NEL, LS and PS as well, and what follows on that line
-//      is code.
+//      folder, or anywhere on the path of the file given with --with. Last, when an import is resolved: a path
+//      that is not its file's real path is refused, and that file is not read. An import path has no
+//      backslash: solc decodes the escapes of that string, and this check reads it as written. No file read
+//      has a line end other than LF: solc ends a line, and a // comment with it, at CR, VT, FF, NEL, LS and PS
+//      as well, and what follows on that line is code.
 //      The rule is about imports. A copy of a contract's source placed in the test folder is a file of the
 //      test folder to this check: a reviewer reads for that.
 //   2. In the text of those files (the test folder and the probe, not the vendored libraries) three kinds of
@@ -106,10 +106,10 @@ const TEST = path.join(ONCHAIN, 'foundry/test') + path.sep;
 // The probes' folder: its files are walked as if they stood in the test folder.
 const PROBES = path.join(ONCHAIN, 'foundry/ci/probe');
 
-/** The first symbolic link on the way from ROOT down to p, p included, or null. lstat only: nothing is resolved. */
-function linkOn(p) {
-  let at = ROOT;
-  for (const part of path.relative(ROOT, p).split(path.sep)) {
+/** The first symbolic link on the way from `from` down to p, p included, or null. lstat only: nothing is resolved. */
+function linkOn(p, from = ROOT) {
+  let at = from;
+  for (const part of path.relative(from, p).split(path.sep)) {
     at = path.join(at, part);
     if (fs.lstatSync(at).isSymbolicLink()) return at;
   }
@@ -171,18 +171,28 @@ function main() {
   const linked = (link) => problems.push(`${shown(link)} is a symbolic link: this check lists and reads nothing through one`);
   // First the two folders' own paths, and foundry.toml's. Where one is a link, or under one, nothing is listed
   // or read and the check ends.
-  [TEST, PROBES, path.join(ROOT, 'foundry.toml')].map(linkOn).filter(Boolean).forEach(linked);
+  [TEST, PROBES, path.join(ROOT, 'foundry.toml')].map((p) => linkOn(p)).filter(Boolean).forEach(linked);
   if (problems.length) return report();
   const includes = includePaths();
-  // Then what is in them, and the file given with --with: a link is refused where it is met, and is neither
-  // listed nor read. EXTRA: the files walked as if they stood in the test folder, where each would be -> where it is.
+  // Then what is in them, and the file given with --with, its whole path from the file system's root: a link
+  // is refused where it is met, and is neither listed nor read.
   const links = [];
-  const beside = WITH ? [path.resolve(WITH)] : [];
+  const beside = [];
+  const given = WITH && path.resolve(WITH);
+  if (given && linkOn(given, path.parse(given).root)) links.push(linkOn(given, path.parse(given).root));
+  else if (given) beside.push(given);
   for (const entry of fs.readdirSync(PROBES, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) links.push(path.join(PROBES, entry.name));
     else if (entry.name.endsWith('.sol')) beside.push(path.join(PROBES, entry.name));
   }
-  const EXTRA = new Map(beside.filter((from) => !(fs.lstatSync(from).isSymbolicLink() && links.push(from))).map((from) => [path.join(TEST, path.basename(from)), from]));
+  // EXTRA: the files walked as if they stood in the test folder, where each would be -> where it is. One file to a
+  // place: a --with file of a probe's name would be read for it, or it for the file.
+  const EXTRA = new Map();
+  for (const from of beside) {
+    const as = path.join(TEST, path.basename(from));
+    if (EXTRA.has(as)) problems.push(`${shown(EXTRA.get(as))} and ${shown(from)} would both stand at ${shown(as)}`);
+    else EXTRA.set(as, from);
+  }
   const tests = [...sources(TEST, links), ...EXTRA.keys()];
   links.forEach(linked);
   for (const [as, from] of EXTRA) if (fs.existsSync(as)) problems.push(`${shown(as)} would stand in place of ${shown(from)}: a test file may not have the probe's name`);

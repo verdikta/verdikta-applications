@@ -12,20 +12,19 @@
 //     is forgotten only on a definite no (a 4xx): any other answer may mean the site took it.
 //   - A request the site refuses, or a build that fails, is said by the site's code and issues, and the folder is as
 //     it was before it asked: no request and no state file, so it can request again once the draft is changed.
-//   - One folder holds one listing: once a request is ready, a changed draft is refused, and nothing replaces it.
+//   - One folder holds one listing: while a request is saved, under way or ready, a changed draft is refused, so no
+//     request of another draft can replace it or take its files with it.
 //
 // The baseline scan is the maker's alone: the site hands it out for a second sign-in, read-scan, held the same way.
 import { fail } from '../errors.js';
 import { heldDraft, loadListingState, readSaved, requestBody, requestDigest, saveJson } from './folder.js';
-import { codeOf, holdSiteToChain, signIn, siteCall } from './site.js';
+import { CALL_TIMEOUT_MS, codeOf, holdSiteToChain, signIn, siteCall } from './site.js';
 
 const LIST_ACTION = 'list-version';
 /** A ready listing's scan in one of these states has a document to read; in any other (not_run, skipped) there is none. */
 const SCAN_READABLE = Object.freeze(['done', 'error']);
 export const REQUEST_WAIT_MAX_MS = 15 * 60 * 1000;
 const POLL_MS = 5000;
-/** One look at the build is always made, and given this long at the least, whatever is left of the run's time. */
-const LOOK_MIN_MS = 10_000;
 const ID = /^[0-9a-f]{32}$/;
 
 const text = (v) => (typeof v === 'string' ? v : '');
@@ -62,18 +61,23 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       state.request = request;
       ws.saveState(state);
     };
-    /** No request is saved any more, and none of its files: the folder is as it was before it asked. */
+    /**
+     * No request is saved any more, and none of its files: the folder is as it was before it asked. The state goes
+     * first, so a stop between the two leaves a request file nothing reads, never a state without its request.
+     */
     const forget = () => {
-      for (const name of ['request.json', 'state.json']) ws.remove(name);
+      for (const name of ['state.json', 'request.json']) ws.remove(name);
       state.request = null;
     };
     let req = state.request;
     if (req && req.site !== ctx.site) throw fail('STATE_MISMATCH', `Its request was sent to ${req.site}.`);
-    if (req && req.digest !== digest) {
-      if (req.stage === 'ready') throw fail('DRAFT_CHANGED');
-      ctx.notice('The draft is not the one this folder\'s request under way was made for, so this is a new request: that one is left behind.');
+    if (req && req.digest !== digest) throw fail('DRAFT_CHANGED');
+    // a signed request whose own file is gone cannot be sent: it is forgotten, and the folder asks anew
+    if (req?.stage === 'signed' && ws.readOptional('request.json') === null) {
+      forget();
       req = null;
     }
+    let last = 'pending'; // the build's status as the site last gave it
     const result = (status, extra = {}) => ({ id: req?.id ?? null, site: ctx.site, maker, status: text(status), pending: false, ...extra });
     const done = () => {
       const view = readSaved(ws, 'view.json');
@@ -106,6 +110,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       // the saved bytes, not the draft read now: they are what the wallet signed for
       const sent = await siteCall(ctx, 'submit', { body: { ...readSaved(ws, 'request.json'), auth: req.auth } });
       if (sent.status === 202 && ID.test(text(sent.json.id))) {
+        last = text(sent.json.status) || last;
         save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id });
         await ctx.step('request:sent');
       } else if (sent.status >= 400 && sent.status < 500) {
@@ -120,12 +125,23 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       }
     }
 
-    // The build: followed by its id until it is over, or until this run's time is.
+    // The build: followed by its id until it is over. Without `wait` that is one look. With it, the time given is the
+    // whole run's: no look is started once it is over, each look has what is left of it, and a build that is not over
+    // by then is said as still pending, with the last status the site gave.
     if (req.stage === 'sent') {
-      const until = started + (wait ? Math.min(REQUEST_WAIT_MAX_MS, maxWaitMs) : 0);
+      const until = started + Math.min(REQUEST_WAIT_MAX_MS, maxWaitMs);
       const poll = ctx.pollMs ?? POLL_MS;
       for (;;) {
-        const got = await siteCall(ctx, 'view', { id: req.id, timeoutMs: Math.max(LOOK_MIN_MS, until - ctx.now()) });
+        const left = until - ctx.now();
+        if (wait && left <= 0) return result(last, { pending: true });
+        let got;
+        try {
+          got = await siteCall(ctx, 'view', { id: req.id, ...(wait ? { timeoutMs: left } : {}) });
+        } catch (err) {
+          // a look cut short by the end of the run's time is the wait running out, not the site failing
+          if (wait && err.timedOut && left < CALL_TIMEOUT_MS) return result(last, { pending: true });
+          throw err;
+        }
         if (got.status === 404) {
           forget();
           throw fail('LISTING_LOST', `Request ${req.id}.`);
@@ -147,7 +163,8 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
           break;
         }
         // not over: another look only if its wait fits in what is left of this run's time
-        if (ctx.now() + poll >= until) return result(view.status, { pending: true });
+        last = text(view.status) || last;
+        if (!wait || ctx.now() + poll >= until) return result(last, { pending: true });
         await ctx.sleep(poll);
       }
     }

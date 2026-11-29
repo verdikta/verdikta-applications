@@ -292,7 +292,7 @@ function printRequest(out, r) {
     out('The build is not over. Run the same command again: it goes on from the saved id, and sends no second request.');
   } else if (r.status !== 'ready') {
     for (const i of r.issues ?? []) out(`  ${i.code}${i.path ? ` ${i.path}` : ''}: ${i.detail}`);
-    out(`${r.status === 'invalid' ? 'The site refused the draft, before anything was signed' : 'Nothing was issued'}. No request is saved: change what it names, and run request again.`);
+    out(`${r.status === 'invalid' ? 'The site refused the draft' : 'Nothing was issued'}. No request is saved: change what it names, and run request again.`);
   } else {
     out(`Validation report: ${r.report} (${LISTING_STATE_DIR}/validation-report.json)`);
     out(`Listing archive CID ${r.listingCid}`);

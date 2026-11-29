@@ -41,7 +41,7 @@ export function siteUrl(value) {
   return url.href.replace(/\/+$/, '');
 }
 
-const CALL_TIMEOUT_MS = 60_000;
+export const CALL_TIMEOUT_MS = 60_000;
 const CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const NONCE = /^[0-9a-f]{32}$/;
 const TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
@@ -55,7 +55,8 @@ export const codeOf = (value, otherwise = 'UNNAMED') => (typeof value === 'strin
 
 /**
  * One call. The answer's status and its JSON come back whatever the status, for the caller to read; a site that
- * cannot be reached, is over its time, fails (5xx) or answers no JSON object is SITE_UNAVAILABLE.
+ * cannot be reached, is over its time (`timedOut` on the error), fails (5xx) or answers no JSON object is
+ * SITE_UNAVAILABLE.
  * @param {keyof typeof SITE_ROUTES} name @param {{ id?: string, body?: object, timeoutMs?: number }} [o]
  * @returns {Promise<{ status: number, json: object }>}
  */
@@ -74,7 +75,7 @@ export async function siteCall(ctx, name, { id, body, timeoutMs = CALL_TIMEOUT_M
       if (res.status >= 500 && res.status !== 503) throw new Error('the site failed');
       if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new Error('no JSON object');
       return { status: res.status, json };
-    })(), Math.min(CALL_TIMEOUT_MS, timeoutMs), () => fail('SITE_UNAVAILABLE', 'It took too long.'));
+    })(), Math.min(CALL_TIMEOUT_MS, timeoutMs), () => Object.assign(fail('SITE_UNAVAILABLE', 'It took too long.'), { timedOut: true }));
   } catch (err) {
     if (err instanceof ToolError) throw err;
     throw fail('SITE_UNAVAILABLE');

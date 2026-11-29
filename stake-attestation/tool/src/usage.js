@@ -102,10 +102,13 @@ discloses to the listing can be read. A maker's run that stops can be run again 
 from the folder, sends no second request for a draft whose request is under way or ready, and
 never lists or pays twice.
 
-One folder holds one listing: once its request is ready, a changed draft is refused there, by
-request and by open. A new version of the code is a new listing folder, with its own draft and a
-key of its own from maker keygen, or with the same key, copied there without printing it:
-  mkdir -m 700 -p <new-dir>/.verdikta-listing && cp -p <listing-dir>/.verdikta-listing/disclosure-key.txt <new-dir>/.verdikta-listing/
+One folder holds one listing: once it has a request, under way or ready, a changed draft is refused
+there, by request and by open. A new version of the code is a new listing folder, with its own draft
+and a key of its own from maker keygen, or with the same key, copied there without printing it. These
+make the tool's folder new (they stop if it is there, so no key is ever written over) and have git
+ignore it before the key is in it:
+  mkdir -p <new-dir> && mkdir -m 700 <new-dir>/.verdikta-listing && echo '*' > <new-dir>/.verdikta-listing/.gitignore \\
+    && cp -p <listing-dir>/.verdikta-listing/disclosure-key.txt <new-dir>/.verdikta-listing/
 
 Writing report.md:
 ${CONSEQUENCE}

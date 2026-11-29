@@ -1585,14 +1585,16 @@ the listing's id, each transaction), `request.json`, `view.json` (the site's ans
 `list.json` (the arguments of `list()`) and `scan.json`. Back that folder up: the private half of the disclosure key is
 in it and nowhere else, and without it no proof a hunter discloses to the listing can be read.
 
-**One folder holds one listing.** Once a folder's request is ready, a changed draft is refused there, by `request` and
-by `open` (`DRAFT_CHANGED`), and nothing replaces the ready answer; before that, a refusal leaves the folder as it was
-and it can ask again. A new version of the code, a fix to roll the stake forward to among them, is a new listing folder
-with its own draft, and a key of its own from `maker keygen` or the same key, copied there without printing it (the
-tool takes the folder only at mode 0700 and the file only at 0600, which these keep):
+**One folder holds one listing.** Once a folder has a request, under way or ready, a changed draft is refused there, by
+`request` and by `open` (`DRAFT_CHANGED`), and nothing replaces it; a refusal leaves the folder as it was, and it can
+ask again. A new version of the code, a fix to roll the stake forward to among them, is a new listing folder with its
+own draft, and a key of its own from `maker keygen` or the same key, copied there without printing it. These make the
+tool's folder new, at the modes the tool takes (0700, and 0600 for the key): they stop if it is there, so no key is ever
+written over, and git ignores the folder before the key is in it.
 
 ```bash
-mkdir -m 700 -p ./listing-v2/.verdikta-listing && cp -p ./listing/.verdikta-listing/disclosure-key.txt ./listing-v2/.verdikta-listing/
+mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*' > ./listing-v2/.verdikta-listing/.gitignore \
+  && cp -p ./listing/.verdikta-listing/disclosure-key.txt ./listing-v2/.verdikta-listing/
 ```
 
 - **`maker keygen`** makes the pair with `@verdikta/common`'s `generateDisclosureKeyPair` and writes it in `age-keygen`'s
@@ -1610,8 +1612,8 @@ mkdir -m 700 -p ./listing-v2/.verdikta-listing && cp -p ./listing/.verdikta-list
      at most). The challenge must state that action, resource and address itself, and its `message` must be the same
      text. The wallet signs the tool's own text; anything else is `SIGN_IN_MISMATCH`, with nothing signed.
   3. The signed request is saved, then sent, and its id saved as soon as the site answers. `--wait` follows the build for
-     up to `--max-wait-ms` (15 minutes at most, the whole run's time: a look whose wait does not fit is not started); a
-     build not over is exit 4, and a run again goes on from the saved id. A run that got no usable answer sends the
+     up to `--max-wait-ms` (15 minutes at most, the whole run's time: a look has what is left of it, and one whose wait
+     does not fit is not started); a build not over is exit 4, and a run again goes on from the saved id. A run that got no usable answer sends the
      same bytes with the same sign-in, which the site takes once: if it took them the first time, the tool says
      `REQUEST_NOT_TAKEN` and sends nothing new in that run. Only a definite no (a 4xx) forgets the signed request.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
@@ -1631,10 +1633,13 @@ mkdir -m 700 -p ./listing-v2/.verdikta-listing && cp -p ./listing/.verdikta-list
     Listed, and still storing every argument of this folder's `list()`. The fee must be the one the terms named
     (`FEE_CHANGED`), and it goes in as `expectedFeeWei`. A listing found Open is not paid. Nothing is signed while a
     transaction of the wallet is not mined (`WALLET_BUSY`, exit 4): it may be this payment, sent from elsewhere.
-  - Each transaction is signed once, at that nonce, and saved before it is sent. A run again reads the chain, never its
-    own record: it sends the saved bytes again if they are not mined (a `fund()` only while it is still the payment the
-    listing takes, said by its own amounts: `ESCROW_SIGNED` for another `--escrow`), also after a block that held them
-    was replaced.
+  - Each transaction is signed once, at that nonce, and saved before it is sent. Once a `fund()` is signed, its escrow is
+    the folder's: the terms show it, and another `--escrow` is `ESCROW_SIGNED`.
+  - A run again reads the chain, never its own record, also after a block that held a transaction was replaced. The
+    saved bytes go out again if they are not mined: a `fund()` only while it is exactly the payment due (this listing,
+    the fee due now, that escrow) and its nonce is the wallet's next. Any other saved `fund()` is never sent, and
+    nothing new is signed while the node still holds it (`WALLET_BUSY`). The folder's own `fund()` is named as the
+    payment only when its receipt says so, and a listing closed before it was ever opened is `LISTING_CHANGED`.
 
 Not among these verbs: upkeep and claims, a contract listing's signature, a wallet that is not a key file, a contract
 wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API

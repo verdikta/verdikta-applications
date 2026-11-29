@@ -204,6 +204,7 @@ test('a refused or failed request says the site\'s code and issues and changes n
   const late = await runCli(w, ['maker', 'request', dir, '--yes'], { extra: makerEnv(w, api) });
   assert.equal(late.code, 1, late.stderr);
   assert.match(late.stdout, /: invalid, LISTING_REQUEST_INVALID\.\n {2}SPEC_INVALID \/spec\/stake\/bondWei: STAKE_BOND_INVALID/);
+  assert.doesNotMatch(late.stdout, /nothing was signed|before anything was signed/i, 'the sign-in was signed and sent by then');
   asItWas('invalid at the request');
   // the builder refuses it: the report's refusals
   api.reset();
@@ -272,6 +273,15 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   assert.equal(readState(dir).request.stage, 'signed');
   await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'REQUEST_NOT_TAKEN');
   assert.deepEqual([api.accepted, api.posts('/api/listings/challenge').length], [1, 1]);
+  // a run that stopped while it was forgetting a request leaves the request's file without its state: it asks anew
+  api.reset();
+  // (and a state left without its request's file does too, whichever of the two a stop took)
+  for (const gone of ['state.json', 'request.json']) {
+    const dir2 = await makeListingDir(w);
+    await assert.rejects(makerOf(w, api, { onStep: stopAt('request:signed') }).request({ listingDir: dir2, acknowledge: true }), /stop/);
+    fs.rmSync(stateFile(dir2, gone));
+    assert.equal((await makerOf(w, api).request({ listingDir: dir2, acknowledge: true, wait: true })).status, 'ready', gone);
+  }
 });
 
 test('a build that is not over ends with the tool\'s still-pending code; a run again goes on from the saved id and sends no second request', async () => {
@@ -280,6 +290,15 @@ test('a build that is not over ends with the tool\'s still-pending code; a run a
   const dir = await makeListingDir(w);
   const first = await makerOf(w, api).request({ listingDir: dir, acknowledge: true });
   assert.deepEqual([first.status, first.pending], ['building', true]);
+  // a draft changed while the build is under way is refused, and the request stays: the draft restored, it is followed
+  const draft = readDraft(dir);
+  const under = fs.readFileSync(stateFile(dir));
+  writeDraft(dir, { ...draft, stake: { ...draft.stake, bondWei: '1' } });
+  api.invalid = [{ code: 'SPEC_INVALID', path: '/spec', detail: 'no' }];
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DRAFT_CHANGED');
+  assert.ok(fs.readFileSync(stateFile(dir)).equals(under));
+  api.invalid = null;
+  writeDraft(dir, draft);
   const waited = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 30 });
   assert.equal(waited.pending, true);
   // the wait is the run's whole time: a look whose wait does not fit in what is left is not started
@@ -287,9 +306,15 @@ test('a build that is not over ends with the tool\'s still-pending code; a run a
   const [before_, at] = [looks(), Date.now()];
   assert.equal((await makerOf(w, api, { pollMs: 60000 }).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 500 })).pending, true);
   assert.ok(looks() === before_ + 1 && Date.now() - at < 5000, 'one look, and no sleep past the time given');
+  // nor does a look that is slow to answer outlast it: the run ends still pending when its time is over
+  api.viewDelayMs = 4000;
+  const slow = Date.now();
+  assert.equal((await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 400 })).pending, true);
+  assert.ok(Date.now() - slow < 2500, `${Date.now() - slow} ms`);
+  api.viewDelayMs = 0;
   const cli = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--max-wait-ms', '20'], { extra: makerEnv(w, api) });
   assert.equal(cli.code, 4, cli.stderr);
-  assert.match(cli.stdout, /building/);
+  assert.match(cli.stdout, /: (building|pending)\.\nThe build is not over/);
   // the site forgets the listing (its listings are in memory): the tool says so, and the folder can request again
   const lost = readState(dir).request.id;
   api.listings.delete(lost);
@@ -326,12 +351,21 @@ test('a new version of the code is a new listing folder, and the same key goes i
   api.reset();
   const dir = await makeListingDir(w);
   const next = path.join(tmpDir('sa-listing-'), 'v2');
-  const line = /^ {2}(mkdir -m 700 -p <new-dir>.*)$/m.exec(USAGE)[1];
+  const flat = (text) => text.replace(/ \\\n\s+/g, ' ');
+  const line = /^ {2}(mkdir -p <new-dir> [^]*?disclosure-key\.txt <new-dir>\/\.verdikta-listing\/)$/m.exec(USAGE)[1];
   const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
-  assert.ok(readme.includes(`\n${line.replaceAll('<new-dir>', './listing-v2').replaceAll('<listing-dir>', './listing')}\n`), 'the README gives the same line');
-  const out = execFileSync('sh', ['-c', line.replaceAll('<new-dir>', next).replaceAll('<listing-dir>', dir)], { encoding: 'utf8' });
-  assert.equal(out, '');
+  assert.ok(flat(readme).includes(`\n${flat(line).replaceAll('<new-dir>', './listing-v2').replaceAll('<listing-dir>', './listing')}\n`), 'the README gives the same line');
+  const copy = (from, to) => execFileSync('sh', ['-c', line.replaceAll('<new-dir>', to).replaceAll('<listing-dir>', from)], { encoding: 'utf8', stdio: 'pipe' });
+  execFileSync('git', ['init', '-q', path.dirname(next)]);
+  assert.equal(copy(dir, next), '', 'nothing is printed');
   assert.equal(identityIn(next), identityIn(dir));
+  // git ignores the key from the moment it is there, before the tool has run in the folder
+  assert.equal(execFileSync('git', ['-C', path.dirname(next), 'status', '--porcelain', '--untracked-files=all'], { encoding: 'utf8' }), '');
+  // and the line never writes over a key: on a folder that has one it stops, and the key is as it was
+  const other = await makeListingDir(w);
+  const kept = identityIn(other);
+  assert.throws(() => copy(dir, other), /File exists|exists/);
+  assert.equal(identityIn(other), kept);
   await assert.rejects(makerOf(w).keygen({ listingDir: next }), (e) => e.code === 'DISCLOSURE_KEY_EXISTS');
   writeDraft(next, { ...readDraft(dir), baseCommit: 'c'.repeat(40) });
   assert.equal((await makerOf(w, api).request({ listingDir: next, acknowledge: true, wait: true })).status, 'ready');

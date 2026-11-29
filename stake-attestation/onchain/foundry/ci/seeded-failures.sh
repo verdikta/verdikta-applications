@@ -155,8 +155,10 @@ expect 1 "^PROBLEM: .*CrImport.t.sol has a line end that is not LF" "an import a
 written CrWrite.t.sol "$(printf '// a note\rvm.etch(address(sa), hex"00");')"
 expect 1 "^PROBLEM: .*CrWrite.t.sol has a line end that is not LF" "a write after a comment that ends at a carriage return" node "$here/check-test-imports.js" --with "$tmp/CrWrite.t.sol"
 
-# A symbolic link, in a copy of what the check reads: under the test folder, to the contracts; then in a
-# vendored folder, where the import's own path names no contract.
+# Symbolic links, in a copy of what the check reads: one under the test folder, to the contracts; one in a
+# vendored folder, where the import's own path names no contract; and one in contracts/interfaces to a file of
+# the test folder, whose own import solc resolves from the link's folder, to StakeAttestation.sol. Then an
+# import whose path has an escape: solc reads \x2f as a slash, and the file of that very name is another.
 tree="$tmp/tree/stake-attestation/onchain"
 mkdir -p "$tree/foundry/ci" && cp "$root/foundry.toml" "$tmp/tree/" && cp -R "$onchain/contracts" "$tree/contracts"
 cp -R "$onchain/foundry/lib" "$onchain/foundry/test" "$tree/foundry/" && cp -R "$here/probe" "$tree/foundry/ci/probe"
@@ -164,7 +166,14 @@ linked() { printf '// SPDX-License-Identifier: MIT\npragma solidity 0.8.23;\nimp
 ln -s ../../contracts "$tree/foundry/test/again" && linked ./again/StakeAttestation.sol
 expect 1 "^PROBLEM: .*foundry/test/again is a symbolic link" "a link under the test folder to the contracts" node "$here/check-test-imports.js" --root "$tmp/tree"
 rm "$tree/foundry/test/again" && ln -s ../../../contracts "$tree/foundry/lib/forge-std/again" && linked forge-std/again/StakeAttestation.sol
-expect 1 "^PROBLEM: a contract's source is imported: .*Linked.t.sol -> .*contracts/StakeAttestation.sol" "an import through a link in a vendored folder" node "$here/check-test-imports.js" --root "$tmp/tree"
+expect 1 "^PROBLEM: an import through a symbolic link: .*Linked.t.sol -> .*lib/forge-std/again/StakeAttestation.sol\$" "an import through a link in a vendored folder" node "$here/check-test-imports.js" --root "$tmp/tree"
+rm "$tree/foundry/lib/forge-std/again" && mkdir "$tree/foundry/test/a"
+printf '// SPDX-License-Identifier: MIT\npragma solidity 0.8.23;\ninterface StakeAttestation {}\n' | tee "$tree/foundry/test/StakeAttestation.sol" > "$tree/foundry/test/"'..\x2f..\x2fcontracts\x2fStakeAttestation.sol'
+printf '// SPDX-License-Identifier: MIT\npragma solidity 0.8.23;\nimport {StakeAttestation} from "../StakeAttestation.sol";\n' > "$tree/foundry/test/a/R.sol"
+ln -s ../../foundry/test/a/R.sol "$tree/contracts/interfaces/R.sol" && linked ../../contracts/interfaces/R.sol
+expect 1 "^PROBLEM: an import through a symbolic link: .*Linked.t.sol -> .*contracts/interfaces/R.sol\$" "a link in contracts/interfaces to a test file that imports ../StakeAttestation.sol" node "$here/check-test-imports.js" --root "$tmp/tree"
+rm "$tree/contracts/interfaces/R.sol" && linked './..\x2f..\x2fcontracts\x2fStakeAttestation.sol'
+expect 1 "^PROBLEM: an import path with a backslash, in .*Linked.t.sol: " "an import path that names StakeAttestation.sol with escapes" node "$here/check-test-imports.js" --root "$tmp/tree"
 
 # One byte of runtime code: Hardhat's artifact of StakeAttestation with its first opcode changed, so the length,
 # the settings and every reference's position stay what they were.

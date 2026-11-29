@@ -33,8 +33,10 @@ const VM_ALLOWED = new Set(['computeCreateAddress', 'deal', 'expectCall', 'expec
 // From the vendored Vm.sol and StdCheats.sol: what puts code or storage where no transaction did, or answers for a contract.
 const WRITERS = /\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs|cloneAccount|mockCall\w*|mockFunction|resetNonce|setNonce\w*)\s*\(|\b(?:deployCodeTo|destroyAccount|dealERC721|dealERC1155|expectAndMockCall|stdstore|stdStorage|StdStorage)\b/;
 
-/** What `text` (Solidity, comments gone) does that a test may not, by the three rules above. */
-function stateWrites(text) {
+/** What Solidity source (comments gone) does that a test may not, by the three rules above. */
+function stateWrites(source) {
+  // String literals emptied first: a parenthesis, a brace or a comma inside one is not the call's.
+  const text = source.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/g, '""');
   const out = [...text.matchAll(/\bvm\s*\.\s*(\w+)/g)].filter((m) => !VM_ALLOWED.has(m[1])).map((m) => `vm.${m[1]}`);
   if (WRITERS.test(text)) out.push(WRITERS.exec(text)[0].trim());
   // deal(to, give) gives ETH, with vm. in front or not; deal(token, to, give) writes the token's storage. The

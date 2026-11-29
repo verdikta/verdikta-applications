@@ -32,7 +32,7 @@ const ROOT = path.resolve(ONCHAIN, '../..');
 const ONCHAIN_REL = 'stake-attestation/onchain/';
 const LIB = path.join(ONCHAIN, 'foundry/lib');
 const OZ_PACKAGE = '@openzeppelin/contracts/';
-const OZ_VENDORED = 'openzeppelin-contracts/';
+const OZ_VENDORED = '@openzeppelin/contracts/';
 const SETTINGS = require(path.join(ONCHAIN, 'solidity.settings.cjs'));
 const CONTRACTS = [
   ['contracts/StakeAttestation.sol', 'StakeAttestation'],
@@ -195,7 +195,8 @@ function main() {
         const file = OZ_VENDORED + sourceName.slice(OZ_PACKAGE.length);
         used.add(file);
         local = path.join(LIB, file);
-        expected.set(`${ONCHAIN_REL}foundry/lib/${file}`, entry.keccak256);
+        // forge names a file it finds through the include path by its import path, as Hardhat does.
+        expected.set(sourceName, entry.keccak256);
       } else if (sourceName.startsWith('contracts/')) {
         local = path.join(ONCHAIN, sourceName);
         expected.set(ONCHAIN_REL + sourceName, entry.keccak256);

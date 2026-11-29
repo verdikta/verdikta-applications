@@ -33,7 +33,7 @@ expect() { # expect EXIT WHAT COMMAND...: the command must exit EXIT; its first 
 
 # One byte of a vendored file.
 cp -R "$onchain/foundry/lib" "$tmp/lib"
-printf ' ' >> "$tmp/lib/openzeppelin-contracts/access/Ownable.sol"
+printf ' ' >> "$tmp/lib/@openzeppelin/contracts/access/Ownable.sol"
 expect 1 "one byte added to a vendored file" node "$here/check-vendored-sources.js" --lib "$tmp/lib"
 
 # One function of an interface: taken out of the file, then out of the contract's ABI as Hardhat built it.

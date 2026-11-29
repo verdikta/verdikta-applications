@@ -2,9 +2,14 @@
 // What a listing of this repository runs, in a scratch copy of the committed files, with a clock. (issue #252)
 //
 // The copy holds foundry.toml, stake-attestation/onchain/contracts and stake-attestation/onchain/foundry/lib and
-// test as git lists them, and nothing else: no node_modules, no build output. In it, in this order:
+// test as git lists them, and nothing else: no node_modules, no build output. It is built in one folder and
+// then moved to another, as a listing is: its image's setup builds in one place, and the arbiters' runner runs
+// every check and claim in another. In this order:
 //
 //   cold build     forge build, from nothing: what a listing's setup does once, when its image is built
+//   moved build    forge build after the whole tree, output and cache with it, is moved to another folder. It
+//                  must rewrite no artifact below: forge v1.8.5 discards a cache whose remappings, which it
+//                  keeps as absolute paths, are not the project's, so this layout has none
 //   proof build    forge build after adding one test file that uses the base (ci/probe/ProofProbe.t.sol), as a
 //                  claim's build does. It must write the probe's artifact and must not rewrite the artifact of
 //                  StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens, EvaluationWallet or
@@ -50,7 +55,8 @@ function main() {
   const o = options(process.argv.slice(2));
   const problems = [];
   const times = {};
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-foundry-'));
+  const top = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-foundry-'));
+  let dir = path.join(top, 'image', 'repo');
   try {
     const listed = execFileSync('git', ['-C', ROOT, 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...COPIED], { maxBuffer: 64 << 20 }).toString().split('\0').filter(Boolean);
     for (const file of listed) {
@@ -77,6 +83,13 @@ function main() {
 
     forge('cold build', ['build']);
     let before = stamps();
+
+    // The move: fs.renameSync keeps every file's modification time, so a rewritten artifact is forge's doing.
+    fs.mkdirSync(path.join(top, 'sandbox'));
+    fs.renameSync(dir, path.join(top, 'sandbox', 'work'));
+    dir = path.join(top, 'sandbox', 'work');
+    forge('moved build', ['build']);
+    if (rewritten(before).length) problems.push(`the build in another folder compiled again: ${rewritten(before).join(', ')}`);
 
     fs.copyFileSync(path.join(__dirname, 'probe', PROBE), path.join(dir, 'stake-attestation/onchain/foundry/test', PROBE));
     forge('proof build', ['build']);
@@ -110,10 +123,10 @@ function main() {
 
     if (o.json) fs.writeFileSync(path.resolve(o.json), `${JSON.stringify({ times, tests: tests.length, rebuiltByFix: again }, null, 2)}\n`);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(top, { recursive: true, force: true });
   }
   for (const p of problems) console.log(`PROBLEM: ${p}`);
-  console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : 'OK: a proof compiles no contract again, and every test passed three times');
+  console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : 'OK: a moved tree builds warm, a proof compiles no contract again, and every test passed three times');
   return problems.length ? 1 : 0;
 }
 

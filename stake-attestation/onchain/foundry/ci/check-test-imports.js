@@ -7,8 +7,8 @@
 //
 //   1. No file under stake-attestation/onchain/foundry/test imports, directly or through any chain of imports,
 //      a file under stake-attestation/onchain/contracts other than contracts/interfaces/. Every import is
-//      resolved as forge resolves it (a relative path, or a remapping of foundry.toml) and must exist under the
-//      test folder, the vendored libraries or contracts/interfaces/.
+//      resolved as forge resolves it (a relative path, or a path under an include path of foundry.toml) and
+//      must exist under the test folder, the vendored libraries or contracts/interfaces/.
 //   2. No file there etches code or writes storage (vm.etch, vm.store, deployCodeTo, stdstore and the like):
 //      a test starts from what a deployment has.
 //
@@ -43,12 +43,13 @@ function withoutComments(text) {
   return text.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '/' ? ' ' : m));
 }
 
-/** foundry.toml's remappings, longest prefix first. */
-function remappings() {
+/** foundry.toml's include paths: where an import that is not relative is looked for. It has no remapping. */
+function includePaths() {
   const text = fs.readFileSync(path.join(ROOT, 'foundry.toml'), 'utf8');
-  const list = /^\s*remappings\s*=\s*\[([^\]]*)\]/m.exec(text);
-  if (!list) throw new Error('foundry.toml has no remappings');
-  return [...list[1].matchAll(/"([^"=]+)=([^"]+)"/g)].map((m) => [m[1], path.join(ROOT, m[2])]).sort((a, b) => b[0].length - a[0].length);
+  if (!/^\s*remappings\s*=\s*\[\s*\]\s*$/m.test(text)) throw new Error('foundry.toml has remappings: this check resolves imports through include_paths only');
+  const list = /^\s*include_paths\s*=\s*\[([^\]]*)\]/m.exec(text);
+  if (!list) throw new Error('foundry.toml has no include_paths');
+  return [...list[1].matchAll(/"([^"]+)"/g)].map((m) => path.join(ROOT, m[1]));
 }
 
 function sources(dir) {
@@ -62,7 +63,7 @@ function sources(dir) {
 }
 
 function main() {
-  const maps = remappings();
+  const includes = includePaths();
   const problems = [];
   const tests = sources(TEST);
   if (EXTRA) tests.push(EXTRA.as);
@@ -77,10 +78,9 @@ function main() {
     // import "x"; import "x" as y; import * as y from "x"; import {a, b as c} from "x";
     for (const m of text.matchAll(/\bimport\b[^;"']*["']([^"']+)["'][^;]*;/g)) {
       const spec = m[1];
-      const map = maps.find(([prefix]) => spec.startsWith(prefix));
-      const target = spec.startsWith('.') ? path.resolve(path.dirname(file), spec) : map ? path.join(map[1], spec.slice(map[0].length)) : null;
+      const target = spec.startsWith('.') ? path.resolve(path.dirname(file), spec) : includes.map((dir) => path.join(dir, spec)).find((f) => fs.existsSync(f)) || null;
       const via = [...chain, target || spec].map((f) => (path.isAbsolute(f) ? shown(f) : f)).join(' -> ');
-      if (!target) problems.push(`an import that is neither relative nor remapped: ${via}`);
+      if (!target) problems.push(`an import that is neither relative nor under an include path: ${via}`);
       else if (target.startsWith(CONTRACTS) && !target.startsWith(ALLOWED[0])) problems.push(`a contract's source is imported: ${via}`);
       else if (!target.startsWith(TEST) && !ALLOWED.some((dir) => target.startsWith(dir))) problems.push(`an import from outside the test folder, the vendored libraries and contracts/interfaces: ${via}`);
       else if (!fs.existsSync(target)) problems.push(`an import that does not exist: ${via}`);

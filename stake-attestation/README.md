@@ -353,8 +353,9 @@ forge build && forge test     # at the repository root; forge v1.8.5 is the rele
   `stake-attestation/onchain/contracts`, and its tests, libraries, output and cache are under
   `stake-attestation/onchain/foundry/` (`out/` and `cache/` are git-ignored). The settings are Hardhat's
   (`onchain/solidity.settings.cjs`): solc 0.8.23, optimizer on with 200 runs, viaIR, and EVM `paris`, which
-  Hardhat picks for this solc and records in its build info. Remappings name the vendored files only; no FFI,
-  no RPC endpoint, and one file permission: reading `foundry/lib`, for the hash test. forge's linter is off for
+  Hardhat picks for this solc and records in its build info. The vendored files are found through one include
+  path, `foundry/lib`, and no remapping (below, "Built in one folder, run in another"); no FFI, no RPC
+  endpoint, and one file permission: reading `foundry/lib`, for the hash test. forge's linter is off for
   builds (it prints style advice on the contracts into every build log). `dynamic_test_linking = false`: forge
   v1.8.5 preprocesses sources by default, and then discards its whole cache when a source file is added or
   removed, so one new test file compiled every contract again; off, a test is compiled as written, and a new
@@ -364,10 +365,11 @@ forge build && forge test     # at the repository root; forge v1.8.5 is the rele
   contract. The mocks are built. The test base deploys `MockVerdiktaAggregator`; the other four are a few dozen
   lines each, not worth a longer skip list, and no Foundry test uses them.
 - **`onchain/foundry/lib/`**: the dependencies, byte for byte from their releases. `vendored.json` records each
-  file's SHA-256 and where it came from: for `openzeppelin-contracts/`, the npm tarball of
+  file's SHA-256 and where it came from: for `@openzeppelin/contracts/`, the npm tarball of
   `@openzeppelin/contracts` 5.4.0 that `onchain/package-lock.json` locks (the 13 files the contracts' imports
   reach; `LICENSE` is the repository's at its `v5.4.0` tag, since the tarball ships none); for `forge-std/`,
-  the git tag `v1.17.0`, the one verdikta-arbiter vendors (`src/` and the two licenses).
+  the git tag `v1.17.0`, the one verdikta-arbiter vendors (the files of its `src/`, and the two licenses).
+  Each folder has the name its imports start with, so the include path finds them.
 - **`onchain/foundry/test/`**: the suite, one test per main path: the deployment's wiring, list and fund, a
   claim from its commit to a paid verdict, the ways a claim fails, the hold, close and withdraw, the record and
   the claim views through the lens, and the vendored files' hashes. No fuzz and no invariant test: it is the
@@ -389,11 +391,6 @@ forge 1.6.0, for one new test file:
 | imports `StakeAttestation.sol` for its type only, deploys with `vm.deployCode` | 18 s |
 | inherits the base, takes a claim to a settled verdict and reads the record (`ci/probe/ProofProbe.t.sol`) | 4 s |
 | imports nothing of this repository | 1.1 s |
-
-On a GitHub runner with forge v1.8.5, in the folder the first build was made in (`time-builds.js`, run
-46283189053): the first build 47.2 s; the build after adding that probe 4.4 s, with no contract's artifact
-rewritten; a build with nothing changed 0.04 s; `forge test` 0.09 s; the build after a change to
-`StakeAttestation.sol` 19.8 s, which compiles StakeAttestation, ClaimLogic, RecordLogic and the lens again.
 
 So the base deploys from the artifacts the first build made (`vm.deployCode`), and every call goes through an
 interface in `test/base/interfaces/`. `node onchain/foundry/ci/interfaces.js --write` writes
@@ -454,7 +451,7 @@ what it holds.
 | Check | What fails it |
 |---|---|
 | `forge build` and `forge test` at the root, before any `npm ci` | the committed files alone do not build, or a test fails |
-| `time-builds.js`, in a network namespace with no interface | a scratch copy of the committed files does not build offline; a proof's build rewrites a contract's artifact; a test does not pass on three runs with the runner's fuzz seed |
+| `time-builds.js`, in a network namespace with no interface | a scratch copy of the committed files does not build offline; the built tree, moved to another folder, compiles a contract again; a proof's build there rewrites a contract's artifact; a test does not pass on three runs with the runner's fuzz seed |
 | `check-vendored-sources.js --upstream`, `--installed` | a vendored file is not its recorded bytes, its upstream's bytes, or the file Hardhat reads from `node_modules`; `vendored.json` and `package-lock.json` name different releases |
 | `compare-bytecode.js` | Hardhat's and forge's runtime code differ for StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens, EvaluationWallet or MockVerdiktaAggregator, outside each build's own immutable and link references (whose positions must agree) and solc's metadata trailer; forge built with other settings than `solidity.settings.cjs` and Hardhat's build info name, or from other sources |
 | `interfaces.js` | an interface is not made from its ABI, or differs from it |
@@ -463,9 +460,9 @@ what it holds.
 | the listing draft's step | the draft's `baseCommit` is not an ancestor of the head, or `foundry.toml`, the contracts, `foundry/lib` or `foundry/test` differ between the two |
 
 `shared/test/repo/foundry.test.js`, in the main workflow, holds `foundry.toml` to Hardhat's settings file, to
-its own folders, no FFI and the one permission; the `.gitattributes` rules to this build's paths; and the
-workflow to no secret, pinned actions and `contents: read` (the dry run's call apart, as for the seed
-listing's). The import rule is held by walking the imports, not by a clock: the times are printed, never judged.
+its own folders, no remapping, no FFI and the one permission; the `.gitattributes` rules to this build's
+paths; and the workflow to no secret, pinned actions, `contents: read` and no call of another workflow. The
+import rule is held by walking the imports, not by a clock: the times are printed, never judged.
 
 `.gitattributes` pins the vendored bytes (`onchain/foundry/lib/** -text`: never converted) and LF for
 `foundry.toml`, `onchain/contracts/**` and `onchain/foundry/test/**`, whatever `core.autocrlf` says, so a
@@ -493,18 +490,26 @@ vendored: the comparison fails on a source forge did not compile, and on a vendo
 - `limits`: `buildSeconds` 90 and `runSeconds` 360, the class's most, because these contracts compile slowly.
 
 The draft is not the listing: a listing is made through the site, by the maker
-`.verdikta/stake-control.json` names. It is what a dry run of the reusable builder workflow reads (`build-only`,
-`runtime: runsc`, as `stake-attestation.yml` runs it for the seed listing), and CI holds its `baseCommit` to an
-ancestor of the head that runs the same files.
+`.verdikta/stake-control.json` names. It is what a dry run of the reusable builder workflow reads, and CI holds
+its `baseCommit` to an ancestor of the head that runs the same files. The dry run is the seed listing's job in
+`stake-attestation.yml`, dispatched with this draft in place of the seed's, so the builder workflow keeps one
+caller:
 
-**A listing of this repository is refused today**, and the cause is not in these files. The first dry run
-(run 46214691954) ended `LISTING_TOO_HEAVY`: the listing check's build ran past 30 s. The check, like every
-claim, builds in another folder than the one the image's setup built in, and forge v1.8.5 discards its cache
-when the project's folder changes: the cache file records the remappings as absolute paths. So that build is
-the first build again, 47 s on a GitHub runner, where the check allows 30 s and a claim's build has 90 s on an
-arbiter. The same holds for a claim that carries a fix: its build is the whole build, not the 19.8 s above.
-Until the image is built in the folder it runs in, or forge's cache survives the move, the times above are a
-developer's, not a claim's.
+```bash
+gh workflow run stake-attestation.yml --ref <branch> \
+  -f dry-run-spec=stake-attestation/onchain/foundry/listing/code_review.json -f dry-run-solc=0.8.23
+```
+
+### Built in one folder, run in another
+
+A listing's image is built in one folder (its setup's `forge build` runs there), and the arbiters' runner runs
+the listing check and every claim in another, on the `out/` and `cache/` the image holds. forge v1.8.5 keeps a
+project's remappings in its cache file as absolute paths and discards the whole cache when they are not the
+project's, so with a remapping every build after the move was the first build again: the first dry run of this
+layout (run 46214691954) ended `LISTING_TOO_HEAVY`, its check's build stopped at 30 s. That is why the vendored
+files sit in folders named as their imports start, behind one include path, with `remappings = []`: the cache
+then names no folder, and `time-builds.js` moves the built tree before it adds the proof, as the runner does.
+A listing whose `foundry.toml` has a remapping gets no warm build on the runner, whatever its size.
 
 ## Running the site
 
@@ -1425,7 +1430,10 @@ calls the workflow as Verdikta's caller does for a production listing (`signing:
 `c5264e4b6ab5f088098d43ca4619fd74cf6148ab` with its `arbiter-operator/README.md` "Foundry" fields, and a job after
 it holds the validation report to every step ok, validated under gVisor, with the solc the setup downloaded in
 the image. The call grants `packages: write`, because GitHub checks every called job's permissions before
-anything runs, publish's included, whatever its condition; no job that runs holds it.
+anything runs, publish's included, whatever its condition; no job that runs holds it. A dispatch of the workflow
+may name another draft of this repository for that same job to read (`dry-run-spec`, with `dry-run-solc`, the
+solc its setup must leave): the report then holds the build to the commit that draft lists. Nothing else of the
+call can be chosen, and it stays the one call of the builder workflow here.
 
 **Production signing** is `.github/workflows/stake-attestation-builder-sign.yml`, which Verdikta's
 own caller runs as its next job. It is the same `sign` with the KMS key, through the builder's command

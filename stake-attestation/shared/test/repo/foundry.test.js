@@ -41,8 +41,11 @@ test('foundry.toml builds the stake-attestation contracts and reaches nothing el
   assert.equal(p.src, `"${ONCHAIN}/contracts"`);
   for (const key of ['test', 'script', 'out', 'cache_path']) assert.match(p[key], new RegExp(`^"${ONCHAIN}/foundry/[a-z]+"$`), key);
   assert.equal(p.libs, `["${ONCHAIN}/foundry/lib"]`);
-  for (const mapping of p.remappings.match(/"[^"]+"/g)) assert.match(mapping, new RegExp(`^"[^"=]+=${ONCHAIN}/foundry/lib/[^"]+"$`), mapping);
+  // No remapping, found or written: forge keeps remappings in its cache as absolute paths, and a listing is built
+  // in one folder and run in another. The vendored files are found through the one include path.
   assert.equal(p.auto_detect_remappings, 'false');
+  assert.equal(p.remappings, '[]');
+  assert.equal(p.include_paths, `["${ONCHAIN}/foundry/lib"]`);
   assert.equal(p.auto_detect_solc, 'false');
   // No FFI, no RPC endpoint, and one file permission: reading the vendored files, for the hash test.
   assert.equal(p.ffi, 'false');

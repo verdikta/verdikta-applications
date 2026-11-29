@@ -1983,7 +1983,8 @@ test('node P49: the disclosure key is an age key: how it is made, its two forms,
   assert.equal(disclosureBytes32Of(pair.recipient), `0x${Buffer.from(common.parseDisclosureKey(pair.recipient)).toString('hex')}`);
   assert.match(pair.identity, /^AGE-SECRET-KEY-1/);
   // M10's line that writes a proof's members out, run as the document has it: on an archive of the tool's shape it
-  // makes the folder and its files private; on a broken archive, or into a folder that exists, it fails and writes none
+  // makes the folder and its files private. It fails and writes none into a folder that exists, on a file that is no
+  // ZIP, on a ZIP whose first member is good and whose second fails its checksum, and on a member over the cap
   const line = /^ {10}node -e '(.+)' <folder>\/archive\.zip <folder>\/proof$/m.exec(agents())?.[1];
   assert.ok(line, 'M10 has the line');
   const { zipStored } = await import('@verdikta/stake-attestation-shared/zip');
@@ -1992,6 +1993,18 @@ test('node P49: the disclosure key is an age key: how it is made, its two forms,
     const members = { 'manifest.json': '{}', 'finding.json': '{"version":1}', 'report.md': '# report\n', 'poc.patch': 'diff --git a/x b/x\n' };
     fs.writeFileSync(path.join(tmp, 'archive.zip'), zipStored(Object.entries(members).map(([name, text]) => ({ name, bytes: Buffer.from(text) }))));
     fs.writeFileSync(path.join(tmp, 'broken.zip'), 'not a zip');
+    // one byte of report.md's stored data changed: finding.json, read before it, is as it was
+    const zip = fs.readFileSync(path.join(tmp, 'archive.zip'));
+    const spoiled = Buffer.from(zip);
+    spoiled[spoiled.indexOf(members['report.md'])] ^= 1;
+    fs.writeFileSync(path.join(tmp, 'spoiled.zip'), spoiled);
+    // poc.patch declared one byte over the cap, in its entry of the central directory (the size is 24 bytes into it)
+    const large = Buffer.from(zip);
+    const central = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+    for (let at = large.indexOf(central); at >= 0; at = large.indexOf(central, at + 4)) {
+      if (large.subarray(at + 46, at + 46 + large.readUInt16LE(at + 28)).toString() === 'poc.patch') large.writeUInt32LE(maxCiphertextBytes() + 1, at + 24);
+    }
+    fs.writeFileSync(path.join(tmp, 'large.zip'), large);
     const run = (zip, out) => spawnSync(process.execPath, ['-e', line, path.join(tmp, zip), path.join(tmp, out)], { cwd: CLIENT, encoding: 'utf8' });
     assert.equal(run('archive.zip', 'proof').status, 0);
     assert.deepEqual(fs.readdirSync(path.join(tmp, 'proof')).sort(), ['finding.json', 'poc.patch', 'report.md'], 'the claim\'s members, and no other member of the archive');
@@ -1999,8 +2012,16 @@ test('node P49: the disclosure key is an age key: how it is made, its two forms,
     assert.equal(fs.statSync(path.join(tmp, 'proof')).mode & 0o777, 0o700);
     assert.equal(fs.statSync(path.join(tmp, 'proof', 'finding.json')).mode & 0o777, 0o600);
     assert.notEqual(run('archive.zip', 'proof').status, 0, 'a folder that exists is not written into');
-    assert.match(run('broken.zip', 'none').stderr, /ZIP_INVALID/);
-    assert.ok(!fs.existsSync(path.join(tmp, 'none')), 'a broken archive leaves no folder');
+    for (const [name, said] of [
+      ['broken.zip', /ZIP_INVALID: too short to be a ZIP/],
+      ['spoiled.zip', /ZIP_INVALID: report\.md does not match its size and CRC-32/],
+      ['large.zip', new RegExp(`ZIP_TOO_LARGE: poc\\.patch is ${maxCiphertextBytes() + 1} bytes \\(at most ${maxCiphertextBytes()}\\)`)],
+    ]) {
+      const failed = run(name, 'none');
+      assert.notEqual(failed.status, 0, name);
+      assert.match(failed.stderr, said, name);
+      assert.ok(!fs.existsSync(path.join(tmp, 'none')), `${name} leaves no folder, and so no member of it`);
+    }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
@@ -2078,8 +2099,8 @@ test('node P49: each step says whether a tool verb does it: none does today, and
   for (const c of HUNTER_COMMANDS) assert.ok(commands().includes(c), c);
   // the reading of the tool's source finds the calls the tool does send, the hunter's
   for (const fn of ['reveal', 'disclose', 'finalize']) assert.ok(sendsIn(toolSources(), fn) >= 1, fn);
-  // a settle and a withdrawal are sent once each, by the hunter's `claim`: the count a maker's step is held to
-  for (const [fn, times] of Object.entries(HUNTER_SENDS)) assert.deepEqual([sendsIn(toolSources(), fn), sendsIn(toolSrc('claim.js'), fn)], [times, times], fn);
+  // a settle and a withdrawal are sent once each by the hunter's `claim`: the count a step that says none is held to
+  for (const [fn, times] of Object.entries(HUNTER_SENDS)) assert.equal(sendsIn(toolSrc('claim.js'), fn), times, fn);
   // and a step that still said none would be found, that step and no other: by a call of the contract sent, a
   // request to one of the maker's routes, a key pair made, a proof decrypted, or a command that no step names
   const src = toolSources();
@@ -2099,6 +2120,12 @@ test('node P49: each step says whether a tool verb does it: none does today, and
     [['M10'], `${src}\nconst plain = decryptDisclosure(ciphertext, identity);`, commands()],
     [['the CLI'], src, [...commands(), 'maker']],
   ]) assert.deepEqual([...new Set(toolProblems(agents(), grown, cli).map((p) => /^(M\d+|the CLI) /.exec(p)[1]))], found, grown.slice(src.length));
+  // a maker's command that sends a second settle is no problem once M14's Tool line names it and the head says so
+  const second = `${src}\nif (maker) await send(ctx, 'settle', [claimId]);`;
+  const named = agents().replace(/(\nM14\. [\s\S]*?\n {4}Tool: )none yet\./, '$1`verdikta-attest maker settle <claimId>`.');
+  assert.notEqual(named, agents());
+  assert.deepEqual(toolProblems(named, second, [...commands(), 'maker']), ['the head of Part 2 says that no command is a maker\'s, exactly while every step says none']);
+  assert.deepEqual(toolProblems(named.replace('No tool yet. `verdikta-attest` is the hunter\'s: it has no command for a maker.', 'One step has a command.'), second, [...commands(), 'maker']), []);
 });
 
 /** Criterion 8: the index links the guide for both parts and lists the maker's routes, each the server's. */

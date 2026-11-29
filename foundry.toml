@@ -32,6 +32,10 @@ remappings = [
 # Hardhat's test harness: StakeAttestation with setters no deployment has, and a second full viaIR compile
 # of the contract. The mocks are built: the test base deploys MockVerdiktaAggregator, and the others are small.
 skip = ["stake-attestation/onchain/contracts/test/StakeAttestationHarness.sol"]
+# forge v1.8.5 preprocesses sources by default (dynamic test linking), and with it a source file added or
+# removed makes forge discard its whole cache: one new test file compiled every contract again, 48 s on a CI
+# runner. Off, a test is compiled as written and a new one alone (foundry/ci/time-builds.js holds that).
+dynamic_test_linking = false
 
 # No FFI and no RPC endpoint. The one file permission lets VendoredFiles.t.sol read and hash the vendored files.
 ffi = false

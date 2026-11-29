@@ -1,7 +1,7 @@
 // The contracts' Foundry build (node P48) puts three files outside stake-attestation/: foundry.toml at the root,
 // where a stake listing runs forge, its workflow, and rules in .gitattributes. This holds each to what it may
 // say: the build reaches nothing but its own folders, the rules name its paths only, and the workflow reads no
-// secret, pins what it runs and grants nothing beyond the dry run's call.
+// secret, pins what it runs, grants nothing and calls no other workflow.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -81,7 +81,7 @@ test('.gitattributes: the rules this build adds name its own paths, and none is 
   }
 });
 
-test('the Foundry workflow reads no secret, pins what it runs and grants only the dry run\'s call', () => {
+test('the Foundry workflow reads no secret, pins what it runs, grants nothing and calls no other workflow', () => {
   const text = read('.github/workflows/stake-attestation-foundry.yml');
   const wf = parse(text);
   assert.equal(/secrets\./.test(text), false, 'the workflow references a secret');
@@ -90,18 +90,9 @@ test('the Foundry workflow reads no secret, pins what it runs and grants only th
   assert.ok('workflow_dispatch' in wf.on);
   for (const required of ['foundry.toml', `${ONCHAIN}/**`, '.github/workflows/stake-attestation-foundry.yml']) assert.ok(wf.on.pull_request.paths.includes(required), required);
   for (const [name, job] of Object.entries(wf.jobs)) {
-    if (name === 'dry-run') {
-      // As stake-attestation.yml's call for the seed listing: GitHub checks publish's packages: write before anything
-      // runs, and build-only skips publish. Nothing is published, and the image stays on the runner.
-      assert.equal(job.uses, './.github/workflows/stake-attestation-builder.yml');
-      assert.deepEqual(job.permissions, { contents: 'read', packages: 'write' });
-      assert.equal(job.with['build-only'], true);
-      assert.equal(job.with.runtime, 'runsc');
-      assert.equal(job.with.spec, `${ONCHAIN}/foundry/listing/code_review.json`);
-    } else {
-      assert.equal(job.permissions, undefined, name);
-      assert.equal(job.uses, undefined, name);
-    }
+    // The reusable builder workflow has one caller in this repository, the seed listing's dry run (owner gate G1).
+    assert.equal(job.permissions, undefined, name);
+    assert.equal(job.uses, undefined, name);
     for (const step of job.steps ?? []) {
       if (step.uses) assert.match(step.uses, /@[0-9a-f]{40}\b/, step.uses);
     }
@@ -111,7 +102,4 @@ test('the Foundry workflow reads no secret, pins what it runs and grants only th
   assert.match(wf.env.FOUNDRY_SHA256, /^[0-9a-f]{64}$/);
   const install = wf.jobs.foundry.steps.find((s) => /Install forge/.test(s.name ?? ''));
   assert.match(install.run, /sha256sum -c/);
-  // The seed listing's dry run and this one use one maker and one registry namespace.
-  const seed = parse(read('.github/workflows/stake-attestation.yml')).jobs['builder-dry-run'].with;
-  for (const key of ['maker', 'publish-repository', 'signing', 'runtime', 'build-only', 'builder-ref']) assert.equal(wf.jobs['dry-run'].with[key], seed[key], key);
 });

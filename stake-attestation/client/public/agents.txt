@@ -1005,12 +1005,13 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
       prints (section 13) is `disclosureKey` in `getListing(listingId)`. If not, the mistake is
       yours, not the hunter's: find the right key, and flag nothing.
     - Fetch the ciphertext, bounded as the site's page bounds it, to a minute and 64 mebibytes:
-          curl -sSL --max-time 60 -w '%{stderr}%{http_code}\n' "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" | head -c 67108865 > ciphertext.age
-      It follows redirects, as the page does, and prints the final answer's status. A gateway
-      has delivered only with a 2xx status and a file of at most 67108864 bytes: `head` stops
-      the read one byte past that. Then its sha256 is `ciphertextSha256`. When a gateway does
-      not deliver (an error, another status, no whole file in that time), ask another before
-      you call it undelivered. A file over the cap is undelivered, whatever the gateway. Bytes
+          curl -sSL --max-time 60 -w '%{stderr}%{http_code} %{exitcode}\n' "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" | head -c 67108865 > ciphertext.age
+      It follows redirects, as the page does, and prints the final answer's status and curl's
+      own exit code (curl 7.75.0 or later). A gateway has delivered only with a 2xx status, an
+      exit code of 0 and a file of at most 67108864 bytes: `head` stops the read one byte past
+      that. Then its sha256 is `ciphertextSha256`. When a gateway does not deliver (an error,
+      another status, a body cut short, no whole file in that time), ask another before you
+      call it undelivered. A file over the cap is undelivered, whatever the gateway. Bytes
       delivered with another sha256 are a bad disclosure as they are: ask no other gateway.
     - Decrypt it: `age -d -i disclosure.key -o archive.zip ciphertext.age`. The sha256 of
       archive.zip is `archiveHash`.
@@ -1102,7 +1103,9 @@ M15. A confirmation. A claim round's award above the listing's `confirmAboveWei`
     for, and its verdict stands. A verdict you contest is yours to dispute, inside the dispute
     window (M14). The fee, the dispute fee, comes out of the listing's escrow, and what the
     round does not spend goes back to the listing, or, once the listing has closed, to your
-    `withdrawable(address)` (M17). It can leave the listing Depleted: top up (M16).
+    `withdrawable(address)` (M17). A refund that is deferred, as in M14, waits until someone
+    sends `recoverLeftoverEth(wallet)`, value 0, with the event's wallet: the keeper does not,
+    so do. It can leave the listing Depleted: top up (M16).
     Tool: none needed: the keeper sends it.
 
 ## 18. Keeping the listing paid and funded, and ending it
@@ -1135,10 +1138,10 @@ M17. Close and withdraw. `close(listingId)`, value 0, ends the listing and retur
     The contract pays your wallet directly. A payment it could not push waits in
     `withdrawable(address)`, with a `PaymentDeferred` event in the receipt; so does, with no
     such event, a confirmation's unspent fee that comes back once the listing has closed. Read
-    `withdrawable(address)` for your address after the close and after each claim of the
-    listing settles, and when it is not 0 send `withdraw()`, value 0, which pays the caller. So
-    it is with a bond an INVALID claim forfeits to you and with a dispute's unspent fee. Cost:
-    gas.
+    `withdrawable(address)` for your address after the close, after each claim of the listing
+    settles and after each `ConfirmationRefunded` event of the listing (M9), and when it is not
+    0 send `withdraw()`, value 0, which pays the caller. So it is with a bond an INVALID claim
+    forfeits to you and with a dispute's unspent fee. Cost: gas.
     Tool: none yet.
 
 ## 19. The record and the badge

@@ -1621,9 +1621,10 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      (`read-scan` on `listing:<id>`, held the same way) and saves it. An answer is saved only whole (arguments
      `list()` takes, every one, by the contract's own encoding of the call; both archive CIDs, the artifact hash and
      the accepted report) and only if it names this request's id; any other leaves the request as it was. The scan is
-     saved, with its request's id, only if it is this request's and is a document with its status and findings, or
-     the error, with its code, that says why there is none. A scan that failed is said as that (`scanStatus`,
-     `scanError`), never as one that found nothing. A scan that was not run has nothing to read (`not_run`); one the
+     saved, with its request's id, only if it is this request's, is over (`done` or `error`) and is a document with
+     its outcome and findings, or the error, with its code, that says why there is none. It ran only if the site says
+     `done` and its document says `ok`: any other is said as failed (`scanStatus`, `scanError`), never as one that
+     found nothing. A scan that was not run has nothing to read (`not_run`); one the
      site has not finished stays to be read. On a 400, `refused` or `error` it prints the
      site's code and each issue, exits 1 and leaves the folder as it was before it asked: no request and no file of
      its answer, one a stopped run had half saved included.
@@ -1638,7 +1639,8 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      `list.json` is what such a sender reads, so every run on a ready request first holds the saved answer together,
      before anything is said or signed on it: `view.json` is this request's and whole, and `list.json` and
      `validation-report.json` are what it holds, in any order of keys (`SAVED_ANSWER_CHANGED`). A folder restored
-     without its `scan.json`, or with one that is not this request's scan, reads the scan again.
+     without its `scan.json`, or with one that is not this request's scan, reads the scan again, and a scan that is in
+     the folder is taken from it, whatever a stop left the state at.
 
 Not among these verbs: `list()` and the opening `fund()` (#258), upkeep and claims, a contract listing's signature, a
 wallet that is not a key file, a contract wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API

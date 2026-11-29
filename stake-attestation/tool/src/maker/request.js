@@ -49,15 +49,16 @@ function whole(ctx, view, maker) {
 }
 
 /**
- * A scan's answer for request `id`, in one of the server's two forms: the builder's document, with its status and
- * its findings, or no document and the error that says why. Null for anything else: nothing else is saved as a
- * scan, or read back as one, and what is saved names its request.
+ * A scan's answer for request `id`, over (done or error) and in one of the server's two forms: the builder's
+ * document, with its own outcome (ok or error) and its findings, or no document and the error that says why. Null
+ * for anything else, a scan not over among them: nothing else is saved as a scan, or read back as one, and what is
+ * saved names its request.
  */
 function scanOf(j, id) {
-  if (!j || typeof j !== 'object' || j.id !== id) return null;
-  if (j.scan && typeof j.scan.status === 'string' && Array.isArray(j.scan.findings)) return { id, status: text(j.status), scan: j.scan, error: null };
+  if (!j || typeof j !== 'object' || j.id !== id || !['done', 'error'].includes(j.status)) return null;
+  if (j.scan && ['ok', 'error'].includes(j.scan.status) && Array.isArray(j.scan.findings)) return { id, status: j.status, scan: j.scan, error: null };
   const code = !j.scan && j.error && typeof j.error === 'object' ? codeOf(j.error.code, '') : '';
-  return code ? { id, status: text(j.status), scan: null, error: { code, detail: text(j.error.detail) } } : null;
+  return code ? { id, status: j.status, scan: null, error: { code, detail: text(j.error.detail) } } : null;
 }
 const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
 /** An issue as the site wrote it, cut to what is printed: a code, where, and the site's sentence. */
@@ -136,10 +137,11 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       const { view, list } = answer();
       // the page's check, on every ready answer: said here and acted on by whatever sends list(), never by this verb
       const differs = listDiffers(draft, list);
-      // What the scan was is read from its own file: a scan that failed is said as that, with its code, and what it
-      // found before it failed is not the count of a scan that ran. No document, no count.
+      // What the scan was is read from its own file. It ran only if the site says done and its document says ok: any
+      // other is said as failed, with the code there is, and what it found is not the count of a scan that ran.
       const scan = req.scan === 'saved' ? savedScan() : null;
-      const said = { scan: req.scan, scanStatus: scan ? text(scan.scan?.status) || 'error' : null, scanError: scan ? codeOf(scan.scan ? scan.scan.error?.code : scan.error.code, '') || null : null, findings: scan?.scan ? scan.scan.findings.length : null };
+      const ran = scan?.status === 'done' && scan.scan?.status === 'ok';
+      const said = { scan: req.scan, scanStatus: scan ? (ran ? 'ok' : 'error') : null, scanError: scan && !ran ? codeOf((scan.scan?.error ?? scan.error)?.code, '') || null : null, findings: scan?.scan ? scan.scan.findings.length : null };
       return result('ready', { artifactHash: view.artifactHash, listingCid: list.listingCid, disputeCid: list.disputeCid, listMatches: differs.length === 0, listDiffers: differs, report: text(view.validationReport?.status) || null, ...said });
     };
     /** A draft the site will not build, by either route: its code and its issues, and nothing left saved. */
@@ -149,8 +151,10 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     };
     if (req?.stage === 'ready') {
       answer();
-      // a scan the state calls saved whose file is not this request's scan is one not read yet: --yes reads it again
-      if (req.scan === 'saved' && !savedScan()) save(req = { ...req, scan: 'unread' });
+      // The scan's file says whether this request's scan is in the folder, whatever the state was left at: one
+      // written just before a stop is saved, with nothing asked of the site, and one that is gone is read again.
+      const scan = savedScan() ? 'saved' : req.scan === 'saved' ? 'unread' : req.scan;
+      if (scan !== req.scan) save(req = { ...req, scan });
       if (req.scan !== 'unread') return done();
     }
     if (!acknowledge) {

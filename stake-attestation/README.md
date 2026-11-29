@@ -1585,6 +1585,16 @@ the listing's id, each transaction), `request.json`, `view.json` (the site's ans
 `list.json` (the arguments of `list()`) and `scan.json`. Back that folder up: the private half of the disclosure key is
 in it and nowhere else, and without it no proof a hunter discloses to the listing can be read.
 
+**One folder holds one listing.** Once a folder's request is ready, a changed draft is refused there, by `request` and
+by `open` (`DRAFT_CHANGED`), and nothing replaces the ready answer; before that, a refusal leaves the folder as it was
+and it can ask again. A new version of the code, a fix to roll the stake forward to among them, is a new listing folder
+with its own draft, and a key of its own from `maker keygen` or the same key, copied there without printing it (the
+tool takes the folder only at mode 0700 and the file only at 0600, which these keep):
+
+```bash
+mkdir -m 700 -p ./listing-v2/.verdikta-listing && cp -p ./listing/.verdikta-listing/disclosure-key.txt ./listing-v2/.verdikta-listing/
+```
+
 - **`maker keygen`** makes the pair with `@verdikta/common`'s `generateDisclosureKeyPair` and writes it in `age-keygen`'s
   format, for its owner alone. A key that is there is never replaced (the file is made with a hard link, which fails
   where a rename would overwrite), and a key file someone else can read is refused, not repaired. The private half is
@@ -1606,14 +1616,13 @@ in it and nowhere else, and without it no proof a hunter discloses to the listin
      `REQUEST_NOT_TAKEN` and sends nothing new in that run. Only a definite no (a 4xx) forgets the signed request.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
      (`read-scan` on `listing:<id>`, held the same way) and saves it. On a 400, `refused` or `error` it prints the
-     site's code and each issue, exits 1 and leaves the folder as it was before it asked. One folder holds one
-     listing: once a request is ready, a changed draft is `DRAFT_CHANGED`, and nothing replaces the ready answer.
+     site's code and each issue, exits 1 and leaves the folder as it was before it asked.
 - **`maker open`** makes the listing page's checks, then sends `list()` and the opening `fund()`:
   - The saved arguments of `list()` must be the draft's, by the rule the page uses: `listMismatches`, which moved to the
     shared package (`shared/src/listMismatches.js`), one implementation for both. Windows the draft leaves out are
     common's defaults, an award is read in either of common's two forms, and the disclosure key is compared as the
     bytes `list()` stores. `LIST_MISMATCH` names what differs, on every run; the rest of the draft (the scope, the
-    documents, the commands) is held to the request by its digest (`DRAFT_CHANGED`). The oracle settings and the two
+    documents, the commands) is held to the request by its digest. The oracle settings and the two
     CIDs are the site's: printed, all six settings, and not compared.
   - It prints the terms, the listing fee read from the contract now, the escrow (the top award, or `--escrow`) and the
     total before anything goes out; without `--yes` it signs and sends nothing, a saved transaction included.

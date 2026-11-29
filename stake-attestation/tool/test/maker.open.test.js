@@ -275,6 +275,34 @@ test('a listing of this version that does not store this folder\'s arguments is 
   }
 });
 
+test('a transaction of the wallet mined between this run\'s reads and its signature takes the nonce the payment is signed at: it cannot go out, and nothing is paid twice', async () => {
+  await (await w.sa.setListingFee(0n)).wait();
+  try {
+    const dir = await readyDir();
+    await assert.rejects(makerOf(w, api, { onStep: stopAt('open:listed') }).open({ listingDir: dir, acknowledge: true }), /stop/);
+    const id = await w.sa.listingCount();
+    // the wallet's own opening fund(), sent from elsewhere and mined as this run estimates its own: after it has read
+    // the listing and the nonce, before it signs
+    let armed = true;
+    const request = async (call) => {
+      if (armed && call.method === 'eth_estimateGas') {
+        armed = false;
+        await (await w.sa.connect(w.maker).fund(id, 0n, { value: TOP })).wait();
+      }
+      return w.hre.network.provider.request(call);
+    };
+    const provider = new ethers.BrowserProvider({ request }, 31337, { cacheTimeout: -1, staticNetwork: true });
+    const signer = recordingSigner(w);
+    await assert.rejects(makerOf(w, api, { provider, signer }).open({ listingDir: dir, acknowledge: true }), (e) => e.code === 'FUND_REVERTED');
+    assert.equal(signer.signed.transactions.length, 1, 'signed at the nonce it read, which the other transaction took');
+    assert.equal((await w.sa.getListing(id)).escrowWei, TOP, 'paid once: with a listing fee of 0 a second fund() would have been a top-up');
+    const again = await makerOf(w, api, { signer }).open({ listingDir: dir, acknowledge: true });
+    assert.deepEqual([again.state, again.fundTx, signer.signed.transactions.length, (await w.sa.getListing(id)).escrowWei], ['Open', null, 1, TOP]);
+  } finally {
+    await (await w.sa.setListingFee(LISTING_FEE_WEI)).wait();
+  }
+});
+
 test('the listing is read again before the payment: one opened from elsewhere is not paid a second time, and a fee that changed after the terms stops the run', async () => {
   // opened by another run of the same wallet between this run's list() and its fund()
   const dir = await readyDir();

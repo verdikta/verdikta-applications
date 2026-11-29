@@ -4,15 +4,16 @@
 // wallet signs only a sign-in message the tool has built itself. The site here is helpers/listingApi.js.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { authMessageText } from '@verdikta/stake-attestation-shared/auth-message';
 
-import { MAKER_STEPS } from '../src/index.js';
+import { MAKER_STEPS, USAGE } from '../src/index.js';
 import { closeRpc, runCli } from './helpers/cli.js';
 import { SCAN_MARKER, iso, startListingApi } from './helpers/listingApi.js';
 import { KEY_FILE, KNOWN_ISSUES, identityIn, makeListingDir, makerEnv, makerOf, makerWallet, otherFiles, readDraft, readState, recordingSigner, stateFile, stopAt, writeDraft } from './helpers/maker.js';
-import { allForms, codeReview, makeWorld } from './helpers/world.js';
+import { allForms, codeReview, makeWorld, tmpDir } from './helpers/world.js';
 
 let w;
 let api;
@@ -319,6 +320,21 @@ test('the private half of the disclosure key is in no output, no error, no JSON 
     assert.ok(!text.toLowerCase().includes(w.keyOf(1).slice(2).toLowerCase()), 'nor the wallet key');
   }
   assert.match(runs[2].stdout, /ready/);
+});
+
+test('a new version of the code is a new listing folder, and the same key goes into it by the line the help gives, without being printed', async () => {
+  api.reset();
+  const dir = await makeListingDir(w);
+  const next = path.join(tmpDir('sa-listing-'), 'v2');
+  const line = /^ {2}(mkdir -m 700 -p <new-dir>.*)$/m.exec(USAGE)[1];
+  const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  assert.ok(readme.includes(`\n${line.replaceAll('<new-dir>', './listing-v2').replaceAll('<listing-dir>', './listing')}\n`), 'the README gives the same line');
+  const out = execFileSync('sh', ['-c', line.replaceAll('<new-dir>', next).replaceAll('<listing-dir>', dir)], { encoding: 'utf8' });
+  assert.equal(out, '');
+  assert.equal(identityIn(next), identityIn(dir));
+  await assert.rejects(makerOf(w).keygen({ listingDir: next }), (e) => e.code === 'DISCLOSURE_KEY_EXISTS');
+  writeDraft(next, { ...readDraft(dir), baseCommit: 'c'.repeat(40) });
+  assert.equal((await makerOf(w, api).request({ listingDir: next, acknowledge: true, wait: true })).status, 'ready');
 });
 
 test('the site is a setting: --site or VERDIKTA_SITE_URL, https or this machine, for the library as for the CLI; and only true is a yes', async () => {

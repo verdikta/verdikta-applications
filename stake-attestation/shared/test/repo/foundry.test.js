@@ -94,6 +94,7 @@ test('.gitattributes: the rules this build adds name its own paths, and none is 
     '/foundry.toml text eol=lf',
     `${ONCHAIN}/contracts/** text eol=lf`,
     `${ONCHAIN}/foundry/test/** text eol=lf`,
+    `${ONCHAIN}/foundry/ci/probe/** text eol=lf`,
   ]);
   // Line endings are set for those paths and no other: no rule for `*`, and none elsewhere that converts.
   for (const [pattern, ...attributes] of rules) {

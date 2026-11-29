@@ -4,9 +4,9 @@
 //
 // Offline: every file under stake-attestation/onchain/foundry/lib is listed in vendored.json with its SHA-256,
 // and nothing else is there (VendoredFiles.t.sol checks that much too); each source is one this script names,
-// and each file is listed under its folder's source with the `from` its path gives; and each npm source is the
-// version, tarball and integrity stake-attestation/onchain/package-lock.json locks, so Hardhat and Foundry read
-// one release.
+// each file is listed under its folder's source with the `from` its path gives, and a folder with files has
+// its licence files; and each npm source is the version, tarball and integrity
+// stake-attestation/onchain/package-lock.json locks, so Hardhat and Foundry read one release.
 // With --installed, after `npm ci` there: each file of an npm source is the file Hardhat reads from node_modules.
 // With --upstream, against each source:
 //   - an npm source: the registry's integrity for that version is the one recorded, the tarball downloaded
@@ -78,6 +78,11 @@ function offline(manifest) {
     if (!manifest.sources.some((s) => s.id === f.source)) problems.push(`${f.path}: unknown source ${f.source}`);
     const from = origin(f.path);
     if (!from || f.source !== from[0] || f.from !== from[1]) problems.push(`${f.path}: source ${f.source}, from ${f.from}; a file there comes from ${from ? `${from[0]}, ${from[1]}` : 'no source this script names'}`);
+  }
+  // A folder is vendored with its licence: a refresh that drops the notice, its entry and its source is refused.
+  for (const notice of Object.keys(LICENSES)) {
+    const folder = Object.keys(FOLDERS).find((f) => notice.startsWith(f));
+    if (listed.some((p) => p.startsWith(folder)) && !listed.includes(notice)) problems.push(`${notice}: files under ${folder} are listed, and this licence of theirs is not`);
   }
   const ids = manifest.sources.map((s) => s.id);
   if (new Set(ids).size !== ids.length) problems.push('vendored.json names a source twice');

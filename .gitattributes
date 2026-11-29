@@ -12,3 +12,6 @@ stake-attestation/onchain/foundry/lib/** -text
 /foundry.toml text eol=lf
 stake-attestation/onchain/contracts/** text eol=lf
 stake-attestation/onchain/foundry/test/** text eol=lf
+# The proof probe is copied into the test folder by CI's timing check, and the import check, which refuses a
+# line end other than LF, reads it where it is:
+stake-attestation/onchain/foundry/ci/probe/** text eol=lf

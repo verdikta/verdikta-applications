@@ -8,11 +8,15 @@
 //   1. No file under stake-attestation/onchain/foundry/test imports, directly or through any chain of imports,
 //      a file under stake-attestation/onchain/contracts other than contracts/interfaces/. Every import is
 //      resolved as a relative path (./ or ../) or under an include path of foundry.toml, and must exist under
-//      the test folder, the vendored libraries or contracts/interfaces/. No symbolic link is followed: an import
-//      that reaches its file through one is refused, and so is a link under the test folder. An import path
-//      has no backslash: solc decodes the escapes of that string, and this check reads it as written. No file
-//      read has a line end other than LF: solc ends a line, and a // comment with it, at CR, VT, FF, NEL, LS
-//      and PS as well, and what follows on that line is code.
+//      the test folder, the vendored libraries or contracts/interfaces/. Symbolic links are refused at three
+//      points, and nothing is listed or read through one. First, before either folder is listed: the test
+//      folder and the probe's, each path taken from the repository's root down; if one is a link or under one,
+//      the check ends there. Then, where it is met: a link under the test folder, in the probe's folder, or
+//      given with --with. Last, when an import is resolved: a path that is not its file's real path is
+//      refused, and that file is not read. An import path has no backslash: solc decodes the escapes of that
+//      string, and this check reads it as written. No file read has a line end other than LF: solc ends a
+//      line, and a // comment with it, at CR, VT, FF, NEL, LS and PS as well, and what follows on that line
+//      is code.
 //      The rule is about imports. A copy of a contract's source placed in the test folder is a file of the
 //      test folder to this check: a reviewer reads for that.
 //   2. In the text of those files (the test folder and the probe, not the vendored libraries) three kinds of
@@ -99,9 +103,18 @@ function stateWrites(source) {
 }
 
 const TEST = path.join(ONCHAIN, 'foundry/test') + path.sep;
-// Files walked as if they stood in the test folder: where each would be, and where its text is.
+// The probes' folder: its files are walked as if they stood in the test folder.
 const PROBES = path.join(ONCHAIN, 'foundry/ci/probe');
-const EXTRA = new Map([...fs.readdirSync(PROBES).filter((f) => f.endsWith('.sol')).map((f) => path.join(PROBES, f)), ...(WITH ? [path.resolve(WITH)] : [])].map((from) => [path.join(TEST, path.basename(from)), from]));
+
+/** The first symbolic link on the way from ROOT down to p, p included, or null. lstat only: nothing is resolved. */
+function linkOn(p) {
+  let at = ROOT;
+  for (const part of path.relative(ROOT, p).split(path.sep)) {
+    at = path.join(at, part);
+    if (fs.lstatSync(at).isSymbolicLink()) return at;
+  }
+  return null;
+}
 
 const shown = (file) => (path.relative(ROOT, file).startsWith('..') ? file : path.relative(ROOT, file));
 
@@ -149,13 +162,28 @@ function sources(dir, links) {
 }
 
 function main() {
-  const includes = includePaths();
   const problems = [];
-  // No link under the test folder; the folder and the probe's are not under one (ROOT is a real path); and no
-  // file walked beside them is one.
-  const links = [...[TEST, PROBES].filter((f) => fs.realpathSync(f) !== path.resolve(f)), ...[...EXTRA.values()].filter((f) => fs.lstatSync(f).isSymbolicLink())];
+  const report = () => {
+    for (const p of problems) console.log(`PROBLEM: ${p}`);
+    console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : "OK: no test imports a contract's source, and none has a spelling this check refuses");
+    return problems.length ? 1 : 0;
+  };
+  const linked = (link) => problems.push(`${shown(link)} is a symbolic link: this check lists and reads nothing through one`);
+  // First the two folders' own paths. Where one is a link, or under one, neither is listed and the check ends.
+  [TEST, PROBES].map(linkOn).filter(Boolean).forEach(linked);
+  if (problems.length) return report();
+  const includes = includePaths();
+  // Then what is in them, and the file given with --with: a link is refused where it is met, and is neither
+  // listed nor read. EXTRA: the files walked as if they stood in the test folder, where each would be -> where it is.
+  const links = [];
+  const beside = WITH ? [path.resolve(WITH)] : [];
+  for (const entry of fs.readdirSync(PROBES, { withFileTypes: true })) {
+    if (entry.isSymbolicLink()) links.push(path.join(PROBES, entry.name));
+    else if (entry.name.endsWith('.sol')) beside.push(path.join(PROBES, entry.name));
+  }
+  const EXTRA = new Map(beside.filter((from) => !(fs.lstatSync(from).isSymbolicLink() && links.push(from))).map((from) => [path.join(TEST, path.basename(from)), from]));
   const tests = [...sources(TEST, links), ...EXTRA.keys()];
-  for (const link of links) problems.push(`${shown(path.resolve(link))} is a symbolic link, or under one: this check reads a test where it is written`);
+  links.forEach(linked);
   for (const [as, from] of EXTRA) if (fs.existsSync(as)) problems.push(`${shown(as)} would stand in place of ${shown(from)}: a test file may not have the probe's name`);
   const seen = new Map(); // file -> the chain of imports that reached it
   const queue = tests.map((file) => [file, [file]]);
@@ -179,16 +207,14 @@ function main() {
       else if (target.startsWith(CONTRACTS) && !target.startsWith(ALLOWED[0])) problems.push(`a contract's source is imported: ${via}`);
       else if (!target.startsWith(TEST) && !ALLOWED.some((dir) => target.startsWith(dir))) problems.push(`an import from outside the test folder, the vendored libraries and contracts/interfaces: ${via}`);
       else if (!fs.existsSync(target)) problems.push(`an import that does not exist: ${via}`);
-      // No link is followed. solc resolves a linked file's own imports from the link's folder, the file's real
-      // folder is another, and a check that walked on from either would be reading one of two programs.
+      // Not read: solc resolves a linked file's own imports from the link's folder, the file's real folder is
+      // another, and a check that walked on from either would be reading one of two programs.
       else if (fs.realpathSync(target) !== target) problems.push(`an import through a symbolic link: ${via}`);
       else queue.push([target, [...chain, target]]);
     }
   }
   console.log(`${tests.length} files under ${shown(TEST)}, ${seen.size} files with everything they import`);
-  for (const p of problems) console.log(`PROBLEM: ${p}`);
-  console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : "OK: no test imports a contract's source, and none has a spelling this check refuses");
-  return problems.length ? 1 : 0;
+  return report();
 }
 
 try {

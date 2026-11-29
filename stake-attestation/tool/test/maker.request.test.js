@@ -193,6 +193,11 @@ test('the scan\'s sign-in is held the same way: a challenge for another listing 
   assert.ok(Date.now() - at < 3500, `${Date.now() - at} ms`);
   api.scanDelayMs = 0;
   assert.equal((await makerOf(w, api, { signer: signer2 }).request({ listingDir: dir2, acknowledge: true })).scan, 'saved');
+  // nor with a challenge in hand: here the clock passes the time given as the site answers it, before the signature
+  api.reset();
+  const now = () => Date.now() + (api.posts('/api/listings/challenge').length ? 3000 : 0);
+  await assert.rejects(makerOf(w, api, { signer: signer2, now }).request({ listingDir: await makeListingDir(w), acknowledge: true, wait: true, maxWaitMs: 2000 }), (e) => e.code === 'SITE_UNAVAILABLE' && /time given/.test(e.message));
+  assert.equal(signer2.signed.messages.length, 2, 'the request and the scan above, and nothing here');
 });
 
 test('a refused or failed request says the site\'s code and issues and changes nothing else: the folder can request again', async () => {

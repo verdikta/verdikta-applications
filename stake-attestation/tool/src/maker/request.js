@@ -96,9 +96,13 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
      * has what is left of it. `expired` on its error says the end of that time cut it short, which is the wait running
      * out; a call over its own time, or failing, is the site's.
      */
+    /** Throws once the time given is over: before each call, and just before the wallet signs anything. */
+    const inTime = () => {
+      if (wait && ctx.now() >= until) throw Object.assign(fail('SITE_UNAVAILABLE', 'The time given to wait is over.'), { expired: true });
+    };
     const call = async (name, o = {}, via = siteCall) => {
+      inTime();
       const left = until - ctx.now();
-      if (wait && left <= 0) throw Object.assign(fail('SITE_UNAVAILABLE', 'The time given to wait is over.'), { expired: true });
       try {
         return await via(ctx, name, { ...o, ...(wait ? { timeoutMs: left } : {}) });
       } catch (err) {
@@ -119,7 +123,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       const asked = await call('challenge', { body });
       if (asked.status === 400) return invalid(asked);
       if (asked.status !== 200) throw fail('SITE_REFUSED', `${codeOf(asked.json.error, `HTTP ${asked.status}`)}. Nothing was signed.`);
-      const auth = await signIn(ctx, asked.json, { action: LIST_ACTION, resource: `list-request:${digest}` });
+      const auth = await signIn(ctx, asked.json, { action: LIST_ACTION, resource: `list-request:${digest}`, hold: inTime });
       saveJson(ws, 'request.json', body);
       save(req = { digest, site: ctx.site, stage: 'signed', auth });
       await ctx.step('request:signed');
@@ -192,7 +196,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       let got = null;
       try {
         asked = await call('scanChallenge', { id: req.id });
-        if (asked.status === 200 && !(wait && ctx.now() >= until)) got = await call('scan', { id: req.id, body: await signIn(ctx, asked.json, { action: 'read-scan', resource: `listing:${req.id}` }) });
+        if (asked.status === 200) got = await call('scan', { id: req.id, body: await signIn(ctx, asked.json, { action: 'read-scan', resource: `listing:${req.id}`, hold: inTime }) });
       } catch (err) {
         if (!err.expired) throw err;
       }

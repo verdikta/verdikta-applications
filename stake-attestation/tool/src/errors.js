@@ -41,6 +41,7 @@ export const ERROR_TEXTS = Object.freeze({
   FILE_NOT_PRIVATE: 'A file or folder here is readable by someone else, is a link, or belongs to another user. Refused rather than repaired, since its contents may have been seen. On a Windows drive, mounted in WSL or not, every file reads this way: keep the folder on a Linux or macOS path.',
   FINDING_INVALID: 'finding.json would settle INVALID: fix it first. Nothing was sent.',
   FOLDER_BUSY: 'Another run of this tool holds this folder.',
+  FUND_ELSEWHERE: 'A fund() this folder signed was mined, and paid into another listing than this folder\'s: a replaced block gave that listing the id it names. Its escrow is in that listing, which this wallet can close to take it back. While the chain says so, nothing else is signed from this folder: list this version from a new folder.',
   FUND_REVERTED: 'The fund transaction paid nothing into the listing: it reverted, or its nonce went to another transaction. Run open again to see where the listing stands.',
   INPUTS_CHANGED: 'The claim files changed since this commit was prepared, and nothing has been signed. Restore them, or pass --restart to draw new keys for the new files.',
   INSUFFICIENT_FUNDS: 'This wallet cannot pay for this. Nothing was sent.',
@@ -111,6 +112,7 @@ export const ERROR_TEXTS = Object.freeze({
   WALLET_KEY_FILE: 'The wallet key file must be a regular file only you can read (0600 or 0400). A Windows drive, mounted in WSL or not, cannot give a file that mode: keep it on a Linux or macOS path.',
   WALLET_KEY_INVALID: 'The wallet key is not 32 bytes of hex.',
   WALLET_KEY_MISSING: 'This needs a wallet: VERDIKTA_WALLET_KEY in the environment, or --key-file <path>.',
+  ZERO_FEE_OPENING: 'The listing fee is 0, and at 0 the contract cannot tell an opening fund() from a top-up: a second one, sent after a replaced block, would be taken as more escrow. This tool opens a listing only at a fee above 0, where the contract refuses any second one; the site\'s listing page opens one at any fee. Nothing was signed or sent.',
 });
 
 const EXIT = Object.freeze({ USAGE: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4 });

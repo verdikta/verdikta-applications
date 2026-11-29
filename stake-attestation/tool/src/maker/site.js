@@ -99,10 +99,11 @@ export async function holdSiteToChain(ctx, { timeoutMs } = {}) {
 /**
  * Signs in for `action` on `resource`: the message is built here, and signed only if it is the challenge's.
  * @param {object} challenge - what the site answered: { nonce, issuedAt, expiresAt, message, ... }
+ * @param {() => void} [o.hold] - asked just before the wallet signs, with nothing awaited in between: it throws to stop it
  * @returns {Promise<{ nonce: string, signature: string }>} what the site takes as the sign-in
  * @throws {ToolError} SIGN_IN_MISMATCH, with nothing signed
  */
-export async function signIn(ctx, challenge, { action, resource }) {
+export async function signIn(ctx, challenge, { action, resource, hold }) {
   const c = challenge !== null && typeof challenge === 'object' ? challenge : {};
   const address = getAddress(await ctx.hunterAddress());
   if (typeof c.nonce !== 'string' || !NONCE.test(c.nonce) || [c.issuedAt, c.expiresAt].some((t) => typeof t !== 'string' || !TIME.test(t))) {
@@ -119,6 +120,7 @@ export async function signIn(ctx, challenge, { action, resource }) {
   if (other.length) throw fail('SIGN_IN_MISMATCH', `The challenge does not state this run's ${other.join(', ')}.`);
   const text = authMessageText({ action, resource, address, nonce: c.nonce, issuedAt: c.issuedAt, expiresAt: c.expiresAt });
   if (c.message !== text) throw fail('SIGN_IN_MISMATCH', 'The challenge\'s message is not the one its own fields make.');
+  hold?.();
   let signature;
   try {
     signature = await ctx.signer.signMessage(text);

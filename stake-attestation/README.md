@@ -1612,8 +1612,9 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      at most). The challenge must state that action, resource and address itself, and its `message` must be the same
      text. The wallet signs the tool's own text; anything else is `SIGN_IN_MISMATCH`, with nothing signed.
   3. The signed request is saved, then sent, and its id saved as soon as the site answers. `--wait` follows the build for
-     up to `--max-wait-ms` (15 minutes at most, the whole run's time: a look has what is left of it, and one whose wait
-     does not fit is not started); a build not over is exit 4, and a run again goes on from the saved id. A run that got no usable answer sends the
+     up to `--max-wait-ms` (15 minutes at most, the whole run's time, the chain's first answers included: a look has
+     what is left of it, and one whose wait does not fit is not started); a build not over is exit 4, and a run again
+     goes on from the saved id. A run that got no usable answer sends the
      same bytes with the same sign-in, which the site takes once: if it took them the first time, the tool says
      `REQUEST_NOT_TAKEN` and sends nothing new in that run. Only a definite no (a 4xx) forgets the signed request.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
@@ -1633,15 +1634,16 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
     Listed, and still storing every argument of this folder's `list()`. The fee must be the one the terms named
     (`FEE_CHANGED`), and it goes in as `expectedFeeWei`. A listing found Open is not paid. Nothing is signed while a
     transaction of the wallet is not mined (`WALLET_BUSY`, exit 4): it may be this payment, sent from elsewhere.
-  - Each transaction is signed once, at that nonce, and saved before it is sent. While a `fund()` is saved, its escrow is
-    the folder's: the terms show it, and another `--escrow` is `ESCROW_SIGNED`. Once it is let go (it reverted, or its
-    nonce went to another transaction), that escrow is the default and `--escrow` may name another.
+  - Each transaction is signed once, at that nonce, and saved before it is sent. A signed `fund()` is outstanding until
+    the chain has used its nonce (it was mined, or another transaction took the nonce); no node's view of a pool is
+    asked. While it is outstanding it stays saved and its escrow is the folder's: the terms show it, and another
+    `--escrow` is `ESCROW_SIGNED`. Once the chain has settled it, that escrow is the default and `--escrow` may name
+    another.
   - A run again reads the chain, never its own record, also after a block that held a transaction was replaced. Saved
-    bytes go out again if they are not mined, and only at the wallet's next nonce: ahead of it they stay saved
-    (`WALLET_BUSY`). A `fund()` goes out only while it is exactly the payment due (this listing, the fee due now, that
-    escrow). Any other is never sent: nothing new is signed while the node still holds it (`WALLET_BUSY`), and once it
-    does not, a new one is signed at the same nonce and the old hash is kept, so the folder can still say which opened
-    the listing.
+    bytes go out again only at the wallet's next nonce, as the chain had it at the block the listing was read at and
+    as it has it now: ahead of it they stay saved (`WALLET_BUSY`). A `fund()` goes out only while it is exactly the
+    payment due (this listing, the fee due now, that escrow). If it no longer is, another is signed in its place at
+    the same nonce and for the same escrow, so only one of the two can be mined, and the first one's hash is kept.
   - The result names a transaction of the folder's only for what its receipt shows it did: `Listed` for its `list()`,
     `Opened` for its `fund()` (one mined on an open listing is a top-up, and is said as that). A listing closed before
     it was ever opened is `LISTING_CHANGED`.

@@ -78,9 +78,10 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      it: the site must name this chain and contract, the wallet signs only a sign-in message this
                      tool has built itself, the signed request is saved before it is sent, and the answer is saved:
                      the validation report, both archive CIDs, the arguments of list() and the baseline scan.
-                     --wait follows the build for up to --max-wait-ms (15 minutes at most); a build not over yet is
-                     exit 4, and a run again goes on from the saved id. A refused or failed request is said by the
-                     site's code and issues, exit 1, and the folder can ask again
+                     --wait follows the build for up to --max-wait-ms (15 minutes at most; it is the whole run's
+                     time, the chain's first answers included); a build not over yet is exit 4, and a run again
+                     goes on from the saved id. A refused or failed request is said by the site's code and issues,
+                     exit 1, and the folder can ask again
                        maker open <listing-dir> [--yes] [--escrow <eth>]
                      sends list() and the opening fund(). It refuses unless the saved arguments of list() are the
                      draft's, the disclosure key above all. It prints the terms, the listing fee read now, the

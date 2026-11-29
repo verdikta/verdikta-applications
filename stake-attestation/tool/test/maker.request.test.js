@@ -6,6 +6,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { authMessageText } from '@verdikta/stake-attestation-shared/auth-message';
 
@@ -306,7 +307,7 @@ test('a build that is not over ends with the tool\'s still-pending code; a run a
   assert.ok(fs.readFileSync(stateFile(dir)).equals(under));
   api.invalid = null;
   writeDraft(dir, draft);
-  const waited = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 30 });
+  const waited = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 300 });
   assert.equal(waited.pending, true);
   // the wait is the run's whole time: a look whose wait does not fit in what is left is not started
   const looks = () => api.calls.filter((c) => c.method === 'GET' && c.route.startsWith('/api/listings/')).length;
@@ -324,9 +325,18 @@ test('a build that is not over ends with the tool\'s still-pending code; a run a
   assert.equal((await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 400 })).pending, true);
   assert.ok(Date.now() - held < 2500, `${Date.now() - held} ms`);
   api.statusDelayMs = 0;
-  const cli = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--max-wait-ms', '20'], { extra: makerEnv(w, api) });
+  // nor an RPC that is slow: from the command line the wait's time starts before the chain is asked anything
+  const slowRpc = http.createServer((req, res) => { req.resume(); setTimeout(() => res.end('{}'), 5000); });
+  await new Promise((r) => { slowRpc.listen(0, '127.0.0.1', r); });
+  const asked = Date.now();
+  const late = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--max-wait-ms', '400'], { extra: { ...makerEnv(w, api), VERDIKTA_RPC_URL: `http://127.0.0.1:${slowRpc.address().port}` } });
+  slowRpc.closeAllConnections();
+  slowRpc.close();
+  assert.match(late.stderr, /^verdikta-attest: RPC_UNAVAILABLE: /);
+  assert.ok(Date.now() - asked < 3500, `${Date.now() - asked} ms`);
+  const cli = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--max-wait-ms', '2000'], { extra: makerEnv(w, api) });
   assert.equal(cli.code, 4, cli.stderr);
-  assert.match(cli.stdout, /: (building|pending)\.\nThe build is not over/);
+  assert.match(cli.stdout, /: building\.\nThe build is not over/);
   // the site forgets the listing (its listings are in memory): the tool says so, and the folder can request again
   const lost = readState(dir).request.id;
   api.listings.delete(lost);

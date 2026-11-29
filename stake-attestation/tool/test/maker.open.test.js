@@ -262,15 +262,26 @@ test('a fund() signed before a stop is said by its own bytes, and what a replace
   assert.deepEqual([anew.state, anew.escrowWei, anew.listTx, anew.fundTx, signer.signed.transactions.length, (await chain()).listings], ['Open', THREE, r.listTx, r.fundTx, 0, before_.listings + 1n]);
 });
 
-test('a listing closed before it was ever opened is not taken for an opening, and a saved fund() is never sent ahead of its nonce or forgotten while it may still be mined', async () => {
+/** Sets the contract's listing fee in its storage, with no transaction: the pool and the wallet's nonce are as they were. */
+async function feeSetter() {
+  const at = (n) => w.rpc('eth_getStorageAt', [w.address, ethers.toQuantity(n), 'latest']);
+  const slots = [];
+  for (let n = 0; n < 40; n += 1) if (BigInt(await at(n)) === LISTING_FEE_WEI) slots.push(n);
+  assert.equal(slots.length, 1, 'the listing fee, found in the contract\'s storage');
+  return (wei) => w.rpc('hardhat_setStorageAt', [w.address, ethers.toQuantity(slots[0]), ethers.toBeHex(wei, 32)]);
+}
+/** The world's chain through a provider whose requests `on` sees first; it may answer one itself. */
+const hooked = (on) => new ethers.BrowserProvider({ request: async (call) => (await on(call)) ?? w.hre.network.provider.request(call) }, 31337, { cacheTimeout: -1, staticNetwork: true });
+
+test('a listing closed before it was ever opened is not taken for an opening, and a saved fund() goes out only at the wallet\'s next nonce', async () => {
+  const setFee = await feeSetter();
   const dir = await readyDir();
   await assert.rejects(makerOf(w, api, { onStep: stopAt('open:listed') }).open({ listingDir: dir, acknowledge: true }), /stop/);
   await (await w.sa.connect(w.maker).close(await w.sa.listingCount())).wait();
   await assert.rejects(makerOf(w, api).open({ listingDir: dir, acknowledge: true }), (e) => e.code === 'LISTING_CHANGED' && e.message.includes('Closed'));
 
   // A listing fee of 0. A transaction of the wallet's that came before the saved fund() is taken back by a replaced
-  // block, so the fund() is signed one nonce ahead: it is held back, and the wallet's own opening from elsewhere at
-  // the freed nonce is the only payment.
+  // block, so the fund() is signed one nonce ahead of the wallet's next.
   await (await w.sa.setListingFee(0n)).wait();
   try {
     const dir2 = await readyDir();
@@ -280,70 +291,99 @@ test('a listing closed before it was ever opened is not taken for an opening, an
     await (await w.maker.sendTransaction({ to: w.maker.address, value: 0n })).wait();
     await assert.rejects(makerOf(w, api, { onStep: stopAt('open:fund-signed') }).open({ listingDir: dir2, acknowledge: true }), /stop/);
     await w.rpc('evm_revert', [before_]);
-    await w.rpc('evm_setAutomine', [false]);
-    await assert.rejects(makerOf(w, api).open({ listingDir: dir2, acknowledge: true }), (e) => e.code === 'WALLET_BUSY' && e.message.includes('nonce'));
-    await w.sa.connect(w.maker).fund(id, 0n, { value: TOP });
-    await w.mine(2);
-    assert.equal((await w.sa.getListing(id)).escrowWei, TOP, 'paid once');
+    // while it is ahead, no other is signed in its place either, whatever the fee has become
+    await setFee(LISTING_FEE_WEI);
+    const signer = recordingSigner(w);
+    await assert.rejects(makerOf(w, api, { signer }).open({ listingDir: dir2, acknowledge: true }), (e) => e.code === 'WALLET_BUSY' && e.message.includes('nonce'));
+    assert.deepEqual(signer.signed.transactions, []);
+    await setFee(0n);
+    // The wallet's own opening, from elsewhere, is mined at the freed nonce just after this run has read the listing
+    // and the wallet's nonce at one block, and before it reads the nonce again: the saved fund() is the wallet's
+    // next by the later read alone, and it is not sent.
+    const sent = [];
+    let armed = true;
+    const provider = hooked(async (call) => {
+      if (call.method === 'eth_sendRawTransaction') sent.push(call.params[0]);
+      if (armed && call.method === 'eth_getTransactionCount' && /^0x/.test(call.params[1])) {
+        armed = false;
+        await (await w.sa.connect(w.maker).fund(id, 0n, { value: TOP })).wait();
+      }
+      return null;
+    });
+    await assert.rejects(makerOf(w, api, { provider }).open({ listingDir: dir2, acknowledge: true }), (e) => e.code === 'WALLET_BUSY');
+    assert.deepEqual([sent, (await w.sa.getListing(id)).escrowWei], [[], TOP], 'nothing was sent, and the listing was paid once');
     // Had those bytes been sent all the same (here the test sends them, as a pool the tool never asked could), the
     // contract takes them as a top-up: mined, and not the opening, so the folder does not name them as the payment.
-    await w.rpc('evm_setAutomine', [true]);
     await w.rpc('eth_sendRawTransaction', [readState(dir2).open.fundTx.raw]);
     const notices = [];
     const topped = await makerOf(w, api, { onNotice: (t) => notices.push(t) }).open({ listingDir: dir2, acknowledge: true });
     assert.deepEqual([topped.state, topped.fundTx, topped.escrowWei], ['Open', null, 2n * TOP]);
     assert.match(notices.join('\n'), /took it as a top-up/);
   } finally {
-    await w.rpc('evm_setAutomine', [true]);
-    await (await w.sa.setListingFee(LISTING_FEE_WEI)).wait();
+    await setFee(LISTING_FEE_WEI);
   }
+});
 
-  // A fund() that is in the pool when the fee changes is not the payment due any more, and may still be mined: the
-  // folder keeps it and signs nothing; the fee back as it was, the terms are its own again, and it is the payment.
-  const dir3 = await readyDir();
-  await assert.rejects(makerOf(w, api, { onStep: stopAt('open:listed') }).open({ listingDir: dir3, acknowledge: true }), /stop/);
-  const slot = (await Promise.all([...Array(40).keys()].map(async (n) => [n, BigInt(await w.rpc('eth_getStorageAt', [w.address, ethers.toQuantity(n), 'latest']))]))).filter(([, v]) => v === LISTING_FEE_WEI).map(([n]) => n);
-  assert.equal(slot.length, 1, 'the contract\'s listing fee, found in its storage');
-  const setFee = (wei) => w.rpc('hardhat_setStorageAt', [w.address, ethers.toQuantity(slot[0]), ethers.toBeHex(wei, 32)]);
+test('a fund() that is no longer the payment due stays saved until the chain has used its nonce: another is signed at that nonce, for the same escrow, and the folder says which opened the listing', async () => {
+  const THREE = 3n * 10n ** 18n;
+  const setFee = await feeSetter();
+  const dir = await readyDir();
+  await assert.rejects(makerOf(w, api, { onStep: stopAt('open:listed') }).open({ listingDir: dir, acknowledge: true }), /stop/);
   await w.rpc('evm_setAutomine', [false]);
   try {
-    await assert.rejects(makerOf(w, api, { waitMs: 30 }).open({ listingDir: dir3, acknowledge: true, escrowWei: 3n * 10n ** 18n }), (e) => e.code === 'TX_PENDING');
-    const saved = readState(dir3).open.fundTx.hash;
+    // a 3 ETH fund() in the pool, and the fee changes: it is not the payment due, and may still be mined
+    await assert.rejects(makerOf(w, api, { waitMs: 30 }).open({ listingDir: dir, acknowledge: true, escrowWei: THREE }), (e) => e.code === 'TX_PENDING');
+    const first = readState(dir).open.fundTx;
     await setFee(2n * LISTING_FEE_WEI);
-    for (const acknowledge of [false, true]) await assert.rejects(makerOf(w, api).open({ listingDir: dir3, acknowledge }), (e) => e.code === 'WALLET_BUSY' && e.message.includes(saved));
-    assert.equal(readState(dir3).open.fundTx.hash, saved, 'the record is kept');
-    await setFee(LISTING_FEE_WEI);
     const notices = [];
-    await assert.rejects(makerOf(w, api, { onNotice: (t) => notices.push(t) }).open({ listingDir: dir3 }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
-    assert.match(notices.join('\n'), /Escrow: 3\.0 ETH/);
-    // Through a node that does not hold it, with the fee changed again, the record lets the bytes go and keeps the
-    // hash: when that transaction opens the listing after all, the folder names it.
-    await setFee(2n * LISTING_FEE_WEI);
-    const request = async (call) => (call.method === 'eth_getTransactionByHash' ? null : w.hre.network.provider.request(call));
-    const elsewhere = new ethers.BrowserProvider({ request }, 31337, { cacheTimeout: -1, staticNetwork: true });
-    await assert.rejects(makerOf(w, api, { provider: elsewhere }).open({ listingDir: dir3 }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
-    assert.deepEqual([readState(dir3).open.fundTx, readState(dir3).open.retired.map((x) => x.hash)], [null, [saved]]);
+    await assert.rejects(makerOf(w, api, { onNotice: (t) => notices.push(t) }).open({ listingDir: dir }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
+    assert.match(notices.join('\n'), /Escrow: 3\.0 ETH[^]*Total this sends: 3\.02 ETH[^]*is not the payment due now[^]*at the same nonce and for the same escrow/);
+    assert.equal(readState(dir).open.fundTx.hash, first.hash, 'a run without --yes leaves it saved');
+    await assert.rejects(makerOf(w, api).open({ listingDir: dir, acknowledge: true, escrowWei: TOP }), (e) => e.code === 'ESCROW_SIGNED');
+    // with --yes another is signed in its place: the same nonce, the same escrow, the fee due now
+    const signer = recordingSigner(w);
+    await assert.rejects(makerOf(w, api, { signer, waitMs: 30 }).open({ listingDir: dir, acknowledge: true }), (e) => e.code === 'TX_PENDING');
+    assert.deepEqual(signer.signed.transactions.map((t) => [t.nonce, t.value]), [[first.nonce, 2n * LISTING_FEE_WEI + THREE]]);
+    assert.deepEqual(readState(dir).open.retired.map((x) => x.hash), [first.hash]);
+    // the fee back as it was, the first one is mined and opens the listing: the folder names it, with its fee
     await setFee(LISTING_FEE_WEI);
     await w.mine();
-    const done = await makerOf(w, api).open({ listingDir: dir3, acknowledge: true });
-    assert.deepEqual([done.state, done.fundTx, done.feeWei, done.escrowWei], ['Open', saved, LISTING_FEE_WEI, 3n * 10n ** 18n]);
+    await w.rpc('evm_setAutomine', [true]);
+    const done = await makerOf(w, api, { signer }).open({ listingDir: dir, acknowledge: true });
+    assert.deepEqual([done.state, done.fundTx, done.feeWei, done.escrowWei, signer.signed.transactions.length], ['Open', first.hash, LISTING_FEE_WEI, THREE, 1]);
 
-    // A fund() that was mined and reverted is over: its escrow is no longer the folder's only one.
-    await w.rpc('evm_setAutomine', [true]);
-    const dir4 = await readyDir();
-    await assert.rejects(makerOf(w, api, { onStep: stopAt('open:listed') }).open({ listingDir: dir4, acknowledge: true }), /stop/);
+    // A fund() that was mined and reverted is settled: the run again says so and goes on, with another escrow if
+    // --escrow names one, on the first retry.
+    const dir2 = await readyDir();
+    await assert.rejects(makerOf(w, api, { onStep: stopAt('open:listed') }).open({ listingDir: dir2, acknowledge: true }), /stop/);
     await w.rpc('evm_setAutomine', [false]);
-    await assert.rejects(makerOf(w, api, { waitMs: 30 }).open({ listingDir: dir4, acknowledge: true, escrowWei: 3n * 10n ** 18n }), (e) => e.code === 'TX_PENDING');
+    await assert.rejects(makerOf(w, api, { waitMs: 30 }).open({ listingDir: dir2, acknowledge: true, escrowWei: THREE }), (e) => e.code === 'TX_PENDING');
     await setFee(2n * LISTING_FEE_WEI);
     await w.mine();
     await setFee(LISTING_FEE_WEI);
     await w.rpc('evm_setAutomine', [true]);
-    await assert.rejects(makerOf(w, api).open({ listingDir: dir4, acknowledge: true }), (e) => e.code === 'FUND_REVERTED');
-    const smaller = await makerOf(w, api).open({ listingDir: dir4, acknowledge: true, escrowWei: TOP });
+    const said = [];
+    const smaller = await makerOf(w, api, { onNotice: (t) => said.push(t) }).open({ listingDir: dir2, acknowledge: true, escrowWei: TOP });
     assert.deepEqual([smaller.state, smaller.escrowWei], ['Open', TOP]);
+    assert.match(said.join('\n'), /reverted: it paid nothing/);
   } finally {
     await w.rpc('evm_setAutomine', [true]);
+    await setFee(LISTING_FEE_WEI);
   }
+});
+
+test('the listing is read at the block that holds the payment: a node that still answers the block before it does not turn an opening into a failure', async () => {
+  const dir = await readyDir();
+  await assert.rejects(makerOf(w, api, { onStep: stopAt('open:listed') }).open({ listingDir: dir, acknowledge: true }), /stop/);
+  // once the fund() is sent, this node's "latest" is one block behind for every call
+  let lag = false;
+  const provider = hooked(async (call) => {
+    if (call.method === 'eth_sendRawTransaction') lag = true;
+    else if (lag && call.method === 'eth_call' && call.params[1] === 'latest') return w.hre.network.provider.request({ method: 'eth_call', params: [call.params[0], ethers.toQuantity((await w.provider.getBlockNumber()) - 1)] });
+    return null;
+  });
+  const r = await makerOf(w, api, { provider }).open({ listingDir: dir, acknowledge: true });
+  assert.deepEqual([r.state, r.fundTx, r.escrowWei], ['Open', readState(dir).open.fundTx.hash, TOP]);
 });
 
 test('a listing of this version that does not store this folder\'s arguments is never taken for the folder\'s own, and nothing is signed while the wallet has a transaction pending', async () => {

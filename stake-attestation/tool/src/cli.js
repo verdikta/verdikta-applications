@@ -350,8 +350,8 @@ async function dispatch(verb, args, io, env, write) {
     contractOf(options, env);
     return { provider: await chainProvider(options, env, timeoutMs), contract: contractOf(options, env) };
   };
-  const walletOptions = async () => {
-    const { provider, contract } = await chainOptions();
+  const walletOptions = async (timeoutMs) => {
+    const { provider, contract } = await chainOptions(timeoutMs);
     const key = walletKey(options, env);
     scrub.add(key);
     delete env.VERDIKTA_WALLET_KEY;
@@ -470,8 +470,12 @@ async function dispatch(verb, args, io, env, write) {
         const site = siteUrl(given['--site'] ?? env.VERDIKTA_SITE_URL);
         // the folder's own check comes before the chain is asked anything: a draft with another key goes nowhere
         createMaker({ scrub }).checkDraft({ listingDir });
-        const maker = createMaker({ ...shared, ...(await walletOptions()), site });
-        const r = await maker.request({ listingDir, acknowledge, wait: given['--wait'] === true, maxWaitMs: given['--max-wait-ms'] === undefined ? REQUEST_WAIT_MAX_MS : Number(given['--max-wait-ms']) });
+        // A wait's time starts here, as status --wait's does: the chain's first answers are part of it.
+        const wait = given['--wait'] === true;
+        const started = Date.now();
+        const limit = Math.min(REQUEST_WAIT_MAX_MS, given['--max-wait-ms'] === undefined ? REQUEST_WAIT_MAX_MS : Number(given['--max-wait-ms']));
+        const maker = createMaker({ ...shared, ...(await walletOptions(wait ? limit : undefined)), site });
+        const r = await maker.request({ listingDir, acknowledge, wait, maxWaitMs: Math.max(0, limit - (Date.now() - started)) });
         if (json) write(io.stdout, asJson(r));
         else printRequest(out, r);
         // a build that is not over is the tool's "still pending"; a draft or a build the site refused is a refusal

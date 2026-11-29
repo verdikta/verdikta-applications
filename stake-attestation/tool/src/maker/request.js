@@ -16,6 +16,7 @@
 //     request of another draft can replace it or take its files with it.
 //
 // The baseline scan is the maker's alone: the site hands it out for a second sign-in, read-scan, held the same way.
+import { within } from '../context.js';
 import { fail } from '../errors.js';
 import { heldDraft, loadListingState, readSaved, requestBody, requestDigest, saveJson } from './folder.js';
 import { CALL_TIMEOUT_MS, codeOf, holdSiteToChain, signIn, siteCall } from './site.js';
@@ -48,12 +49,14 @@ const requestNotice = (ctx, body, key) => [
 ].join('\n');
 
 export async function runRequest(ctx, { listingDir, acknowledge = false, wait = false, maxWaitMs = REQUEST_WAIT_MAX_MS }) {
+  // with `wait`, the time given is the whole run's, from here: the chain's answers are part of it
+  const until = ctx.now() + Math.min(REQUEST_WAIT_MAX_MS, maxWaitMs);
   const maker = await ctx.hunterAddress();
   const { ws, key, draft } = heldDraft(ctx, listingDir);
-  await ctx.ensureChain();
+  if (wait) await within(ctx.ensureChain(), Math.max(1, until - ctx.now()), () => fail('RPC_UNAVAILABLE', 'The time given to wait is over.'));
+  else await ctx.ensureChain();
   const body = requestBody(draft, maker);
   const digest = requestDigest(body);
-  const started = ctx.now();
 
   return ws.withLock(async () => {
     const state = loadListingState(ctx, ws, maker);
@@ -90,12 +93,13 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     }
     // Every run that goes on from here signs or sends something: first, the site is this deployment's. A run that
     // only follows a build it has already sent has its wait for this too.
-    const until = started + Math.min(REQUEST_WAIT_MAX_MS, maxWaitMs);
     const following = wait && req?.stage === 'sent';
+    const left = until - ctx.now();
     try {
-      await holdSiteToChain(ctx, following ? { timeoutMs: Math.max(1, until - ctx.now()) } : {});
+      await holdSiteToChain(ctx, following ? { timeoutMs: Math.max(1, left) } : {});
     } catch (err) {
-      if (following && err.timedOut) return result(last, { pending: true });
+      // only a read the end of the wait cut short is the wait running out; one over the call's own time is the site's
+      if (following && err.timedOut && left < CALL_TIMEOUT_MS) return result(last, { pending: true });
       throw err;
     }
 

@@ -28,3 +28,9 @@ export const REVEAL_STEPS = Object.freeze([
   'reveal:mined',
   'reveal:saved',
 ]);
+
+/** The maker's two long flows (node P50; src/maker/request.js and open.js): what is saved is saved before each. */
+export const MAKER_STEPS = Object.freeze({
+  request: Object.freeze(['request:signed', 'request:sent', 'request:ready', 'request:scan-saved']),
+  open: Object.freeze(['open:list-signed', 'open:list-sent', 'open:listed', 'open:fund-signed', 'open:fund-sent', 'open:opened']),
+});

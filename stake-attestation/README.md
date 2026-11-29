@@ -70,7 +70,7 @@ node stake-attestation/shared/bin/check-forbidden-words.js stake-attestation .gi
 | `onchain/` | Hardhat (solc 0.8.23, gas reporter, solidity-coverage, contract sizer), `StakeAttestation` (listings, P2a; claims up to the request, P2b; finalize and settlement, P2c; disputes and failed rounds, P2d; late claims and the record, P2e; the narrow INVALID and the confirmation, P17; the hunter's appeal, P16) with its linked libraries `ClaimLogic` and `RecordLogic`, `StakeAttestationLens` and `EvaluationWallet`, the `IVerdiktaAggregator` interface, the mock aggregator and the deploy scripts. | `npx hardhat test`, `npm run coverage:check`, `npx hardhat size-contracts` |
 | `server/` | Express API, port 5009: the listing flow (P4a) runs the builder, builds the listing and dispute archives, pins them and returns the arguments of `list()`; the baseline scan between listing and open, its findings served to the maker's wallet only (P4b2); the indexer, keeper, listing feed, record mirror, labels and badge (P4b1) over one deployment; the project's proof, refused listing attempts counted by reason, what counts on the record, the fork label (P8, P9). | `npm test`, `npm run test:builder`, `npm run abi` |
 | `client/` | Vite + React site, port 5176: the maker's listing flow, the disclosure key made in the browser, and decrypt-and-check (P6a); the record page, the badge embed, the feed, the maker's release, roll forward and dispute, pending evaluations watched, the baseline scan read (P6b); a top-up, renew, close and withdraw on a listing's page. | `npm test`, `npx playwright test` |
-| `tool/` | `verdikta-attest`, the hunter's CLI and the library it wraps (P5): `check`, `commit`, `reveal`, `status`, `claim`, and `appeal` (P18). See "The hunter tool". | `npm test` |
+| `tool/` | `verdikta-attest`, the hunter's CLI and the library it wraps (P5): `check`, `commit`, `reveal`, `status`, `claim`, and `appeal` (P18); and a maker's listing verbs under `maker` (P50): `keygen`, `request`, `open`. See "The hunter tool". | `npm test` |
 | `shared/` | Code shared by the packages (the banned-words helper, the rules of the project's proof, the warning every listing page carries, "did the builder sign this listing") and the app's repository checks. | `npm test` |
 | `builder/` | `verdikta-build-env`, the environment builder (P3a): builds and pushes a listing's env image, checks a contract's verified source, validates the listing on the arbiters' code-runner and signs `attestation.json`; the baseline scan, for the maker only (P3b); `verdikta-control-check`, what git says about a listing's repository (P8); the listing's proof, refused before anything is built (P9). The reusable workflow that runs it is `.github/workflows/stake-attestation-builder.yml`. | `npm test`, `npm run test:docker` |
 | `e2e/` | The scripted local end-to-end round (P7): every piece together, with nothing live. See "The local round". | `npm test`, `npm run round` |
@@ -1328,7 +1328,8 @@ real contract cannot produce is not added to the mock.
 
 `tool/` (node P5) is the hunter's side of a claim, a CLI and a library (`createHunter`, `src/hunter.js`): the CLI only parses
 arguments and prints. Base Sepolia and local nodes only, for now: any other chain is refused. An agent that has only the
-site's URL learns all of this from the site's `/agents.txt` ("The client", **For agents**).
+site's URL learns all of this from the site's `/agents.txt` ("The client", **For agents**). The same tool has a maker's
+listing verbs, under one command word: "The maker's verbs", at the end of this section.
 
 A claim folder holds `finding.json`, `report.md`, `poc.patch` and optionally `fix.patch`.
 
@@ -1556,6 +1557,72 @@ the gateway after it, and a raw CID (`bafkrei…`) is recomputed. So a gateway t
 read-back through a local gateway proves less than one through a public one. Exit codes: 0 done, 1 refused or failed, 2 usage,
 3 `--yes` (or `--waive-appeal`) needed, 4 still pending (run the same command again), 5 `status --wait` on a claim whose round
 ended with no verdict.
+
+### The maker's verbs
+
+A maker lists a version on the site's pages, or with three verbs of the same tool (node P50, issue #255), so that an
+agent can do it. `maker` is one command word with verbs under it; the library's `createMaker` (`src/maker/index.js`) is
+what the CLI wraps. `request` and `open` need the wallet, `VERDIKTA_CONTRACT` and the RPC, as a hunter's verbs do;
+`request` also takes the site's address (`--site` or `VERDIKTA_SITE_URL`, the public site by default; https, or http on
+this machine).
+
+```bash
+verdikta-attest maker keygen ./listing                  # the disclosure key pair; prints its public half only
+# write ./listing/code_review.json: the draft, with the age recipient keygen printed as stake.disclosureKey
+verdikta-attest maker request ./listing                 # what it would sign and send; nothing is signed or sent
+verdikta-attest maker request ./listing --yes --wait    # sign in, send, follow the build; exit 4 while it runs: run it again
+verdikta-attest maker open ./listing                    # the terms, the live fee, the escrow, the total; nothing is sent
+verdikta-attest maker open ./listing --yes              # list(), then the opening fund()
+verdikta-attest maker open ./listing --yes --escrow 3   # the same, with more escrow than the top award
+```
+
+**The listing folder.** The maker writes the draft in it: `code_review.json` (what the listing API takes as `spec`) and,
+when the listing has them, `known_issues.json`, `allowlist.json` (the invited hunters' addresses) and
+`deployment_proof.json` (a contract listing's `{ signer, signature, creationTx? }`, passed on as it is: making that
+signature is not the tool's). The tool keeps its own files in `./listing/.verdikta-listing/`, mode 0700 with each file
+0600, as a claim folder's are kept (`src/workspace.js`): `disclosure-key.txt`, `state.json` (the request's id and stage,
+the listing's id, each transaction), `request.json`, `view.json` (the site's answer), `validation-report.json`,
+`list.json` (the arguments of `list()`) and `scan.json`. Back that folder up: the private half of the disclosure key is
+in it and nowhere else, and without it no proof a hunter discloses to the listing can be read.
+
+- **`maker keygen`** makes the pair with `@verdikta/common`'s `generateDisclosureKeyPair` and writes it in `age-keygen`'s
+  format, for its owner alone. A key that is there is never replaced (the file is made with a hard link, which fails
+  where a rename would overwrite), and a key file someone else can read is refused, not repaired. The private half is
+  never printed and never in `--json`, an error or another file; the public half is printed in both its forms.
+- **`maker request`** refuses a draft whose `stake.disclosureKey` is not the folder's key, naming both, before any network
+  call. Without `--yes` it says what it would sign and send, and exits 3. With it:
+  1. The site's `GET /api/status` must name the chain and the contract the tool is set to (`SITE_MISMATCH`).
+  2. It asks `POST /api/listings/challenge` and builds the sign-in message itself with the shared package's
+     `authMessageText`: the action `list-version`, the resource `list-request:<the SHA-256 of the request it is about to
+     send>`, its own address, and the challenge's nonce and times, once each has its form and the times are those of a
+     challenge made now (not expired, issued no more than five minutes ahead of this machine's clock, good for an hour
+     at most). It signs its own text, and only if the site's `message` is that same text: else `SIGN_IN_MISMATCH`.
+  3. The signed request is saved, then sent, and its id saved as soon as the site answers. `--wait` follows the build for
+     up to `--max-wait-ms` (15 minutes at most); a build not over is exit 4, and a run again goes on from the saved id.
+     A run that stopped before the answer arrived sends the same bytes with the same sign-in, which the site takes
+     once: if it took them the first time, the tool says `REQUEST_NOT_TAKEN` and sends nothing new in that run.
+  4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
+     (`read-scan` on `listing:<id>`, held the same way) and saves it. On a 400, `refused` or `error` it prints the
+     site's code and each issue, exits 1 and saves no request, so the folder can ask again.
+- **`maker open`** makes the listing page's checks, then sends `list()` and the opening `fund()`:
+  - The saved arguments of `list()` must be the draft's, by the rule the page uses: `listMismatches`, which moved to the
+    shared package (`shared/src/listMismatches.js`), one implementation for both. Windows the draft leaves out are
+    common's defaults, an award is read in either of common's two forms, and the disclosure key is compared as the
+    bytes `list()` stores. `LIST_MISMATCH` names what differs, on every run. The oracle settings and the two CIDs are
+    the site's: printed, not compared.
+  - It prints the terms, the listing fee read from the contract now, the escrow (the top award, or `--escrow`) and the
+    total; without `--yes` it signs and sends nothing, a saved transaction included.
+  - A version the wallet already lists (`activeListingOf`) is not listed again: `ALREADY_LISTED` names that listing.
+  - Before the payment the listing is read again, with `feeDue()` at the same block: still Listed, this wallet's, the
+    same artifact hash, top award and key. The fee must be the one the terms named (`FEE_CHANGED`), and it goes in as
+    `expectedFeeWei`. A listing found Open is not paid.
+  - Each transaction is signed once and saved before it is sent. A run again reads its receipt or sends those bytes at
+    that nonce, and signs a `fund()` anew only while the listing is still Listed.
+
+Not among these verbs: upkeep and claims, a contract listing's signature, a wallet that is not a key file, a contract
+wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API
+(`tool/test/helpers/listingApi.js`): its sign-in is the shared package's own, and `tool/test/maker.shapes.test.js` holds
+its routes and the fields of its answers to the server's source.
 
 ## The client
 

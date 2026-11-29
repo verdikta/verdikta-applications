@@ -9,6 +9,7 @@ import path from 'node:path';
 import { DISCLOSURE_KEY_NOTE, disclosureBytes32Of } from '@verdikta/stake-attestation-shared/disclosure-key';
 
 import { run } from '../src/cli.js';
+import { openWorkspace } from '../src/workspace.js';
 import { KEY_FILE, STATE_DIR, identityIn, otherFiles, stateFile } from './helpers/maker.js';
 import { codeReview, tmpDir } from './helpers/world.js';
 
@@ -46,7 +47,7 @@ test('maker keygen makes the pair: the private half in a file only its owner rea
   const secrets = codeReview.generateDisclosureSecrets();
   const sealed = codeReview.encryptForDisclosure(new Uint8Array(Buffer.from('a proof')), recipient, secrets);
   assert.equal(Buffer.from(codeReview.decryptDisclosure(sealed, identity)).toString(), 'a proof');
-  assert.deepEqual(res.asked, [], 'no wallet, chain or site is read');
+  for (const name of ['VERDIKTA_WALLET_KEY', 'VERDIKTA_RPC_URL', 'VERDIKTA_CONTRACT', 'VERDIKTA_SITE_URL']) assert.ok(!res.asked.includes(name), `${name} is not read: a key needs no wallet, chain or site`);
 });
 
 test('maker keygen --json prints the public half and the file\'s path, and nothing of the private half', async () => {
@@ -76,6 +77,13 @@ test('maker keygen refuses to replace a key that is there, and never widens or r
   assert.equal(mode(stateFile(dir, KEY_FILE)), 0o644, 'refused, not repaired');
   assert.ok(fs.readFileSync(stateFile(dir, KEY_FILE)).equals(before));
   assert.ok(!`${again.stderr}${widened.stderr}`.includes(identityIn(dir)));
+  // the write itself never replaces a file: two runs that both found no key cannot each write one
+  const ws = openWorkspace(tmpDir('sa-listing-'), STATE_DIR);
+  await ws.withLock(async () => {
+    ws.write(KEY_FILE, Buffer.from('first'), { exclusive: true });
+    assert.throws(() => ws.write(KEY_FILE, Buffer.from('second'), { exclusive: true }), (e) => e.code === 'FILE_EXISTS');
+    assert.equal(ws.read(KEY_FILE).toString(), 'first');
+  });
 });
 
 test('maker without a verb, with an unknown one, or with a flag its verb does not take is a usage error', async () => {

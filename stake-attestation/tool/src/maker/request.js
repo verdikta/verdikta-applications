@@ -1,0 +1,157 @@
+// maker request (node P50): the listing page's request, from a folder. The site builds the listing's environment and
+// signs it, which takes minutes to hours, and a process can stop anywhere on the way. The rules that make that
+// harmless:
+//
+//   - The draft's disclosure key is the folder's, or nothing is asked of anyone (folder.js holdDraftToKey).
+//   - Nothing is signed or sent without `acknowledge` (--yes): the run says what it would do, and stops.
+//   - Before anything is signed, the site's status names this tool's chain and contract, and the sign-in message is
+//     one the tool built itself (site.js).
+//   - The signed request is saved before it is sent, and its id as soon as the site answers. A run again sends those
+//     same bytes with that same sign-in, which the site takes once, or goes on from the saved id: one signature
+//     never starts two builds, and a draft with a request under way or ready gets no second one.
+//   - A request the site refuses, or a build that fails, is said by the site's code and issues, and the folder is as
+//     it was before: no request saved, so it can request again once the draft is changed.
+//
+// The baseline scan is the maker's alone: the site hands it out for a second sign-in, read-scan, held the same way.
+import { fail } from '../errors.js';
+import { holdDraftToKey, loadListingState, openListingFolder, readDraft, readFolderKey, readSaved, requestBody, requestDigest, saveJson } from './folder.js';
+import { codeOf, holdSiteToChain, signIn, siteCall } from './site.js';
+
+const LIST_ACTION = 'list-version';
+/** A ready listing's scan in one of these states has a document to read; in any other (not_run, skipped) there is none. */
+const SCAN_READABLE = Object.freeze(['done', 'error']);
+const ANSWER_FILES = Object.freeze(['view.json', 'validation-report.json', 'list.json', 'scan.json']);
+export const REQUEST_WAIT_MAX_MS = 15 * 60 * 1000;
+const POLL_MS = 5000;
+
+const text = (v) => (typeof v === 'string' ? v : '');
+/** An issue as the site wrote it, cut to what is printed: a code, where, and the site's sentence. */
+const issue = (i, where) => ({ code: codeOf(i?.code), path: text(where ?? i?.path), detail: text(i?.detail) });
+
+/** What a refusal or a failure says: the site's code, and each issue it names. */
+function refusalOf(view) {
+  if (view.status === 'error') return { code: codeOf(view.error?.code, 'ERROR'), issues: [issue(view.error, '')] };
+  const reported = Array.isArray(view.validationReport?.refusals) ? view.validationReport.refusals.map((r) => issue(r, text(r?.step))) : [];
+  const issues = view.refusal ? [issue(view.refusal, ''), ...reported] : reported;
+  return { code: issues[0]?.code ?? 'REFUSED', issues };
+}
+
+/** The request, said before it is signed: who asks, what for, where it goes. */
+const requestNotice = (ctx, body, key) => [
+  `This asks ${ctx.site} to build and sign a listing of ${text(body.spec.repo)} at ${text(body.spec.baseCommit)}, with ${body.maker} as its maker.`,
+  `Disclosure key: ${key.recipient} (${key.bytes32}), this folder's. Hunters encrypt their proofs to it.`,
+  `Invited hunters: ${body.allowlist.length || 'none, so every hunter may commit'}. Known issues: ${body.knownIssues?.length ?? 0}.`,
+  'It signs a sign-in message for this request with the wallet, and a second one to read the baseline scan. A sign-in message is not a transaction: it costs nothing and moves no funds. Nothing goes to the chain: maker open does that.',
+].join('\n');
+
+export async function runRequest(ctx, { listingDir, acknowledge = false, wait = false, maxWaitMs = REQUEST_WAIT_MAX_MS }) {
+  const maker = await ctx.hunterAddress();
+  const ws = openListingFolder(listingDir);
+  const key = readFolderKey(ctx, ws);
+  const draft = readDraft(listingDir);
+  holdDraftToKey(draft, key);
+  await ctx.ensureChain();
+  const body = requestBody(draft, maker);
+  const digest = requestDigest(body);
+  const started = ctx.now();
+
+  return ws.withLock(async () => {
+    const state = loadListingState(ctx, ws, maker);
+    const save = (request) => {
+      state.request = request;
+      ws.saveState(state);
+    };
+    let req = state.request;
+    if (req && req.site !== ctx.site) throw fail('STATE_MISMATCH', `Its request was sent to ${req.site}.`);
+    if (req && req.digest !== digest) {
+      if (state.open) throw fail('LISTING_SENT');
+      ctx.notice('The draft is not the one this folder\'s saved request was made for, so this is a new request: the saved one is left behind.');
+      req = null;
+    }
+    const result = (status, extra = {}) => ({ id: req?.id ?? null, site: ctx.site, maker, status: text(status), pending: false, ...extra });
+    const done = () => {
+      const view = readSaved(ws, 'view.json');
+      return result('ready', { artifactHash: view.artifactHash, listingCid: view.list.listingCid, disputeCid: view.list.disputeCid, report: view.validationReport?.status ?? null, scan: req.scan, findings: req.findings ?? null });
+    };
+    if (req?.stage === 'ready' && req.scan !== 'unread') return done();
+    if (!acknowledge) {
+      ctx.notice(req?.stage === 'ready' ? 'The listing is ready and saved. Its baseline scan is not read yet: that takes a sign-in message signed with the wallet, which costs nothing and moves no funds.' : requestNotice(ctx, body, key));
+      throw fail('NEEDS_ACKNOWLEDGEMENT');
+    }
+    // Every run that goes on from here signs or sends something: first, the site is this deployment's.
+    await holdSiteToChain(ctx);
+
+    // The request: signed here, or saved by a run that stopped before the site's answer reached the folder.
+    if (!req) {
+      const asked = await siteCall(ctx, 'challenge', { body });
+      // a draft the site will not build is said by its issues, before anything is signed
+      if (asked.status === 400) return result('invalid', { code: codeOf(asked.json.error), issues: (Array.isArray(asked.json.issues) ? asked.json.issues : []).map((i) => issue(i)) });
+      if (asked.status !== 200) throw fail('SITE_REFUSED', `${codeOf(asked.json.error, `HTTP ${asked.status}`)}. Nothing was signed.`);
+      const auth = await signIn(ctx, asked.json, { action: LIST_ACTION, resource: `list-request:${digest}` });
+      // an earlier request's answer, of another draft or refused since, is not this one's
+      for (const name of ANSWER_FILES) ws.remove(name);
+      saveJson(ws, 'request.json', body);
+      save(req = { digest, site: ctx.site, stage: 'signed', auth });
+      await ctx.step('request:signed');
+    }
+    if (req.stage === 'signed') {
+      // the saved bytes, not the draft read now: they are what the wallet signed for
+      const sent = await siteCall(ctx, 'submit', { body: { ...readSaved(ws, 'request.json'), auth: req.auth } });
+      if (sent.status !== 202 || !/^[0-9a-f]{32}$/.test(text(sent.json.id))) {
+        save(null);
+        if (sent.status === 401 || sent.status === 403) throw fail('REQUEST_NOT_TAKEN');
+        throw fail('SITE_REFUSED', `${codeOf(sent.json.error, `HTTP ${sent.status}`)}. Nothing was built: run request again.`);
+      }
+      save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id });
+      await ctx.step('request:sent');
+    }
+
+    // The build: followed by its id until it is over, or until this run's time is.
+    if (req.stage === 'sent') {
+      const until = started + (wait ? Math.min(REQUEST_WAIT_MAX_MS, maxWaitMs) : 0);
+      for (;;) {
+        const got = await siteCall(ctx, 'view', { id: req.id });
+        if (got.status === 404) {
+          save(null);
+          throw fail('LISTING_LOST', `Request ${req.id}.`);
+        }
+        if (got.status !== 200) throw fail('SITE_UNAVAILABLE', `${codeOf(got.json.error, `HTTP ${got.status}`)}.`);
+        const view = got.json;
+        if (view.status === 'refused' || view.status === 'error') {
+          const said = result(view.status, refusalOf(view));
+          save(null);
+          return said;
+        }
+        if (view.status === 'ready') {
+          if (!view.list || typeof view.list !== 'object' || String(view.maker).toLowerCase() !== maker.toLowerCase()) throw fail('SITE_UNAVAILABLE', 'Its ready listing has no arguments of list() for this wallet.');
+          saveJson(ws, 'view.json', view);
+          saveJson(ws, 'validation-report.json', view.validationReport ?? null);
+          saveJson(ws, 'list.json', view.list);
+          save(req = { ...req, stage: 'ready', scan: SCAN_READABLE.includes(view.scan?.status) ? 'unread' : text(view.scan?.status) || 'none' });
+          await ctx.step('request:ready');
+          break;
+        }
+        if (ctx.now() >= until) return result(view.status, { pending: true });
+        await ctx.sleep(ctx.pollMs ?? POLL_MS);
+      }
+    }
+
+    // The scan, for this wallet alone.
+    if (req.scan === 'unread') {
+      const asked = await siteCall(ctx, 'scanChallenge', { id: req.id });
+      if (asked.status === 404) {
+        // the site forgot the request (it keeps them in memory): the listing is saved here, and its scan is gone
+        save(req = { ...req, scan: 'lost' });
+        return done();
+      }
+      if (asked.status !== 200) throw fail('SITE_REFUSED', `${codeOf(asked.json.error, `HTTP ${asked.status}`)}. The listing is saved; its scan was not read.`);
+      const auth = await signIn(ctx, asked.json, { action: 'read-scan', resource: `listing:${req.id}` });
+      const got = await siteCall(ctx, 'scan', { id: req.id, body: auth });
+      if (got.status !== 200) throw fail('SITE_REFUSED', `${codeOf(got.json.error, `HTTP ${got.status}`)}. The listing is saved; its scan was not read.`);
+      saveJson(ws, 'scan.json', { status: got.json.status ?? null, scan: got.json.scan ?? null, error: got.json.error ?? null });
+      save(req = { ...req, scan: 'saved', findings: Array.isArray(got.json.scan?.findings) ? got.json.scan.findings.length : null });
+      await ctx.step('request:scan-saved');
+    }
+    return done();
+  });
+}

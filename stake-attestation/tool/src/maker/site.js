@@ -1,0 +1,111 @@
+// The site's API as the maker's verbs call it (node P50; server/src/app.js), and the wallet's sign-in.
+//
+// Two rules hold every call that leads to a signature. The site's GET /api/status must name the chain and the
+// contract this tool is set to, before anything is signed: a site of another deployment is refused. And the wallet
+// never signs text a site hands it. The tool builds the sign-in message itself, with the shared package's
+// authMessageText, from the action and the resource it means, its own address, and the challenge's nonce and times
+// once each is in its form and the times are those of a challenge made now. It signs its own text, and only if the
+// site's text is the same, byte for byte: a challenge that says anything else is refused, and nothing is signed.
+//
+// No error relays what a site answered beyond a code in the form the server writes codes in.
+import { getAddress, isAddress } from 'ethers';
+import { authMessageText } from '@verdikta/stake-attestation-shared/auth-message';
+
+import { within } from '../context.js';
+import { fail, ToolError } from '../errors.js';
+
+/** The public site the guide names (client/public/agents.txt): the default of --site and VERDIKTA_SITE_URL. */
+export const DEFAULT_SITE_URL = 'https://verifiers.verdikta.org';
+
+/** Every route the maker's verbs call, as the server declares them; test/maker.shapes.test.js holds each to it. */
+export const SITE_ROUTES = Object.freeze({
+  status: 'GET /api/status',
+  challenge: 'POST /api/listings/challenge',
+  submit: 'POST /api/listings',
+  view: 'GET /api/listings/:id',
+  scanChallenge: 'POST /api/listings/:id/scan/challenge',
+  scan: 'POST /api/listings/:id/scan',
+});
+
+const CALL_TIMEOUT_MS = 60_000;
+const CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+const NONCE = /^[0-9a-f]{32}$/;
+const TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+/** A challenge lives five minutes on the site as it ships; one that claims more than an hour is not one of its. */
+const MAX_LIFETIME_MS = 3600_000;
+/** How far this machine's clock may be behind the site's. */
+const MAX_CLOCK_SKEW_MS = 300_000;
+
+/** A code the site answered, if it has the form of one; else `otherwise`. Never the site's free text. */
+export const codeOf = (value, otherwise = 'UNNAMED') => (typeof value === 'string' && CODE.test(value) ? value : otherwise);
+
+/**
+ * One call. The answer's status and its JSON come back whatever the status, for the caller to read; a site that
+ * cannot be reached, is over its time, fails (5xx) or answers no JSON object is SITE_UNAVAILABLE.
+ * @param {keyof typeof SITE_ROUTES} name @param {{ id?: string, body?: object }} [o]
+ * @returns {Promise<{ status: number, json: object }>}
+ */
+export async function siteCall(ctx, name, { id, body } = {}) {
+  if (!ctx.site) throw fail('USAGE', 'This needs the site\'s address.');
+  const [method, route] = SITE_ROUTES[name].split(' ');
+  const url = `${String(ctx.site).replace(/\/+$/, '')}${route.replace(':id', encodeURIComponent(id ?? ''))}`;
+  try {
+    return await within((async () => {
+      const res = await ctx.fetch(url, {
+        method,
+        cache: 'no-store',
+        redirect: 'error',
+        ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) } : {}),
+      });
+      const json = await res.json();
+      if (res.status >= 500 && res.status !== 503) throw new Error('the site failed');
+      if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new Error('no JSON object');
+      return { status: res.status, json };
+    })(), CALL_TIMEOUT_MS, () => fail('SITE_UNAVAILABLE', 'It took too long.'));
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    throw fail('SITE_UNAVAILABLE');
+  }
+}
+
+/** Refuses a site that does not serve this tool's chain and contract. Called before anything is signed. */
+export async function holdSiteToChain(ctx) {
+  const { status, json } = await siteCall(ctx, 'status');
+  const chain = status === 200 && /^[0-9]{1,20}$/.test(String(json.chainId)) ? BigInt(json.chainId) : null;
+  const contract = status === 200 && typeof json.contract === 'string' && isAddress(json.contract) ? json.contract : null;
+  if (chain === ctx.chainId() && contract !== null && contract.toLowerCase() === ctx.contract.toLowerCase()) return;
+  const served = chain === null && contract === null ? `no deployment this tool can read (${codeOf(json.error, `HTTP ${status}`)})` : `chain ${chain ?? 'unnamed'}, contract ${contract ?? 'unnamed'}`;
+  throw fail('SITE_MISMATCH', `The site serves ${served}; this tool is set to chain ${ctx.chainId()}, contract ${ctx.contract}.`);
+}
+
+/**
+ * Signs in for `action` on `resource`: the message is built here, and signed only if it is the challenge's.
+ * @param {object} challenge - what the site answered: { nonce, issuedAt, expiresAt, message, ... }
+ * @returns {Promise<{ nonce: string, signature: string }>} what the site takes as the sign-in
+ * @throws {ToolError} SIGN_IN_MISMATCH, with nothing signed
+ */
+export async function signIn(ctx, challenge, { action, resource }) {
+  const c = challenge !== null && typeof challenge === 'object' ? challenge : {};
+  const address = getAddress(await ctx.hunterAddress());
+  if (typeof c.nonce !== 'string' || !NONCE.test(c.nonce) || [c.issuedAt, c.expiresAt].some((t) => typeof t !== 'string' || !TIME.test(t))) {
+    throw fail('SIGN_IN_MISMATCH', 'The challenge\'s nonce or its times are not in the form a challenge has.');
+  }
+  const issued = Date.parse(c.issuedAt);
+  const expires = Date.parse(c.expiresAt);
+  const now = ctx.now();
+  if (!(issued <= now + MAX_CLOCK_SKEW_MS && expires > now && expires > issued && expires - issued <= MAX_LIFETIME_MS)) {
+    throw fail('SIGN_IN_MISMATCH', `The challenge's times are not those of one made now: issued ${c.issuedAt}, expires ${c.expiresAt}.`);
+  }
+  const text = authMessageText({ action, resource, address, nonce: c.nonce, issuedAt: c.issuedAt, expiresAt: c.expiresAt });
+  if (c.message !== text) {
+    const other = [['action', action], ['resource', resource], ['address', address]].filter(([k, mine]) => c[k] !== undefined && c[k] !== mine).map(([k]) => k);
+    throw fail('SIGN_IN_MISMATCH', other.length ? `The challenge names another ${other.join(', another ')} than this run's.` : 'The challenge\'s message is not the one its own fields make.');
+  }
+  let signature;
+  try {
+    signature = await ctx.signer.signMessage(text);
+  } catch {
+    throw fail('INTERNAL', 'The sign-in message could not be signed.');
+  }
+  return { nonce: c.nonce, signature };
+}

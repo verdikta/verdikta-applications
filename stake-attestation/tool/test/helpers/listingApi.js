@@ -52,20 +52,15 @@ export async function startListingApi(w) {
       disclosureKey: { recipient: spec.stake.disclosureKey, bytes32: null },
       validationReport: null, run: null, error: null, archives: null, list: null, trust: null, devTrust: null,
     };
-    if (status === 'refused') {
-      out.scan = { status: 'not_run' };
-      out.validationReport = { kind: 'verdikta-listing-validation', status: 'refused', steps: [{ name: 'spec', status: 'ok' }, { name: 'build', status: 'refused' }], refusals: [{ step: 'build', code: 'BUILD_FAILED', detail: 'forge build exited 1' }] };
-    }
-    if (status === 'error') {
-      out.scan = { status: 'not_run' };
-      out.error = { code: 'PIN_FAILED', detail: 'the kubo backend failed' };
-    }
+    if (status === 'refused' || status === 'error') out.scan = { status: 'not_run' };
+    if (status === 'refused') out.validationReport = { kind: 'verdikta-listing-validation', status: 'refused', steps: [{ name: 'spec', status: 'ok' }, { name: 'build', status: 'refused' }], refusals: [{ step: 'build', code: 'BUILD_FAILED', detail: 'forge build exited 1' }] };
+    if (status === 'error') out.error = { code: 'PIN_FAILED', detail: 'the kubo backend failed' };
     if (status !== 'ready') return out;
     const built = { ...spec, env: { image: IMAGE, from: spec.env.from, platform: 'linux/amd64', unpackedBytes: 812000000 }, limits: LIMITS };
     const archives = buildArchives(built, w.builderKey, { knownIssues });
     const cids = { listing: w.ipfs.put(archives.listing), dispute: w.ipfs.put(archives.dispute) };
     const { params, knownIssueIds } = listParamsFor(built, { knownIssues, allowlist });
-    if (spec.artifact?.kind === 'contract') params.artifact = { kind: 1, repo: spec.repo, baseCommit: spec.baseCommit, chainId: BigInt(spec.artifact.chainId), addr: ethers.getAddress(spec.artifact.address) };
+    if (spec.artifact?.kind === 'contract') params.artifact = { kind: 1, repo: spec.repo, baseCommit: spec.baseCommit, chainId: BigInt(spec.artifact.chainId), addr: ethers.getAddress(spec.artifact.address.toLowerCase()) };
     return {
       ...out,
       scan: api.scanStatus === 'done' ? { status: 'done', finishedAt: job.at } : { status: api.scanStatus },
@@ -127,7 +122,13 @@ export async function startListingApi(w) {
       const body = text ? JSON.parse(text) : null;
       const route = new URL(req.url, 'http://x').pathname;
       api.calls.push({ method: req.method, route, body });
-      const [status, out] = answer(req.method, route, body);
+      let status = 500;
+      let out = { error: 'INTERNAL' };
+      try {
+        [status, out] = answer(req.method, route, body);
+      } catch (err) {
+        api.failed = err; // a fault of this stand-in: the test's own assertions then fail fast, and say why
+      }
       if (api.dropAnswer && req.method === 'POST' && route === '/api/listings') return res.destroy();
       res.writeHead(status, { 'content-type': 'application/json' });
       return res.end(JSON.stringify(out));

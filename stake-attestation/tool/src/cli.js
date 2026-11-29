@@ -1,9 +1,10 @@
-// verdikta-attest: the library (hunter.js) with arguments and printing. Secrets reach this process through the
+// verdikta-attest: the library (hunter.js, and maker/index.js for a maker's verbs) with arguments and printing. Secrets reach this process through the
 // environment or a private file, never argv. Everything written goes through a scrubber holding the live secrets,
 // and text from elsewhere loses its control characters. An error is printed by its code and fixed text; an unknown
 // one by its kind alone, since its message could quote anything.
 import fs from 'node:fs';
-import { FetchRequest, JsonRpcProvider, Network, Wallet, formatEther, isAddress } from 'ethers';
+import { FetchRequest, JsonRpcProvider, Network, Wallet, formatEther, isAddress, parseEther } from 'ethers';
+import { DISCLOSURE_KEY_NOTE } from '@verdikta/stake-attestation-shared/disclosure-key';
 import { STAKE_DOCUMENTS_NOTE } from '@verdikta/stake-attestation-shared/stake-documents';
 
 import { DEFAULT_RPC_URL } from './context.js';
@@ -11,6 +12,10 @@ import { fail, ToolError } from './errors.js';
 import { createHunter } from './hunter.js';
 import { withoutProofText } from './forecast.js';
 import { createPinner } from './ipfs.js';
+import { createMaker } from './maker/index.js';
+import { DRAFT_FILES, LISTING_STATE_DIR } from './maker/folder.js';
+import { REQUEST_WAIT_MAX_MS } from './maker/request.js';
+import { DEFAULT_SITE_URL } from './maker/site.js';
 import { forecastFooter, LATE_CLAIM_NOTE } from './notices.js';
 import { plainText, scrubber } from './secrets.js';
 import { settlementLines } from './settlement.js';
@@ -32,6 +37,17 @@ export const TAKES = Object.freeze({
   status: { flags: ['--wait'], values: ['--max-wait-ms'] },
   claim: { flags: ['--waive-appeal'], values: [] },
   appeal: { flags: ['--yes'], values: [] },
+  maker: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--site', '--escrow'] },
+});
+
+/**
+ * maker is one command word with verbs under it (node P50): each verb takes the flags and options of its own row here,
+ * and the `maker` row above is all of them together, which is what the parser reads a maker line against first.
+ */
+export const MAKER_VERBS = Object.freeze({
+  keygen: { flags: [], values: [] },
+  request: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--site'] },
+  open: { flags: ['--yes'], values: ['--escrow'] },
 });
 
 function usageError(text) {
@@ -151,6 +167,17 @@ function pinnerOf(env, scrub) {
   return createPinner({ backend, url: env.VERDIKTA_PIN_URL, token: env.VERDIKTA_PIN_TOKEN ?? null });
 }
 
+/** The site a maker's request goes to. It gets a signed sign-in and answers the maker's scan: https, or this machine. */
+function siteOf(value) {
+  let url = null;
+  try {
+    url = new URL(value ?? DEFAULT_SITE_URL);
+  } catch { /* below */ }
+  const local = url !== null && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url === null || url.username || url.password || !(url.protocol === 'https:' || (url.protocol === 'http:' && local))) throw usageError('the site is an https URL, or http on this machine: --site or VERDIKTA_SITE_URL');
+  return url.href.replace(/\/+$/, '');
+}
+
 const replacer = (_k, v) => (typeof v === 'bigint' ? v.toString() : v);
 const asJson = (value) => `${JSON.stringify(value, replacer, 2)}\n`;
 const eth = (wei) => `${formatEther(wei)} ETH`;
@@ -261,6 +288,38 @@ function printStatus(out, s) {
   if (s.next) out(s.next);
 }
 
+function printKeygen(out, r) {
+  out(`Disclosure key made for ${r.listingDir}.`);
+  out(`Its public half, as an age recipient: ${r.recipient}`);
+  out(`The same key as the bytes32 list() stores: ${r.bytes32}`);
+  out(DISCLOSURE_KEY_NOTE);
+  out(`Put the age recipient in the draft, ${DRAFT_FILES.spec}, as stake.disclosureKey: hunters encrypt their proofs to it.`);
+  out(`The private half is in ${r.keyFile}, a file only you can read. It was not printed, and it is nowhere else: back up ${LISTING_STATE_DIR}, since without it no proof disclosed to the listing can be read.`);
+}
+
+function printRequest(out, r) {
+  out(`Listing request${r.id ? ` ${r.id}` : ''} at ${r.site}: ${r.status}.`);
+  if (r.pending) {
+    out('The build is not over. Run the same command again: it goes on from the saved id, and sends no second request.');
+  } else if (r.status !== 'ready') {
+    for (const i of r.issues ?? []) out(`  ${i.code}${i.path ? ` ${i.path}` : ''}: ${i.detail}`);
+    out(`${r.status === 'invalid' ? 'The site refused the draft, before anything was signed' : 'Nothing was issued'}. No request is saved: change what it names, and run request again.`);
+  } else {
+    out(`Validation report: ${r.report} (${LISTING_STATE_DIR}/validation-report.json)`);
+    out(`Listing archive CID ${r.listingCid}`);
+    out(`Dispute archive CID ${r.disputeCid}`);
+    out(`Artifact hash ${r.artifactHash}`);
+    out(`The arguments of list() are saved (${LISTING_STATE_DIR}/list.json). maker open checks them against the draft before it sends anything.`);
+    out(r.scan === 'saved' ? `Baseline scan: read for this wallet, ${r.findings ?? 'an unknown number of'} findings (${LISTING_STATE_DIR}/scan.json). It is yours alone: the site shows it to nobody else.` : `Baseline scan: none to read (${r.scan}).`);
+  }
+}
+
+function printOpen(out, r) {
+  out(r.state === 'Open' ? `Listing ${r.listingId} is open until ${when(r.fundedUntil)}: escrow ${eth(r.escrowWei)}.` : `Listing ${r.listingId}: ${r.state}.`);
+  if (r.listTx) out(`list() transaction ${r.listTx}`);
+  if (r.fundTx) out(`fund() transaction ${r.fundTx}: listing fee ${eth(r.feeWei)}, and the escrow.`);
+}
+
 function claimTarget(positional) {
   const target = positional[0];
   if (target === undefined) throw usageError('this needs a claim folder or a claim id');
@@ -269,7 +328,7 @@ function claimTarget(positional) {
 
 async function dispatch(verb, args, io, env, write) {
   const { options, positional } = parseArgs(verb, args);
-  if (positional.length > 1) throw usageError('too many arguments');
+  if (positional.length > (verb === 'maker' ? 2 : 1)) throw usageError('too many arguments');
   const out = (text) => write(io.stdout, `${text}\n`);
   const json = options['--json'] === true;
   const scrub = write.scrub;
@@ -400,6 +459,41 @@ async function dispatch(verb, args, io, env, write) {
       }
       return 0;
     }
+    case 'maker': {
+      const [sub, listingDir] = positional;
+      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'], '--escrow': options['--escrow'] };
+      const verbs = Object.keys(MAKER_VERBS);
+      if (!Object.hasOwn(MAKER_VERBS, sub ?? '')) throw usageError(`maker needs a verb: ${verbs.slice(0, -1).join(', ')} or ${verbs.at(-1)}`);
+      for (const name of Object.keys(given)) {
+        if (given[name] !== undefined && !Object.values(MAKER_VERBS[sub]).flat().includes(name)) throw usageError(`maker ${sub} takes no ${name}`);
+      }
+      if (!listingDir) throw usageError(`maker ${sub} needs a listing folder`);
+      const acknowledge = given['--yes'] === true;
+      if (sub === 'keygen') {
+        // no wallet, chain or site: a key is made on this machine alone
+        const r = await createMaker().keygen({ listingDir });
+        if (json) write(io.stdout, asJson(r));
+        else printKeygen(out, r);
+        return 0;
+      }
+      if (sub === 'request') {
+        if (given['--max-wait-ms'] !== undefined && !/^[0-9]+$/.test(given['--max-wait-ms'])) throw usageError('--max-wait-ms is a number');
+        const site = siteOf(given['--site'] ?? env.VERDIKTA_SITE_URL);
+        const maker = createMaker({ ...shared, ...(await walletOptions()), site });
+        const r = await maker.request({ listingDir, acknowledge, wait: given['--wait'] === true, maxWaitMs: given['--max-wait-ms'] === undefined ? REQUEST_WAIT_MAX_MS : Number(given['--max-wait-ms']) });
+        if (json) write(io.stdout, asJson(r));
+        else printRequest(out, r);
+        // a build that is not over is the tool's "still pending"; a draft or a build the site refused is a refusal
+        if (r.pending) return 4;
+        return r.status === 'ready' ? 0 : 1;
+      }
+      if (given['--escrow'] !== undefined && !/^(0|[1-9][0-9]*)(\.[0-9]{1,18})?$/.test(given['--escrow'])) throw usageError('--escrow is an amount in ETH');
+      const maker = createMaker({ ...shared, ...(await walletOptions()) });
+      const r = await maker.open({ listingDir, acknowledge, escrowWei: given['--escrow'] === undefined ? null : parseEther(given['--escrow']) });
+      if (json) write(io.stdout, asJson(r));
+      else printOpen(out, r);
+      return 0;
+    }
     default:
       throw usageError(`unknown command '${verb}'`);
   }
@@ -408,6 +502,7 @@ async function dispatch(verb, args, io, env, write) {
 /**
  * Runs the CLI and returns its exit code: 0 on success, 1 refused or failed, 2 a usage error, 3 an acknowledgement
  * needed, 4 still pending (run the same command again), 5 status --wait on a claim whose round ended with no verdict.
+ * A maker's verbs end with the same codes.
  * @param {string[]} argv arguments after the program name
  * @param {{ stdout: { write(s: string): unknown }, stderr: { write(s: string): unknown } }} io
  * @param {Record<string, string|undefined>} env

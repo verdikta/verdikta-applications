@@ -13,40 +13,27 @@ const keyBytes32 = (recipient) => {
   if (recipient !== 'age1maker') throw new TypeError('not a key');
   return KEY;
 };
-const ISSUE = `sha256:${'5a'.repeat(32)}`;
+const REPO = 'https://github.com/acme/vault';
+const COMMIT = '7f3a9c0d1e2b3a4c5d6e7f8091a2b3c4d5e6f708';
 const sent = () => ({
   spec: {
-    repo: 'https://github.com/acme/vault',
-    baseCommit: '7f3a9c0d1e2b3a4c5d6e7f8091a2b3c4d5e6f708',
+    repo: REPO,
+    baseCommit: COMMIT,
     stake: {
-      awards: { LOW: '0', MEDIUM: '0.1 ETH', HIGH: '0.40 ETH', CRITICAL: '2 ETH' },
-      lowestClassCounted: 'MEDIUM',
-      bondWei: '20000000000000000',
-      fixWindowDays: 14,
-      disputeWindowHours: 72,
-      disclosureGraceHours: 48,
-      revealWindowDays: 7,
-      disclosureKey: 'age1maker',
-      valueAtRiskUsd: 1250000,
+      awards: { LOW: '0', MEDIUM: '0.1 ETH', HIGH: '0.40 ETH', CRITICAL: '2 ETH' }, lowestClassCounted: 'MEDIUM', bondWei: '20000000000000000',
+      fixWindowDays: 14, disputeWindowHours: 72, disclosureGraceHours: 48, revealWindowDays: 7, disclosureKey: 'age1maker', valueAtRiskUsd: 1250000,
     },
   },
-  knownIssues: [{ id: ISSUE }],
+  knownIssues: [{ id: `sha256:${'5a'.repeat(32)}` }],
   allowlist: ['0x70997970C51812dc3A010C7d01b50e0d17dc79C8'],
 });
 const list = () => ({
   params: {
-    artifact: { kind: 0, repo: 'https://github.com/acme/vault', baseCommit: '7f3a9c0d1e2b3a4c5d6e7f8091a2b3c4d5e6f708', chainId: '0', addr: '0x0000000000000000000000000000000000000000' },
+    artifact: { kind: 0, repo: REPO, baseCommit: COMMIT, chainId: '0', addr: '0x0000000000000000000000000000000000000000' },
     disclosureKey: KEY.toUpperCase().replace(/^0X/, '0x'),
     awards: ['0', '100000000000000000', '400000000000000000', '2000000000000000000'],
-    lowestClassCounted: 3,
-    bondWei: '20000000000000000',
-    fixWindow: 14 * 86400,
-    disputeWindow: 72 * 3600,
-    disclosureGrace: 48 * 3600,
-    revealWindow: 7 * 86400,
-    allowlist: ['0x70997970c51812dc3a010c7d01b50e0d17dc79c8'],
-    valueAtRiskUsd: '1250000',
-    oracle: { requestedClass: '133' },
+    lowestClassCounted: 3, bondWei: '20000000000000000', fixWindow: 14 * 86400, disputeWindow: 72 * 3600, disclosureGrace: 48 * 3600, revealWindow: 7 * 86400,
+    allowlist: ['0x70997970c51812dc3a010c7d01b50e0d17dc79c8'], valueAtRiskUsd: '1250000', oracle: { requestedClass: '133' },
   },
   knownIssueIds: [`0x${'5a'.repeat(32)}`],
 });

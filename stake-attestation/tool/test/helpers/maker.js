@@ -58,5 +58,11 @@ export async function makeListingDir(w, { draft = {}, knownIssues = null, allowl
   return dir;
 }
 
+/** An onStep that stops the run at `step` by throwing: what was saved before it is on disk, and nothing after it runs. */
+export const stopAt = (step, seen = []) => (s) => {
+  seen.push(s);
+  if (s === step) throw new Error('stop');
+};
+
 /** The CLI's environment for a maker's run: the maker's key and the site, over the world's. */
 export const makerEnv = (w, api) => ({ VERDIKTA_WALLET_KEY: w.keyOf(MAKER_INDEX), VERDIKTA_SITE_URL: api.url });

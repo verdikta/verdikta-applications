@@ -1,5 +1,5 @@
-// Every error the tool raises. The text is fixed here, with public values (ids, hashes, times) added by the
-// caller. No error relays the text of an ethers error, an RPC, a pin service or a runner's credentials: ethers
+// Every error the tool raises, a hunter's verbs and a maker's alike. The text is fixed here, with public values (ids,
+// hashes, times) added by the caller. No error relays the text of an ethers error, an RPC, a pin service or a runner's credentials: ethers
 // puts a transaction's calldata in its messages, and at reveal that calldata holds the keys. So a ToolError has
 // no `cause`, and what is known of a failure from outside is a code or an allow-listed revert reason.
 /**
@@ -10,6 +10,7 @@
 const LATE_CLAIM_INSTEAD = 'A late claim is judged and recorded, and pays no award: in a folder where nothing is saved yet, commit --late prints its terms and its price, and with --yes files one. In a prepared folder, commit --late first looks for a claim of these files on the chain, and discloses one it finds, --yes or not. Nothing was pinned or sent.';
 
 export const ERROR_TEXTS = Object.freeze({
+  ALREADY_LISTED: 'This wallet already lists this version, and a version has one listing per maker until it is closed. Nothing was sent.',
   APPEAL_REFUSED: 'The contract would refuse this appeal. Nothing was sent.',
   APPEAL_REVERTED: 'The appeal transaction reverted. Run appeal again to see where the claim stands.',
   ARCHIVE_INVALID: 'The listing archive is not, byte for byte, what the listing flow issues for its files, so the builder did not sign this listing. Refused.',
@@ -24,12 +25,21 @@ export const ERROR_TEXTS = Object.freeze({
   CONTRACT_REFUSED: 'The contract refused the call.',
   DISCLOSE_REVERTED: 'The disclose transaction reverted. Run commit again to resume.',
   DISCLOSE_WINDOW_OVER: 'The disclose window is over, so the ciphertext was not pinned: publishing it would buy nothing. Anyone may expire this claim: the bond goes to the maker and the prepay comes back to you.',
+  DISCLOSURE_KEY_EXISTS: 'This folder has a disclosure key already, and a key is never replaced: the proofs encrypted to it could not be read again. Nothing was written. For another key, use another folder.',
+  DISCLOSURE_KEY_INVALID: 'This folder\'s disclosure key file holds no age identity this tool can read. It was left as it is.',
+  DISCLOSURE_KEY_MISMATCH: 'The draft\'s stake.disclosureKey is not this folder\'s key, so this folder could not read a single proof sent to the listing. Put this folder\'s key in the draft. Nothing was signed or sent.',
+  DISCLOSURE_KEY_MISSING: 'This folder has no disclosure key. Run maker keygen on it first, and put the key it prints in the draft.',
+  DRAFT_INVALID: 'The listing folder\'s draft cannot be read.',
+  ESCROW_BELOW_TOP_AWARD: 'The escrow is below the listing\'s top award, and the contract opens a listing only at that or more. Nothing was sent.',
+  FEE_CHANGED: 'The listing fee changed after the terms were printed, so nothing was paid. Run the same command again: it prints the terms with the fee as it is now.',
   FILE_CHANGED: 'A saved file is not what the commitment says. Nothing was pinned or sent.',
   FILE_ERROR: 'A file could not be read or written.',
+  FILE_EXISTS: 'A file of that name is there already, and it is never replaced.',
   FILE_MISSING: 'A saved file is missing, and it cannot be made again: losing the keys or the archive forfeits the bond.',
-  FILE_NOT_PRIVATE: 'A file or folder here is readable by someone else, is a link, or belongs to another user. Refused rather than repaired, since its contents may have been seen. On a Windows drive, mounted in WSL or not, every file reads this way: keep the claim folder on a Linux or macOS path.',
+  FILE_NOT_PRIVATE: 'A file or folder here is readable by someone else, is a link, or belongs to another user. Refused rather than repaired, since its contents may have been seen. On a Windows drive, mounted in WSL or not, every file reads this way: keep the folder on a Linux or macOS path.',
   FINDING_INVALID: 'finding.json would settle INVALID: fix it first. Nothing was sent.',
-  FOLDER_BUSY: 'Another run of this tool holds this claim folder.',
+  FOLDER_BUSY: 'Another run of this tool holds this folder.',
+  FUND_REVERTED: 'The fund transaction reverted, so nothing was paid into the listing. Run open again to see where it stands.',
   INPUTS_CHANGED: 'The claim files changed since this commit was prepared, and nothing has been signed. Restore them, or pass --restart to draw new keys for the new files.',
   INSUFFICIENT_FUNDS: 'This wallet cannot pay for this. Nothing was sent.',
   INTERNAL: 'The tool failed unexpectedly.',
@@ -38,10 +48,17 @@ export const ERROR_TEXTS = Object.freeze({
   LATE_NEEDS_NEW_FOLDER: 'A late claim is not started over: --restart is refused for one, and a changed late claim goes in a new folder. Copy finding.json, report.md and the patches to a new folder and run commit --late there. Keep this folder as it is: nothing in it was deleted, and nothing was pinned or sent.',
   LATE_PRICE_CHANGED: 'The price of this late claim changed after its terms were printed, so nothing was signed or sent. Run the same command again: it prints the terms with the price as it is now.',
   LISTING_ARCHIVE_INVALID: 'That is no listing archive this tool can read.',
+  LISTING_CHANGED: 'The listing read again before the payment is not the one this folder listed, or it takes no opening payment now. Nothing was paid.',
+  LISTING_LOST: 'The site no longer knows this request: it keeps listing requests in memory, and a restart forgets them. Nothing was listed. Run request again to send the draft anew.',
   LISTING_NOT_ACCEPTING: 'This listing takes no commits now.',
   LISTING_NOT_FOUND: 'No such listing on this contract.',
+  LISTING_NOT_READY: 'This folder holds no ready listing. Run maker request first: open sends only what a finished request saved.',
   LISTING_ON_HOLD: `This listing is on hold: its maker stopped new commits on it, and a hold is not lifted, so it takes late claims only from now on. ${LATE_CLAIM_INSTEAD}`,
+  LISTING_SENT: 'This folder has signed list() for the request it saved, and the draft is no longer that request\'s. A changed draft is another listing: write it in a new folder. Nothing was signed or sent.',
   LISTING_TAKES_COMMITS: 'This listing takes commits, so it takes no late claim: --late is for a listing that takes none any more. Run commit without --late. Nothing was pinned or sent.',
+  LIST_ARGUMENTS_INVALID: 'The saved arguments of list() are not arguments the contract takes. Nothing was sent.',
+  LIST_MISMATCH: 'The arguments of list() the site answered are not the draft\'s, so nothing was sent: list() would store terms or a disclosure key the maker did not write. If the draft changed since the request, run maker request again.',
+  LIST_REVERTED: 'The list transaction reverted, so no listing was made. Run open again to see where it stands.',
   NEEDS_ACKNOWLEDGEMENT: 'Read the above, then run again with --yes. Nothing was sent.',
   NETWORK_NOT_ALLOWED: 'This tool is for Base Sepolia and local nodes for now. Refused.',
   NOTHING_TO_WITHDRAW: 'This wallet has nothing to withdraw.',
@@ -67,6 +84,7 @@ export const ERROR_TEXTS = Object.freeze({
   PIN_READBACK_MISMATCH: 'The gateway serves other bytes under the pinned CID. Nothing was sent.',
   POC_INVALID: 'poc.patch would settle INVALID: fix it first. Nothing was sent.',
   REPORT_INVALID: 'report.md would settle INVALID: fix it first. Nothing was sent.',
+  REQUEST_NOT_TAKEN: 'The site did not take the request this folder had signed: its sign-in was used already or has expired. If it was used, the site took the request the first time and its answer never reached this folder, so that build cannot be followed from here. Nothing else was sent. Run request again to send a new one.',
   ROUND_NOT_RECORDED: 'This claim\'s round ended with no verdict, but finalize has not recorded it as failed yet, so there is no failed round to re-trigger. Nothing was pinned or sent: run claim to record it, then reveal --retrigger.',
   RESTART_REFUSED: 'A transaction has been signed for this claim, so its files stay. --restart only works before that.',
   RETRIGGER_REFUSED: 'The contract would refuse this re-trigger. Nothing was sent.',
@@ -80,6 +98,10 @@ export const ERROR_TEXTS = Object.freeze({
   RUNNER_NOT_LOCAL: 'CODE_RUNNER_URL is not this machine, and a runner reads the plaintext claim. Pass --remote-runner if you mean it.',
   RUNNER_UNAUTHORIZED: 'The code-runner refused the token in CODE_RUNNER_TOKEN.',
   RUNNER_UNREACHABLE: 'The code-runner could not be reached at CODE_RUNNER_URL.',
+  SIGN_IN_MISMATCH: 'The site asked this wallet to sign something other than the sign-in message this tool builds for itself. Nothing was signed.',
+  SITE_MISMATCH: 'The site does not serve the chain and the contract this tool is set to. Nothing was signed or sent.',
+  SITE_REFUSED: 'The site refused the call.',
+  SITE_UNAVAILABLE: 'The site did not give a usable answer. What was saved stays saved: run the same command again.',
   STATE_INVALID: 'state.json cannot be read. It was left as it is; nothing was drawn or sent.',
   STATE_MISMATCH: 'This folder belongs to another wallet, listing, chain or contract.',
   TX_PENDING: 'The transaction is not mined yet. It stays saved: run the same command again to wait for it, and no second one is sent.',

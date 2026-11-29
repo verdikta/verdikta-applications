@@ -180,46 +180,7 @@ export function toListingRequest(form) {
   return { spec, ...(knownIssues.length ? { knownIssues } : {}), allowlist: lines(form.allowlist) };
 }
 
-const OUTCOME_OF_CLASS = Object.freeze({ LOW: 2, MEDIUM: 3, HIGH: 4, CRITICAL: 5 }); // StakeAttestation.Outcome
-const lower = (v) => String(v).toLowerCase();
-
-/**
- * Where the server's list() arguments differ from the request the maker sent: the client sends
- * list() only when this is empty, so the listing goes on-chain with the maker's own disclosure
- * key and terms whatever the server answered. The oracle settings are the site's, not the
- * maker's, and are not compared.
- * @param {{ spec: object, knownIssues?: object[], allowlist: string[] }} sent - toListingRequest's body
- * @param {{ params: object, knownIssueIds: string[] }} list - the ready view's `list`
- * @param {(recipient: string) => string} keyBytes32 - the disclosure key as list() stores it
- * @returns {string[]} the names of the arguments that differ
- */
-export function listMismatches(sent, list, keyBytes32) {
-  const { spec } = sent;
-  const p = list.params;
-  const out = [];
-  const contract = spec.artifact?.kind === 'contract';
-  const a = p.artifact ?? {};
-  if (Number(a.kind) !== (contract ? 1 : 0) || a.repo !== spec.repo || a.baseCommit !== spec.baseCommit
-    || String(a.chainId) !== (contract ? String(spec.artifact.chainId) : '0')
-    || lower(a.addr) !== (contract ? lower(spec.artifact.address) : '0x0000000000000000000000000000000000000000')) out.push('artifact');
-  let key = null;
-  try {
-    key = keyBytes32(spec.stake.disclosureKey);
-  } catch {
-    // unreadable: it cannot match
-  }
-  if (key === null || lower(p.disclosureKey) !== lower(key)) out.push('disclosureKey');
-  const awards = SEVERITY_CLASSES.map((c) => (spec.stake.awards[c] === '0' ? '0' : ethToWei(spec.stake.awards[c].replace(/ ETH$/, ''))));
-  if (!Array.isArray(p.awards) || p.awards.map(String).join() !== awards.join()) out.push('awards');
-  if (Number(p.lowestClassCounted) !== OUTCOME_OF_CLASS[spec.stake.lowestClassCounted]) out.push('lowestClassCounted');
-  if (String(p.bondWei) !== spec.stake.bondWei) out.push('bondWei');
-  if (Number(p.fixWindow) !== spec.stake.fixWindowDays * 86400) out.push('fixWindow');
-  if (Number(p.disputeWindow) !== spec.stake.disputeWindowHours * 3600) out.push('disputeWindow');
-  if (Number(p.disclosureGrace) !== spec.stake.disclosureGraceHours * 3600) out.push('disclosureGrace');
-  if (Number(p.revealWindow) !== spec.stake.revealWindowDays * 86400) out.push('revealWindow');
-  if (!Array.isArray(p.allowlist) || p.allowlist.map(lower).join() !== sent.allowlist.map(lower).join()) out.push('allowlist');
-  if (String(p.valueAtRiskUsd) !== String(spec.stake.valueAtRiskUsd ?? 0)) out.push('valueAtRiskUsd');
-  const ids = (sent.knownIssues ?? []).map((k) => `0x${k.id.slice('sha256:'.length)}`).sort();
-  if (!Array.isArray(list.knownIssueIds) || [...list.knownIssueIds].map(lower).sort().join() !== ids.join()) out.push('knownIssueIds');
-  return out;
-}
+// Where the server's list() arguments differ from the request the maker sent: the client sends list() only when this
+// names nothing, so the listing goes on-chain with the maker's own disclosure key and terms whatever the server
+// answered. The rule is the shared package's (node P50), one implementation for this page and the tool's `maker open`.
+export { listMismatches } from '@verdikta/stake-attestation-shared/list-mismatches';

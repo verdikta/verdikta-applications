@@ -11,7 +11,7 @@ import { authMessageText } from '@verdikta/stake-attestation-shared/auth-message
 import { MAKER_STEPS } from '../src/index.js';
 import { closeRpc, runCli } from './helpers/cli.js';
 import { SCAN_MARKER, iso, startListingApi } from './helpers/listingApi.js';
-import { KEY_FILE, KNOWN_ISSUES, identityIn, makeListingDir, makerEnv, makerOf, makerWallet, otherFiles, readDraft, readState, recordingSigner, stateFile, writeDraft } from './helpers/maker.js';
+import { KEY_FILE, KNOWN_ISSUES, identityIn, makeListingDir, makerEnv, makerOf, makerWallet, otherFiles, readDraft, readState, recordingSigner, stateFile, stopAt, writeDraft } from './helpers/maker.js';
 import { allForms, codeReview, makeWorld } from './helpers/world.js';
 
 let w;
@@ -220,11 +220,7 @@ test('a run that stops at any point goes on from what the folder holds: the site
     api.reset();
     const dir = await makeListingDir(w);
     const seen = [];
-    const stop = (s) => {
-      seen.push(s);
-      if (s === step) throw new Error('stop');
-    };
-    await assert.rejects(makerOf(w, api, { onStep: stop }).request({ listingDir: dir, acknowledge: true, wait: true }), /stop/, step);
+    await assert.rejects(makerOf(w, api, { onStep: stopAt(step, seen) }).request({ listingDir: dir, acknowledge: true, wait: true }), /stop/, step);
     assert.deepEqual(seen, MAKER_STEPS.request.slice(0, MAKER_STEPS.request.indexOf(step) + 1), step);
     const r = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true });
     assert.equal(r.status, 'ready', step);
@@ -281,20 +277,15 @@ test('a contract listing: deployment_proof.json goes with the request as it is',
 test('the private half of the disclosure key is in no output, no error, no JSON and no file of the folder but its own', async () => {
   api.reset();
   const dir = await makeListingDir(w);
-  const identity = identityIn(dir);
-  const outs = [];
-  const dry = await runCli(w, ['maker', 'request', dir], { extra: makerEnv(w, api) });
-  const done = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--json'], { extra: makerEnv(w, api) });
-  const again = await runCli(w, ['maker', 'request', dir, '--yes'], { extra: makerEnv(w, api) });
-  assert.deepEqual([dry.code, done.code, again.code], [3, 0, 0], `${done.stderr}${again.stderr}`);
-  outs.push(dry.stdout, dry.stderr, done.stdout, done.stderr, again.stdout, again.stderr);
-  for (const c of api.calls) outs.push(JSON.stringify(c.body));
-  const walletKey = w.keyOf(1).slice(2);
-  for (const text of [...outs, otherFiles(dir)]) {
-    assert.ok(!text.includes(identity));
-    assert.ok(!text.toLowerCase().includes(walletKey.toLowerCase()), 'nor the wallet key');
+  const runs = [];
+  for (const args of [[], ['--yes', '--wait', '--json'], ['--yes']]) runs.push(await runCli(w, ['maker', 'request', dir, ...args], { extra: makerEnv(w, api) }));
+  assert.deepEqual(runs.map((r) => r.code), [3, 0, 0], runs.map((r) => r.stderr).join(''));
+  // every output, everything that went to the site, and every other file of the folder
+  for (const text of [...runs.flatMap((r) => [r.stdout, r.stderr]), ...api.calls.map((c) => JSON.stringify(c.body)), otherFiles(dir)]) {
+    assert.ok(!text.includes(identityIn(dir)));
+    assert.ok(!text.toLowerCase().includes(w.keyOf(1).slice(2).toLowerCase()), 'nor the wallet key');
   }
-  assert.match(again.stdout, /ready/);
+  assert.match(runs[2].stdout, /ready/);
 });
 
 test('the site is a setting: --site or VERDIKTA_SITE_URL, https or this machine', async () => {

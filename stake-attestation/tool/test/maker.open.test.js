@@ -13,7 +13,7 @@ import { MAKER_STEPS } from '../src/index.js';
 import { LISTING_FEE_WEI } from './helpers/chain.js';
 import { closeRpc, runCli } from './helpers/cli.js';
 import { startListingApi } from './helpers/listingApi.js';
-import { KNOWN_ISSUES, identityIn, makeListingDir, makerEnv, makerOf, makerWallet, otherFiles, readDraft, readState, recordingSigner, stateFile, writeDraft } from './helpers/maker.js';
+import { KNOWN_ISSUES, identityIn, makeListingDir, makerEnv, makerOf, makerWallet, otherFiles, readDraft, readState, recordingSigner, stateFile, stopAt, writeDraft } from './helpers/maker.js';
 import { codeReview, makeWorld } from './helpers/world.js';
 
 let w;
@@ -168,10 +168,7 @@ test('a run that stops at any point goes on from what the folder holds: one list
   for (const step of MAKER_STEPS.open) {
     const dir = await readyDir();
     const before_ = await chain();
-    const stop = (s) => {
-      if (s === step) throw new Error('stop');
-    };
-    await assert.rejects(makerOf(w, api, { onStep: stop }).open({ listingDir: dir, acknowledge: true }), /stop/, step);
+    await assert.rejects(makerOf(w, api, { onStep: stopAt(step) }).open({ listingDir: dir, acknowledge: true }), /stop/, step);
     // without --yes the run again signs and sends nothing, whatever is saved
     const held = await chain();
     const signer = recordingSigner(w);
@@ -181,13 +178,40 @@ test('a run that stops at any point goes on from what the folder holds: one list
     else await assert.rejects(dry, (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT', step);
     assert.deepEqual(signer.signed.transactions, [], step);
     assert.deepEqual(await chain(), held, step);
-    const r = await makerOf(w, api).open({ listingDir: dir, acknowledge: true });
+    const resumed = recordingSigner(w);
+    const r = await makerOf(w, api, { signer: resumed }).open({ listingDir: dir, acknowledge: true });
+    // a transaction signed before the stop is never signed again: its saved bytes are what goes out
+    assert.equal(resumed.signed.transactions.length, step.startsWith('open:list') ? 1 : 0, `${step}: signed once`);
     const after_ = await chain();
     assert.deepEqual([after_.listings, after_.nonce, after_.held], [before_.listings + 1n, before_.nonce + 2, before_.held + LISTING_FEE_WEI + TOP], `${step}: one list(), one fund()`);
     const l = await w.sa.getListing(r.listingId);
     assert.deepEqual([r.listingId, l.state, l.escrowWei], [after_.listings, 1n, TOP], step);
     assert.equal(readState(dir).open.stage, 'opened', step);
   }
+});
+
+test('a transaction that is not mined yet ends the run with the tool\'s still-pending code, and a run again waits for that one and signs no second', async () => {
+  const dir = await readyDir();
+  const before_ = await chain();
+  const signer = recordingSigner(w);
+  const run = () => makerOf(w, api, { signer, waitMs: 30 }).open({ listingDir: dir, acknowledge: true });
+  await w.rpc('evm_setAutomine', [false]);
+  try {
+    // list() is sent and stays in the pool: twice the same answer, and one signature
+    for (let i = 0; i < 2; i += 1) await assert.rejects(run(), (e) => e.code === 'TX_PENDING' && e.exitCode === 4);
+    assert.equal(signer.signed.transactions.length, 1);
+    await w.mine();
+    // then fund(), the same way
+    for (let i = 0; i < 2; i += 1) await assert.rejects(run(), (e) => e.code === 'TX_PENDING');
+    assert.equal(signer.signed.transactions.length, 2);
+    await w.mine();
+    assert.equal((await run()).state, 'Open');
+  } finally {
+    await w.rpc('evm_setAutomine', [true]);
+  }
+  assert.equal(signer.signed.transactions.length, 2, 'one list() and one fund() in five runs');
+  const after_ = await chain();
+  assert.deepEqual([after_.listings, after_.nonce, after_.held], [before_.listings + 1n, before_.nonce + 2, before_.held + LISTING_FEE_WEI + TOP]);
 });
 
 test('the listing is read again before the payment: one opened from elsewhere is not paid a second time, and a fee that changed after the terms stops the run', async () => {
@@ -217,6 +241,22 @@ test('the listing is read again before the payment: one opened from elsewhere is
   // a run again names the fee as it is now and opens that same listing
   const done = await makerOf(w, api).open({ listingDir: dir2, acknowledge: true });
   assert.deepEqual([done.listingId, done.state], [await w.sa.listingCount(), 'Open']);
+  // With a listing fee of 0 the contract cannot tell an opening from a top-up. A fund() signed before a stop is still
+  // not paid once the wallet opened the listing from elsewhere (that took its nonce), and a run without --yes reads
+  // that the listing is open and asks for nothing.
+  await (await w.sa.setListingFee(0n)).wait();
+  try {
+    for (const [step, acknowledge] of [['open:fund-signed', true], ['open:listed', false]]) {
+      const dir3 = await readyDir();
+      await assert.rejects(makerOf(w, api, { onStep: stopAt(step) }).open({ listingDir: dir3, acknowledge: true }), /stop/);
+      const id = await w.sa.listingCount();
+      await (await w.sa.connect(w.maker).fund(id, 0n, { value: TOP })).wait();
+      const again = await makerOf(w, api).open({ listingDir: dir3, acknowledge });
+      assert.deepEqual([again.state, again.fundTx, (await w.sa.getListing(id)).escrowWei], ['Open', null, TOP], step);
+    }
+  } finally {
+    await (await w.sa.setListingFee(LISTING_FEE_WEI)).wait();
+  }
 });
 
 test('open keeps the private half of the disclosure key out of what it prints and saves, and its JSON is the result alone', async () => {

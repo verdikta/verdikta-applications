@@ -25,8 +25,10 @@
 // ARBITER_DOCS_REF for the arbiters' code-runner. No document names the integration branch the build was made on.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -1630,8 +1632,9 @@ const FACTS = {
     ['M10', 'When a gateway does not deliver (an error, another status, a body cut short, no whole file in that time), ask another before you call it undelivered. A file over the cap is undelivered, whatever the gateway. Bytes delivered with another sha256 are a bad disclosure as they are: ask no other gateway', 'client/src/lib/fetchCiphertext.js', 'deliver: a network error (a body cut off included), an answer that is not 2xx, or no whole body within the timeout.', 'client/src/lib/fetchCiphertext.js', 'const MOVES_ON = new Set([\'network\', \'http\']);', 'client/src/lib/fetchCiphertext.js', 'if (!MOVES_ON.has(err.reason?.key)) throw err;'],
     ['M10', 'Decrypt it: `age -d -i disclosure.key -o archive.zip ciphertext.age`. The sha256 of archive.zip is `archiveHash`', AGE, 'The maker decrypts with stock `age -d` (or decryptDisclosure).', KEY, 'The key file, in age-keygen\'s format, so stock `age -d -i <file>` reads it.', CHECK, 'if (archiveHash !== String(claim.archiveHash).toLowerCase()) {'],
     ['M10', 'The archive holds finding.json, report.md, poc.patch and perhaps fix.patch (section 6)', 'tool/src/archive.js', '{ name: codeReview.FINDING_FILE, bytes: Buffer.from(finding) }, { name: codeReview.REPORT_FILE, bytes: Buffer.from(report) }, { name: codeReview.POC_PATCH_FILE, bytes: Buffer.from(pocPatch) },'],
-    ['M10', 'It is a stranger\'s, and its hash was the stranger\'s to choose: unpack it with no extractor. Write each of those members out by name, bounded as the fetch was, into a new folder, so that no path, link or oversized member reaches your disk: unzip -p archive.zip finding.json | head -c 67108865 > proof/finding.json and so for report.md and poc.patch, and for fix.patch when the archive has one', 'tool/src/archive.js', 'finding: read(codeReview.FINDING_FILE), report: read(codeReview.REPORT_FILE), pocPatch: read(codeReview.POC_PATCH_FILE), fixPatch: read(codeReview.FIX_PATCH_FILE),', 'tool/src/archive.js', '...(fixPatch && fixPatch.length > 0 ? [{ name: codeReview.FIX_PATCH_FILE, bytes: Buffer.from(fixPatch) }] : []),'],
-    ['M10', 'Section 8\'s `check` reads those files from that folder and runs the arbiters\' gates on them in its sandbox, with no wallet: `verdikta-attest check proof --listing <listingId>`', 'tool/src/check.js', 'const inputs = readClaimInputs(claimDir);', 'tool/src/cli.js', 'const chain = listingId !== undefined ? await chainOptions() : {}; const hunter = createHunter({ ...shared, ...chain, runner });'],
+    ['M10', 'Work in a new folder that only you can read (`mktemp -d` makes one, section 7): until the hunter reveals it, the proof is no one\'s to read but yours', SOL, '@param bcid the plaintext archive, pinned (its sha256 is archiveHash)'],
+    ['M10', 'It is a stranger\'s, and its hash was the stranger\'s to choose: unpack it with no extractor. This line, run in the clone\'s tool folder (section 5), reads those members by name, each within the cap above and true to its own size and checksum, and writes them to a new folder that only you can read; when one fails, it writes nothing and says why', 'shared/src/zipRead.js', 'only the members asked for are read, each held to a byte cap twice', 'shared/src/zipRead.js', 'if (out.length !== entry.size || crc32(out) !== entry.crc) throw invalid(`${entry.name} does not match its size and CRC-32`);', 'tool/src/archive.js', 'finding: read(codeReview.FINDING_FILE), report: read(codeReview.REPORT_FILE), pocPatch: read(codeReview.POC_PATCH_FILE), fixPatch: read(codeReview.FIX_PATCH_FILE),'],
+    ['M10', 'Section 8\'s `check` then reads those files and runs the arbiters\' gates on them in its sandbox, with no wallet: `verdikta-attest check <folder>/proof --listing <listingId>`', 'tool/src/check.js', 'const inputs = readClaimInputs(claimDir);', 'tool/src/cli.js', 'const chain = listingId !== undefined ? await chainOptions() : {}; const hunter = createHunter({ ...shared, ...chain, runner });'],
     ['M10', 'A ciphertext no gateway delivers, a sha256 that differs, or a file that does not decrypt is a bad disclosure (M11)', CHECK, 'return result(\'unavailable\', \'fetch\',', CHECK, 'return result(\'bad\', \'decrypt\','],
   ],
   api: [
@@ -1979,6 +1982,29 @@ test('node P49: the disclosure key is an age key: how it is made, its two forms,
   const pair = common.generateDisclosureKeyPair();
   assert.equal(disclosureBytes32Of(pair.recipient), `0x${Buffer.from(common.parseDisclosureKey(pair.recipient)).toString('hex')}`);
   assert.match(pair.identity, /^AGE-SECRET-KEY-1/);
+  // M10's line that writes a proof's members out, run as the document has it: on an archive of the tool's shape it
+  // makes the folder and its files private; on a broken archive, or into a folder that exists, it fails and writes none
+  const line = /^ {10}node -e '(.+)' <folder>\/archive\.zip <folder>\/proof$/m.exec(agents())?.[1];
+  assert.ok(line, 'M10 has the line');
+  const { zipStored } = await import('@verdikta/stake-attestation-shared/zip');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-proof-'));
+  try {
+    const members = { 'manifest.json': '{}', 'finding.json': '{"version":1}', 'report.md': '# report\n', 'poc.patch': 'diff --git a/x b/x\n' };
+    fs.writeFileSync(path.join(tmp, 'archive.zip'), zipStored(Object.entries(members).map(([name, text]) => ({ name, bytes: Buffer.from(text) }))));
+    fs.writeFileSync(path.join(tmp, 'broken.zip'), 'not a zip');
+    const run = (zip, out) => spawnSync(process.execPath, ['-e', line, path.join(tmp, zip), path.join(tmp, out)], { cwd: CLIENT, encoding: 'utf8' });
+    assert.equal(run('archive.zip', 'proof').status, 0);
+    assert.deepEqual(fs.readdirSync(path.join(tmp, 'proof')).sort(), ['finding.json', 'poc.patch', 'report.md'], 'the claim\'s members, and no other member of the archive');
+    assert.equal(fs.readFileSync(path.join(tmp, 'proof', 'report.md'), 'utf8'), members['report.md']);
+    assert.equal(fs.statSync(path.join(tmp, 'proof')).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(path.join(tmp, 'proof', 'finding.json')).mode & 0o777, 0o600);
+    assert.notEqual(run('archive.zip', 'proof').status, 0, 'a folder that exists is not written into');
+    assert.match(run('broken.zip', 'none').stderr, /ZIP_INVALID/);
+    assert.ok(!fs.existsSync(path.join(tmp, 'none')), 'a broken archive leaves no folder');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+  assert.equal(pkg('shared').exports['./zip-read'], './src/zipRead.js');
   // the key is written once, at list: nothing in the contract changes a listing's key
   assert.equal(`${source(SOL)}\n${source(LOGIC)}`.split('disclosureKey = ').length - 1, 1);
   // a proof is checked in the order M10 gives: the key, the ciphertext's hash, the decryption, the plaintext's hash
@@ -2017,8 +2043,10 @@ const NO_TOOL = /^none (?:yet|needed: [^.]+)\.$/;
 const HUNTER_COMMANDS = ['check', 'commit', 'reveal', 'status', 'claim', 'appeal'];
 /** What in the tool's source would do a step that sends no call: a request to the site's API, a key pair, a decryption. */
 const TOOL_SIGNS = [[2, /generateDisclosureKeyPair/], [4, /\/api\/listings\/deployment-message/], [5, /\/api\/listings(?:\/challenge|['"`]|\/\$\{[^}]+\}(?!\/scan))/], [6, /\/scan\b/], [9, /\/api\/feed\/events/], [10, /decryptDisclosure/], [14, /\/dispute-statement/], [18, /\/api\/records\//]];
-/** Whether a source of the tool's sends a function of the contract. */
-const sendsIn = (src, fn) => new RegExp(`(?:send\\(ctx, |encode\\()'${fn}'`).test(src);
+/** How many times a source of the tool's sends a function of the contract. */
+const sendsIn = (src, fn) => src.split(new RegExp(`(?:send\\(ctx, |encode\\()'${fn}'`)).length - 1;
+/** The two calls of a maker's step that the tool sends for a hunter, once each (tool/src/claim.js): one more is a maker's. */
+const HUNTER_SENDS = { settle: 1, withdraw: 1 };
 
 /**
  * Criterion 7: each step says whether a command of the tool does it, and "none" is said only while none does. `src`
@@ -2033,8 +2061,7 @@ function toolProblems(text, src = toolSources(), cli = commands()) {
       if (!/`verdikta-attest [a-z]/.test(step.tool)) out.push(`M${n}'s Tool line says none, or names a command of verdikta-attest: ${step.tool}`);
       continue;
     }
-    // a settle and a withdrawal are sent by the tool for a hunter (tool/src/claim.js): neither makes a maker's command
-    for (const [m, fn] of SENDS) if (m === n && !['settle', 'withdraw'].includes(fn) && sendsIn(src, fn)) out.push(`M${n} says no tool does it, and the tool sends ${fn}`);
+    for (const [m, fn] of SENDS) if (m === n && sendsIn(src, fn) > (HUNTER_SENDS[fn] ?? 0)) out.push(`M${n} says no tool does it, and the tool sends ${fn}`);
     for (const [m, sign] of TOOL_SIGNS) if (m === n && sign.test(src)) out.push(`M${n} says no tool does it, and the tool's source has ${sign}`);
   }
   const lines = [...steps.values()].map((s) => s.tool ?? '');
@@ -2050,9 +2077,9 @@ test('node P49: each step says whether a tool verb does it: none does today, and
   assert.equal(makerSteps(agents()).size, STEPS.length);
   for (const c of HUNTER_COMMANDS) assert.ok(commands().includes(c), c);
   // the reading of the tool's source finds the calls the tool does send, the hunter's
-  for (const fn of ['reveal', 'disclose', 'finalize', 'settle', 'withdraw']) assert.equal(sendsIn(toolSources(), fn), true, fn);
-  assert.match(toolSrc('claim.js'), /const \{ hash \} = await send\(ctx, 'withdraw', \[\]\);/);
-  assert.match(toolSrc('claim.js'), /const \{ hash, receipt \} = await send\(ctx, 'settle', \[claimId\]\);/);
+  for (const fn of ['reveal', 'disclose', 'finalize']) assert.ok(sendsIn(toolSources(), fn) >= 1, fn);
+  // a settle and a withdrawal are sent once each, by the hunter's `claim`: the count a maker's step is held to
+  for (const [fn, times] of Object.entries(HUNTER_SENDS)) assert.deepEqual([sendsIn(toolSources(), fn), sendsIn(toolSrc('claim.js'), fn)], [times, times], fn);
   // and a step that still said none would be found, that step and no other: by a call of the contract sent, a
   // request to one of the maker's routes, a key pair made, a proof decrypted, or a command that no step names
   const src = toolSources();
@@ -2060,6 +2087,8 @@ test('node P49: each step says whether a tool verb does it: none does today, and
     [['M8', 'M16'], `${src}\nconst data = ctx.encode('fund', [listingId, fee]);`, commands()],
     [['M13'], `${src}\nawait send(ctx, 'hold', [listingId]);`, commands()],
     [['M14', 'M15'], `${src}\nawait send(ctx, 'recoverLeftoverEth', [wallet]);`, commands()],
+    [['M14'], `${src}\nif (maker) await send(ctx, 'settle', [claimId]);`, commands()],
+    [['M17'], `${src}\nif (maker) await send(ctx, 'withdraw', []);`, commands()],
     [['M4'], `${src}\nawait post('/api/listings/deployment-message', body);`, commands()],
     [['M5'], `${src}\nawait post('/api/listings/challenge', body);`, commands()],
     [['M5'], `${src}\nawait post('/api/listings', { ...body, auth });`, commands()],
@@ -2136,6 +2165,7 @@ test('node P49: a seeded wrong fact in the maker\'s part fails: a route, an argu
     ['any status taken for a delivery', (t) => unsaid(t, 'key'), (t) => t.replace('only with a 2xx status, an', 'with an')],
     ['a body cut short taken for the ciphertext', (t) => unsaid(t, 'key'), (t) => t.replace(' %{exitcode}\\n\'', '\\n\'')],
     ['an archive unpacked with an extractor', (t) => unsaid(t, 'key'), (t) => t.replace('unpack it with no extractor', 'unzip it')],
+    ['a proof left where others can read it', (t) => unsaid(t, 'key'), (t) => t.replace('Work in a new folder that only you can read', 'Work in any folder')],
     ['a verdict taken for a settlement', (t) => unsaid(t, 'checks'), (t) => t.replace('only when `settle(claimId)`, value 0,\n    is sent', 'as soon as the round is finalized')],
     ['a deferred refund of a confirmation left to the keeper', (t) => unsaid(t, 'checks'), (t) => t.replace('the keeper does not,\n    so do', 'the keeper does')],
     ['a refund recovered after the close left unread', (t) => unsaid(t, 'checks'), (t) => t.replace('settles and after each `ConfirmationRefunded` event of the listing (M9), and', 'settles, and')],

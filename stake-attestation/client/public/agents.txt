@@ -1000,7 +1000,8 @@ M9. Learn of a commit or a disclosure. In GET /api/feed/events, by `name`, with 
     listing's queue is in `getListing(listingId)`: `pendingClaims` and `headClaim` (section 2).
     Tool: none yet.
 M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertextSha256` and
-    `archiveHash`.
+    `archiveHash`. Work in a new folder that only you can read (`mktemp -d` makes one, section
+    7): until the hunter reveals it, the proof is no one's to read but yours.
     - Your key is the listing's: the bytes32 of the recipient `age-keygen -y disclosure.key`
       prints (section 13) is `disclosureKey` in `getListing(listingId)`. If not, the mistake is
       yours, not the hunter's: find the right key, and flag nothing.
@@ -1017,13 +1018,13 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
       archive.zip is `archiveHash`.
     - Both hashes match: the disclosure is good. The archive holds finding.json, report.md,
       poc.patch and perhaps fix.patch (section 6). It is a stranger's, and its hash was the
-      stranger's to choose: unpack it with no extractor. Write each of those members out by
-      name, bounded as the fetch was, into a new folder, so that no path, link or oversized
-      member reaches your disk:
-          unzip -p archive.zip finding.json | head -c 67108865 > proof/finding.json
-      and so for report.md and poc.patch, and for fix.patch when the archive has one. Section
-      8's `check` reads those files from that folder and runs the arbiters' gates on them in
-      its sandbox, with no wallet: `verdikta-attest check proof --listing <listingId>`.
+      stranger's to choose: unpack it with no extractor. This line, run in the clone's tool
+      folder (section 5), reads those members by name, each within the cap above and true
+      to its own size and checksum, and writes them to a new folder that only you can read; when
+      one fails, it writes nothing and says why:
+          node -e 'const fs = require("node:fs"); const [zip, out] = process.argv.slice(1); import("@verdikta/stake-attestation-shared/zip-read").then((z) => { const bytes = fs.readFileSync(zip); const dir = z.zipDirectory(bytes); const files = ["finding.json", "report.md", "poc.patch", "fix.patch"].filter((n) => dir.has(n)).map((n) => [n, z.readZipMember(bytes, dir.get(n), 67108864)]); fs.mkdirSync(out, { mode: 0o700 }); for (const [n, b] of files) fs.writeFileSync(out + "/" + n, b, { mode: 0o600 }); })' <folder>/archive.zip <folder>/proof
+      Section 8's `check` then reads those files and runs the arbiters' gates on them in its
+      sandbox, with no wallet: `verdikta-attest check <folder>/proof --listing <listingId>`.
     A ciphertext no gateway delivers, a sha256 that differs, or a file that does not decrypt is
     a bad disclosure (M11). Compare a hash as 0x and 64 lowercase hex digits.
     Tool: none yet.

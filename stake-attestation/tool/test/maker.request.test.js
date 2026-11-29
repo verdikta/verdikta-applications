@@ -293,7 +293,7 @@ test('the site is a setting: --site or VERDIKTA_SITE_URL, https or this machine'
   api.reset();
   const flag = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--site', api.url], { extra: { VERDIKTA_WALLET_KEY: w.keyOf(1), VERDIKTA_SITE_URL: 'http://127.0.0.1:9' } });
   assert.equal(flag.code, 0, flag.stderr);
-  for (const site of ['http://example.invalid', 'ftp://127.0.0.1/x', 'not a url']) {
+  for (const site of ['http://example.invalid', 'ftp://127.0.0.1/x', 'not a url', 'https://user:pass@example.invalid', `${api.url}/?next=1`]) {
     const res = await runCli(w, ['maker', 'request', dir, '--yes', '--site', site], { extra: { VERDIKTA_WALLET_KEY: w.keyOf(1) } });
     assert.equal(res.code, 2, site);
     assert.match(res.stderr, /the site is an https URL, or http on this machine/);

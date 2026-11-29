@@ -174,7 +174,7 @@ function siteOf(value) {
     url = new URL(value ?? DEFAULT_SITE_URL);
   } catch { /* below */ }
   const local = url !== null && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url === null || url.username || url.password || !(url.protocol === 'https:' || (url.protocol === 'http:' && local))) throw usageError('the site is an https URL, or http on this machine: --site or VERDIKTA_SITE_URL');
+  if (url === null || url.username || url.password || url.search || url.hash || !(url.protocol === 'https:' || (url.protocol === 'http:' && local))) throw usageError('the site is an https URL, or http on this machine: --site or VERDIKTA_SITE_URL');
   return url.href.replace(/\/+$/, '');
 }
 

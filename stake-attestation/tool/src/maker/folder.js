@@ -84,19 +84,28 @@ export function readFolderKey(ctx, ws) {
   return formsOf(bytes32);
 }
 
+/**
+ * One of the draft's files, parsed. It goes to the site, so it is read only as a regular file of this folder, never
+ * through a link to one elsewhere, and never past the size a request may have: measured on the open file.
+ */
 function readJson(listingDir, name, { required = false } = {}) {
-  let text;
+  let fd;
+  let bytes;
   try {
-    const file = path.join(listingDir, name);
-    if (fs.statSync(file).size > DRAFT_MAX_BYTES) throw fail('DRAFT_INVALID', `${name} is larger than a request may be.`);
-    text = fs.readFileSync(file, 'utf8');
+    fd = fs.openSync(path.join(listingDir, name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size > DRAFT_MAX_BYTES) throw fail('DRAFT_INVALID', `${name} is not a file of at most ${DRAFT_MAX_BYTES} bytes.`);
+    bytes = Buffer.alloc(st.size);
+    if (fs.readSync(fd, bytes, 0, st.size, 0) !== st.size) throw new Error('changed while it was read');
   } catch (err) {
     if (err.code === 'DRAFT_INVALID') throw err;
     if (err.code === 'ENOENT' && !required) return undefined;
-    throw fail('DRAFT_INVALID', err.code === 'ENOENT' ? `The folder has no ${name}.` : `${name} could not be read.`);
+    throw fail('DRAFT_INVALID', err.code === 'ENOENT' ? `The folder has no ${name}.` : `${name} could not be read: it must be a file in the folder, not a link.`);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
   try {
-    return JSON.parse(text);
+    return JSON.parse(bytes.toString('utf8'));
   } catch {
     throw fail('DRAFT_INVALID', `${name} is not JSON.`);
   }
@@ -126,10 +135,22 @@ export function readDraft(listingDir) {
  * whose proofs this folder cannot read is the mistake that costs most. Only a key that decodes as a public key is
  * ever repeated, so a private key written there by mistake is not.
  */
-export function holdDraftToKey(draft, key) {
+function holdDraftToKey(draft, key) {
   const named = keyBytes32(draft.spec.stake.disclosureKey);
   if (named === key.bytes32) return;
   throw fail('DISCLOSURE_KEY_MISMATCH', `The draft names ${named ? formsOf(named).recipient : 'no key this tool can read'}; this folder's key is ${key.recipient}.`);
+}
+
+/**
+ * The folder's key and its draft, the one held to the other. Nothing here leaves this machine: both verbs start with
+ * it, and the CLI calls it before it asks the chain anything.
+ */
+export function heldDraft(ctx, listingDir) {
+  const ws = openListingFolder(listingDir);
+  const key = readFolderKey(ctx, ws);
+  const draft = readDraft(listingDir);
+  holdDraftToKey(draft, key);
+  return { ws, key, draft };
 }
 
 /** The body of POST /api/listings, less its signature: the draft, with this wallet as its maker. */

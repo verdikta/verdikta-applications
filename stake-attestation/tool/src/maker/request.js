@@ -2,27 +2,31 @@
 // signs it, which takes minutes to hours, and a process can stop anywhere on the way. The rules that make that
 // harmless:
 //
-//   - The draft's disclosure key is the folder's, or nothing is asked of anyone (folder.js holdDraftToKey).
+//   - The draft's disclosure key is the folder's, or nothing is asked of anyone (folder.js heldDraft).
 //   - Nothing is signed or sent without `acknowledge` (--yes): the run says what it would do, and stops.
 //   - Before anything is signed, the site's status names this tool's chain and contract, and the sign-in message is
 //     one the tool built itself (site.js).
 //   - The signed request is saved before it is sent, and its id as soon as the site answers. A run again sends those
 //     same bytes with that same sign-in, which the site takes once, or goes on from the saved id: one signature
-//     never starts two builds, and a draft with a request under way or ready gets no second one.
+//     never starts two builds, and a draft with a request under way or ready gets no second one. The signed request
+//     is forgotten only on a definite no (a 4xx): any other answer may mean the site took it.
 //   - A request the site refuses, or a build that fails, is said by the site's code and issues, and the folder is as
-//     it was before: no request saved, so it can request again once the draft is changed.
+//     it was before it asked: no request and no state file, so it can request again once the draft is changed.
+//   - One folder holds one listing: once a request is ready, a changed draft is refused, and nothing replaces it.
 //
 // The baseline scan is the maker's alone: the site hands it out for a second sign-in, read-scan, held the same way.
 import { fail } from '../errors.js';
-import { holdDraftToKey, loadListingState, openListingFolder, readDraft, readFolderKey, readSaved, requestBody, requestDigest, saveJson } from './folder.js';
+import { heldDraft, loadListingState, readSaved, requestBody, requestDigest, saveJson } from './folder.js';
 import { codeOf, holdSiteToChain, signIn, siteCall } from './site.js';
 
 const LIST_ACTION = 'list-version';
 /** A ready listing's scan in one of these states has a document to read; in any other (not_run, skipped) there is none. */
 const SCAN_READABLE = Object.freeze(['done', 'error']);
-const ANSWER_FILES = Object.freeze(['view.json', 'validation-report.json', 'list.json', 'scan.json']);
 export const REQUEST_WAIT_MAX_MS = 15 * 60 * 1000;
 const POLL_MS = 5000;
+/** One look at the build is always made, and given this long at the least, whatever is left of the run's time. */
+const LOOK_MIN_MS = 10_000;
+const ID = /^[0-9a-f]{32}$/;
 
 const text = (v) => (typeof v === 'string' ? v : '');
 /** An issue as the site wrote it, cut to what is printed: a code, where, and the site's sentence. */
@@ -46,10 +50,7 @@ const requestNotice = (ctx, body, key) => [
 
 export async function runRequest(ctx, { listingDir, acknowledge = false, wait = false, maxWaitMs = REQUEST_WAIT_MAX_MS }) {
   const maker = await ctx.hunterAddress();
-  const ws = openListingFolder(listingDir);
-  const key = readFolderKey(ctx, ws);
-  const draft = readDraft(listingDir);
-  holdDraftToKey(draft, key);
+  const { ws, key, draft } = heldDraft(ctx, listingDir);
   await ctx.ensureChain();
   const body = requestBody(draft, maker);
   const digest = requestDigest(body);
@@ -61,17 +62,27 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       state.request = request;
       ws.saveState(state);
     };
+    /** No request is saved any more, and none of its files: the folder is as it was before it asked. */
+    const forget = () => {
+      for (const name of ['request.json', 'state.json']) ws.remove(name);
+      state.request = null;
+    };
     let req = state.request;
     if (req && req.site !== ctx.site) throw fail('STATE_MISMATCH', `Its request was sent to ${req.site}.`);
     if (req && req.digest !== digest) {
-      if (state.open) throw fail('LISTING_SENT');
-      ctx.notice('The draft is not the one this folder\'s saved request was made for, so this is a new request: the saved one is left behind.');
+      if (req.stage === 'ready') throw fail('DRAFT_CHANGED');
+      ctx.notice('The draft is not the one this folder\'s request under way was made for, so this is a new request: that one is left behind.');
       req = null;
     }
     const result = (status, extra = {}) => ({ id: req?.id ?? null, site: ctx.site, maker, status: text(status), pending: false, ...extra });
     const done = () => {
       const view = readSaved(ws, 'view.json');
       return result('ready', { artifactHash: view.artifactHash, listingCid: view.list.listingCid, disputeCid: view.list.disputeCid, report: view.validationReport?.status ?? null, scan: req.scan, findings: req.findings ?? null });
+    };
+    /** A draft the site will not build, by either route: its code and its issues, and nothing left saved. */
+    const invalid = (answer) => {
+      forget();
+      return result('invalid', { code: codeOf(answer.json.error), issues: (Array.isArray(answer.json.issues) ? answer.json.issues : []).map((i) => issue(i)) });
     };
     if (req?.stage === 'ready' && req.scan !== 'unread') return done();
     if (!acknowledge) {
@@ -84,12 +95,9 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     // The request: signed here, or saved by a run that stopped before the site's answer reached the folder.
     if (!req) {
       const asked = await siteCall(ctx, 'challenge', { body });
-      // a draft the site will not build is said by its issues, before anything is signed
-      if (asked.status === 400) return result('invalid', { code: codeOf(asked.json.error), issues: (Array.isArray(asked.json.issues) ? asked.json.issues : []).map((i) => issue(i)) });
+      if (asked.status === 400) return invalid(asked);
       if (asked.status !== 200) throw fail('SITE_REFUSED', `${codeOf(asked.json.error, `HTTP ${asked.status}`)}. Nothing was signed.`);
       const auth = await signIn(ctx, asked.json, { action: LIST_ACTION, resource: `list-request:${digest}` });
-      // an earlier request's answer, of another draft or refused since, is not this one's
-      for (const name of ANSWER_FILES) ws.remove(name);
       saveJson(ws, 'request.json', body);
       save(req = { digest, site: ctx.site, stage: 'signed', auth });
       await ctx.step('request:signed');
@@ -97,29 +105,36 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     if (req.stage === 'signed') {
       // the saved bytes, not the draft read now: they are what the wallet signed for
       const sent = await siteCall(ctx, 'submit', { body: { ...readSaved(ws, 'request.json'), auth: req.auth } });
-      if (sent.status !== 202 || !/^[0-9a-f]{32}$/.test(text(sent.json.id))) {
-        save(null);
+      if (sent.status === 202 && ID.test(text(sent.json.id))) {
+        save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id });
+        await ctx.step('request:sent');
+      } else if (sent.status >= 400 && sent.status < 500) {
+        // a definite no: the draft is refused, the sign-in is spent, or the site takes no request now
+        if (sent.status === 400) return invalid(sent);
+        forget();
         if (sent.status === 401 || sent.status === 403) throw fail('REQUEST_NOT_TAKEN');
         throw fail('SITE_REFUSED', `${codeOf(sent.json.error, `HTTP ${sent.status}`)}. Nothing was built: run request again.`);
+      } else {
+        // neither a yes with an id nor a no: the site may have taken it, so the signed request stays saved
+        throw fail('SITE_UNAVAILABLE', `It answered ${sent.status} to the request, with no id to follow.`);
       }
-      save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id });
-      await ctx.step('request:sent');
     }
 
     // The build: followed by its id until it is over, or until this run's time is.
     if (req.stage === 'sent') {
       const until = started + (wait ? Math.min(REQUEST_WAIT_MAX_MS, maxWaitMs) : 0);
+      const poll = ctx.pollMs ?? POLL_MS;
       for (;;) {
-        const got = await siteCall(ctx, 'view', { id: req.id });
+        const got = await siteCall(ctx, 'view', { id: req.id, timeoutMs: Math.max(LOOK_MIN_MS, until - ctx.now()) });
         if (got.status === 404) {
-          save(null);
+          forget();
           throw fail('LISTING_LOST', `Request ${req.id}.`);
         }
         if (got.status !== 200) throw fail('SITE_UNAVAILABLE', `${codeOf(got.json.error, `HTTP ${got.status}`)}.`);
         const view = got.json;
         if (view.status === 'refused' || view.status === 'error') {
           const said = result(view.status, refusalOf(view));
-          save(null);
+          forget();
           return said;
         }
         if (view.status === 'ready') {
@@ -131,8 +146,9 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
           await ctx.step('request:ready');
           break;
         }
-        if (ctx.now() >= until) return result(view.status, { pending: true });
-        await ctx.sleep(ctx.pollMs ?? POLL_MS);
+        // not over: another look only if its wait fits in what is left of this run's time
+        if (ctx.now() + poll >= until) return result(view.status, { pending: true });
+        await ctx.sleep(poll);
       }
     }
 

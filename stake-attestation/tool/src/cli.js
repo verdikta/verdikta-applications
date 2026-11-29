@@ -15,7 +15,7 @@ import { createPinner } from './ipfs.js';
 import { createMaker } from './maker/index.js';
 import { DRAFT_FILES, LISTING_STATE_DIR } from './maker/folder.js';
 import { REQUEST_WAIT_MAX_MS } from './maker/request.js';
-import { DEFAULT_SITE_URL } from './maker/site.js';
+import { siteUrl } from './maker/site.js';
 import { forecastFooter, LATE_CLAIM_NOTE } from './notices.js';
 import { plainText, scrubber } from './secrets.js';
 import { settlementLines } from './settlement.js';
@@ -167,17 +167,6 @@ function pinnerOf(env, scrub) {
   return createPinner({ backend, url: env.VERDIKTA_PIN_URL, token: env.VERDIKTA_PIN_TOKEN ?? null });
 }
 
-/** The site a maker's request goes to. It gets a signed sign-in and answers the maker's scan: https, or this machine. */
-function siteOf(value) {
-  let url = null;
-  try {
-    url = new URL(value ?? DEFAULT_SITE_URL);
-  } catch { /* below */ }
-  const local = url !== null && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-  if (url === null || url.username || url.password || url.search || url.hash || !(url.protocol === 'https:' || (url.protocol === 'http:' && local))) throw usageError('the site is an https URL, or http on this machine: --site or VERDIKTA_SITE_URL');
-  return url.href.replace(/\/+$/, '');
-}
-
 const replacer = (_k, v) => (typeof v === 'bigint' ? v.toString() : v);
 const asJson = (value) => `${JSON.stringify(value, replacer, 2)}\n`;
 const eth = (wei) => `${formatEther(wei)} ETH`;
@@ -298,7 +287,7 @@ function printKeygen(out, r) {
 }
 
 function printRequest(out, r) {
-  out(`Listing request${r.id ? ` ${r.id}` : ''} at ${r.site}: ${r.status}.`);
+  out(`Listing request${r.id ? ` ${r.id}` : ''} at ${r.site}: ${r.status}${r.code ? `, ${r.code}` : ''}.`);
   if (r.pending) {
     out('The build is not over. Run the same command again: it goes on from the saved id, and sends no second request.');
   } else if (r.status !== 'ready') {
@@ -478,7 +467,9 @@ async function dispatch(verb, args, io, env, write) {
       }
       if (sub === 'request') {
         if (given['--max-wait-ms'] !== undefined && !/^[0-9]+$/.test(given['--max-wait-ms'])) throw usageError('--max-wait-ms is a number');
-        const site = siteOf(given['--site'] ?? env.VERDIKTA_SITE_URL);
+        const site = siteUrl(given['--site'] ?? env.VERDIKTA_SITE_URL);
+        // the folder's own check comes before the chain is asked anything: a draft with another key goes nowhere
+        createMaker({ scrub }).checkDraft({ listingDir });
         const maker = createMaker({ ...shared, ...(await walletOptions()), site });
         const r = await maker.request({ listingDir, acknowledge, wait: given['--wait'] === true, maxWaitMs: given['--max-wait-ms'] === undefined ? REQUEST_WAIT_MAX_MS : Number(given['--max-wait-ms']) });
         if (json) write(io.stdout, asJson(r));
@@ -488,6 +479,7 @@ async function dispatch(verb, args, io, env, write) {
         return r.status === 'ready' ? 0 : 1;
       }
       if (given['--escrow'] !== undefined && !/^(0|[1-9][0-9]*)(\.[0-9]{1,18})?$/.test(given['--escrow'])) throw usageError('--escrow is an amount in ETH');
+      createMaker({ scrub }).checkDraft({ listingDir });
       const maker = createMaker({ ...shared, ...(await walletOptions()) });
       const r = await maker.open({ listingDir, acknowledge, escrowWei: given['--escrow'] === undefined ? null : parseEther(given['--escrow']) });
       if (json) write(io.stdout, asJson(r));

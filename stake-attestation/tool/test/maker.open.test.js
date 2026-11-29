@@ -78,6 +78,9 @@ test('open refuses unless the saved arguments of list() are the draft\'s, in eve
   const draft = readDraft(dir);
   writeDraft(dir, { ...draft, stake: { ...draft.stake, bondWei: '1' } });
   await assert.rejects(makerOf(w, api).open({ listingDir: dir, acknowledge: true }), (e) => e.code === 'LIST_MISMATCH' && e.message.includes('bondWei'));
+  // and a change list() does not store, the scope the two archives were built with, is refused too
+  writeDraft(dir, { ...draft, stake: { ...draft.stake, scope: { include: ['src/**', 'script/**'] } } });
+  await assert.rejects(makerOf(w, api).open({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DRAFT_CHANGED');
   writeDraft(dir, draft);
   assert.deepEqual(await chain(), before_, 'no listing, no transaction, no payment');
   // and a folder with no ready request has nothing to open
@@ -99,6 +102,7 @@ test('without --yes open prints the terms the chain will store, the fee read liv
   assert.match(said, /Awards: LOW 0\.0 ETH, MEDIUM 0\.1 ETH, HIGH 0\.4 ETH, CRITICAL 2\.0 ETH/);
   assert.match(said, /Bond 0\.02 ETH/);
   assert.match(said, /invited hunters: 1/i);
+  assert.match(said, /class 133, oracle fee at most 0\.00012 ETH, 0\.0002 ETH for a dispute panel, estimated base cost 0\.000001 ETH, alpha 500, fee-based scaling at most 1\n/);
   assert.match(said, /Listing fee, read from the contract now: 0\.01 ETH/);
   assert.match(said, /Escrow: 2\.0 ETH/);
   assert.match(said, /Total this sends: 2\.01 ETH/);
@@ -214,6 +218,63 @@ test('a transaction that is not mined yet ends the run with the tool\'s still-pe
   assert.deepEqual([after_.listings, after_.nonce, after_.held], [before_.listings + 1n, before_.nonce + 2, before_.held + LISTING_FEE_WEI + TOP]);
 });
 
+test('a fund() signed before a stop is said by its own bytes, and a listing or a payment a replaced block took back is made again', async () => {
+  const dir = await readyDir({ allowlist: [INVITED] });
+  const before_ = await chain();
+  const origin = await w.rpc('evm_snapshot');
+  await assert.rejects(makerOf(w, api, { onStep: stopAt('open:fund-signed') }).open({ listingDir: dir, acknowledge: true, escrowWei: 3n * 10n ** 18n }), /stop/);
+  // the terms of a run again are the saved payment's, whatever --escrow that run has or lacks
+  const notices = [];
+  await assert.rejects(makerOf(w, api, { onNotice: (t) => notices.push(t) }).open({ listingDir: dir }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
+  assert.match(notices.join('\n'), /Escrow: 3\.0 ETH[^]*Total this sends: 3\.01 ETH[^]*was signed here before/);
+  await assert.rejects(makerOf(w, api).open({ listingDir: dir, acknowledge: true, escrowWei: 5n * 10n ** 17n + TOP }), (e) => e.code === 'ESCROW_SIGNED' && e.message.includes('3.0 ETH'));
+  const snapshot = await w.rpc('evm_snapshot');
+  const r = await makerOf(w, api).open({ listingDir: dir, acknowledge: true });
+  assert.equal((await w.sa.getListing(r.listingId)).escrowWei, 3n * 10n ** 18n);
+  // the block that held the payment is replaced: the listing is Listed again, and the folder says opened
+  await w.rpc('evm_revert', [snapshot]);
+  assert.equal((await w.sa.getListing(r.listingId)).state, 0n);
+  const signer = recordingSigner(w);
+  const again = await makerOf(w, api, { signer }).open({ listingDir: dir, acknowledge: true });
+  assert.deepEqual([again.state, signer.signed.transactions.length, (await chain()).held], ['Open', 0, before_.held + LISTING_FEE_WEI + 3n * 10n ** 18n], 'the same bytes, sent again');
+  // the listing itself is taken back: list() goes out again, and the payment is the one this run's terms name, a
+  // new fund() at the top award, since no saved one could be read against a listing that was not there
+  await w.rpc('evm_revert', [origin]);
+  const said = [];
+  const anew = await makerOf(w, api, { signer, onNotice: (t) => said.push(t) }).open({ listingDir: dir, acknowledge: true });
+  assert.match(said.join('\n'), /Escrow: 2\.0 ETH/);
+  assert.deepEqual([anew.state, anew.escrowWei, signer.signed.transactions.length, (await chain()).listings], ['Open', TOP, 1, before_.listings + 1n]);
+});
+
+test('a listing of this version that does not store this folder\'s arguments is never taken for the folder\'s own, and nothing is signed while the wallet has a transaction pending', async () => {
+  // list() is signed and not sent; the wallet lists the same archives and key from elsewhere, with another allowlist
+  const dir = await readyDir({ allowlist: [INVITED] });
+  await assert.rejects(makerOf(w, api, { onStep: stopAt('open:list-signed') }).open({ listingDir: dir, acknowledge: true }), /stop/);
+  const list = readState(dir, 'list.json');
+  await (await w.sa.connect(w.maker).list({ ...list.params, allowlist: [] }, list.listingCid, list.disputeCid, list.knownIssueIds)).wait();
+  const there = await chain();
+  await assert.rejects(makerOf(w, api, { receiptGraceMs: 1 }).open({ listingDir: dir, acknowledge: true }), (e) => e.code === 'ALREADY_LISTED' && e.message.includes(`Listing ${there.listings}`));
+  assert.deepEqual(await chain(), there, 'not funded');
+  // a listing fee of 0, and the wallet's own opening fund() of the listing waiting in the pool: nothing is signed
+  await (await w.sa.setListingFee(0n)).wait();
+  const dir2 = await readyDir();
+  await assert.rejects(makerOf(w, api, { onStep: stopAt('open:listed') }).open({ listingDir: dir2, acknowledge: true }), /stop/);
+  const id = await w.sa.listingCount();
+  await w.rpc('evm_setAutomine', [false]);
+  try {
+    await w.sa.connect(w.maker).fund(id, 0n, { value: TOP });
+    const signer = recordingSigner(w);
+    await assert.rejects(makerOf(w, api, { signer }).open({ listingDir: dir2, acknowledge: true }), (e) => e.code === 'WALLET_BUSY' && e.exitCode === 4);
+    assert.deepEqual(signer.signed.transactions, []);
+    await w.mine();
+    assert.equal((await makerOf(w, api, { signer }).open({ listingDir: dir2, acknowledge: true })).state, 'Open');
+    assert.deepEqual([signer.signed.transactions.length, (await w.sa.getListing(id)).escrowWei], [0, TOP], 'paid once');
+  } finally {
+    await w.rpc('evm_setAutomine', [true]);
+    await (await w.sa.setListingFee(LISTING_FEE_WEI)).wait();
+  }
+});
+
 test('the listing is read again before the payment: one opened from elsewhere is not paid a second time, and a fee that changed after the terms stops the run', async () => {
   // opened by another run of the same wallet between this run's list() and its fund()
   const dir = await readyDir();
@@ -241,6 +302,14 @@ test('the listing is read again before the payment: one opened from elsewhere is
   // a run again names the fee as it is now and opens that same listing
   const done = await makerOf(w, api).open({ listingDir: dir2, acknowledge: true });
   assert.deepEqual([done.listingId, done.state], [await w.sa.listingCount(), 'Open']);
+  // a fund() signed at a fee that has changed since is never sent: the run again signs one at the fee its terms name
+  const dir4 = await readyDir();
+  await (await w.sa.setListingFee(2n * LISTING_FEE_WEI)).wait();
+  await assert.rejects(makerOf(w, api, { onStep: stopAt('open:fund-signed') }).open({ listingDir: dir4, acknowledge: true }), /stop/);
+  await (await w.sa.setListingFee(LISTING_FEE_WEI)).wait();
+  const signer4 = recordingSigner(w);
+  const paid = await makerOf(w, api, { signer: signer4 }).open({ listingDir: dir4, acknowledge: true });
+  assert.deepEqual([paid.state, paid.feeWei, paid.escrowWei, signer4.signed.transactions.length], ['Open', LISTING_FEE_WEI, TOP, 1]);
   // With a listing fee of 0 the contract cannot tell an opening from a top-up. A fund() signed before a stop is still
   // not paid once the wallet opened the listing from elsewhere (that took its nonce), and a run without --yes reads
   // that the listing is open and asks for nothing.

@@ -86,7 +86,8 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      draft's, the disclosure key above all. It prints the terms, the listing fee read now, the
                      escrow (the top award, or --escrow for more) and the total, and sends only with --yes. A
                      version this wallet already lists is named, and not listed twice; the listing is read again
-                     before the payment, and the fee is named as the expected fee
+                     before the payment, and the fee is named as the expected fee. While a transaction of the
+                     wallet is not mined it signs nothing new: exit 4, run it again
 
 A claim folder holds finding.json, report.md, poc.patch and optionally fix.patch. commit keeps its
 files in <claim-dir>/.verdikta-claim/: back that folder up, since losing its keys forfeits the bond.

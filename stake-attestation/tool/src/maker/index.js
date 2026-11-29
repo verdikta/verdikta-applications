@@ -3,23 +3,26 @@
 // object: it holds functions only.
 import { makeContext } from '../context.js';
 import { fail } from '../errors.js';
-import { runKeygen } from './folder.js';
+import { heldDraft, runKeygen } from './folder.js';
 import { runOpen } from './open.js';
 import { runRequest } from './request.js';
-import { DEFAULT_SITE_URL } from './site.js';
+import { siteUrl } from './site.js';
 
 /**
  * @param {object} [options] - createHunter's chain and wallet options (provider, signer, contract, onStep, onNotice,
  *   pollMs, waitMs, receiptGraceMs), and:
- * @param {string} [options.site] - the site's base URL (default: the public site)
+ * @param {string} [options.site] - the site's base URL (default: the public site): https, or http on this machine
  * @param {typeof fetch} [options.fetch] - the fetch the site is called with
  */
 export function createMaker(options = {}) {
-  const ctx = makeContext({ ...options, site: options.site ?? DEFAULT_SITE_URL });
-  /** What must be said before anything is signed needs somewhere to go: a caller gives it one. */
+  const ctx = makeContext({ ...options, site: siteUrl(options.site) });
+  /**
+   * What must be said before anything is signed needs somewhere to go: a caller gives it one. And only `true` is a
+   * yes: a caller's "false", read from a form or the environment, signs and sends nothing.
+   */
   const said = (verb, run) => async (o) => {
     if (!ctx.onNotice) throw fail('USAGE', `${verb} needs onNotice, for what must be said before anyone signs or pays.`);
-    return run(ctx, o);
+    return run(ctx, { ...o, acknowledge: o?.acknowledge === true });
   };
   return Object.freeze({
     /**
@@ -29,6 +32,11 @@ export function createMaker(options = {}) {
      * @returns {Promise<{ listingDir: string, keyFile: string, recipient: string, bytes32: string }>}
      */
     keygen: (o) => runKeygen(o),
+    /**
+     * Holds the folder's draft to the folder's key, on this machine alone: what request and open do first.
+     * @param {{ listingDir: string }} o @returns {{ recipient: string, bytes32: string }} the folder's key
+     */
+    checkDraft: (o) => heldDraft(ctx, o.listingDir).key,
     /**
      * Asks the site to build and sign a listing of the folder's draft, follows the build with `wait` for up to
      * `maxWaitMs`, and saves the answer. Nothing is signed or sent without `acknowledge`. A build not over comes back

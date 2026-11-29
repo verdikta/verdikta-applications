@@ -100,14 +100,14 @@ test('maker is one command word: its row in the table is its verbs\' flags toget
   assert.doesNotMatch(USAGE, /^Hunter tool for/m, 'the help no longer calls the tool the hunter\'s alone');
 });
 
-test('every failure the maker\'s verbs raise has a name in the tool\'s table, and the two that are not refusals keep the exits they had', async () => {
+test('every failure the maker\'s verbs raise has a name in the tool\'s table, and the three that are not refusals keep the exits they had', async () => {
   const { ERROR_TEXTS, ToolError } = await import('../src/errors.js');
   const dir = new URL('../src/maker/', import.meta.url);
   const raised = new Set(fs.readdirSync(dir).flatMap((f) => [...fs.readFileSync(new URL(f, dir), 'utf8').matchAll(/\bfail\('([A-Z][A-Z0-9_]*)'/g)].map((m) => m[1])));
   assert.ok(raised.size >= 12, [...raised].join(' '));
   for (const code of raised) assert.ok(Object.hasOwn(ERROR_TEXTS, code), code);
   const exits = Object.fromEntries([...raised].map((code) => [code, new ToolError(code).exitCode]));
-  assert.deepEqual(Object.entries(exits).filter(([, exit]) => exit !== 1).sort(), [['NEEDS_ACKNOWLEDGEMENT', 3], ['USAGE', 2]]);
+  assert.deepEqual(Object.entries(exits).filter(([, exit]) => exit !== 1).sort(), [['NEEDS_ACKNOWLEDGEMENT', 3], ['USAGE', 2], ['WALLET_BUSY', 4]]);
 });
 
 test('the README\'s tool section describes the maker\'s verbs and the listing folder', () => {

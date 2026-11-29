@@ -6,9 +6,10 @@
 // the server's source for the routes, the fields of each answer and the codes used here.
 //
 // A test sets what the site does next on the object this returns: `status` and `statusCode`, `invalid` (the issues of
-// a 400), `outcome` (ready, refused or error), `pending` (how many reads say building first), `scanStatus`,
-// `tamper` (a function over a challenge before it is answered) and `dropAnswer` (the request is taken, and the
-// connection cut before its answer).
+// a 400, at the challenge or with `invalidAt: 'submit'` at the request), `outcome` (ready, refused or error),
+// `pending` (how many reads say building first), `scanStatus`, `tamper` (a function over a challenge before it is
+// answered), `dropAnswer` (the request is taken, and the connection cut before its answer) and `noId` (it is taken,
+// and answered 202 with no id).
 import crypto from 'node:crypto';
 import http from 'node:http';
 import { ethers } from 'ethers';
@@ -25,7 +26,7 @@ const LIMITS = { cpus: 2, memoryMb: 4096, buildSeconds: 13, testSeconds: 5, runS
 export async function startListingApi(w) {
   const api = { calls: [], listings: new Map(), challenges: new Map(), accepted: 0 };
   api.reset = () => Object.assign(api, {
-    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, dropAnswer: false,
+    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, dropAnswer: false, noId: false,
   });
   api.reset();
 
@@ -76,11 +77,12 @@ export async function startListingApi(w) {
     const job = listing ? api.listings.get(listing[1]) : null;
     if (method === 'GET' && route === '/api/status') return [api.statusCode, api.status];
     if (method === 'POST' && route === '/api/listings/challenge') {
-      if (api.invalid) return [400, { error: 'LISTING_REQUEST_INVALID', issues: api.invalid }];
+      if (api.invalid && api.invalidAt === 'challenge') return [400, { error: 'LISTING_REQUEST_INVALID', issues: api.invalid }];
       const digest = crypto.createHash('sha256').update(JSON.stringify(body)).digest('hex');
       return [200, challenge(LIST_ACTION, `list-request:${digest}`, body.maker)];
     }
     if (method === 'POST' && route === '/api/listings') {
+      if (api.invalid) return [400, { error: 'LISTING_REQUEST_INVALID', issues: api.invalid }];
       const { auth, ...signed } = body;
       const c = used(auth?.nonce);
       try {
@@ -92,7 +94,7 @@ export async function startListingApi(w) {
       api.accepted += 1;
       const made = { id: crypto.randomBytes(16).toString('hex'), body: signed, at: new Date().toISOString(), reads: 0, pending: api.pending, outcome: api.outcome };
       api.listings.set(made.id, made);
-      return [202, view(made, true)];
+      return [202, api.noId ? { status: 'queued' } : view(made, true)];
     }
     if (listing && !job) return [404, { error: 'LISTING_NOT_FOUND' }];
     if (method === 'GET' && job && !listing[2]) {

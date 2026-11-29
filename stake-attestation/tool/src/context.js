@@ -146,10 +146,13 @@ export function makeContext(options = {}) {
     return ctx.provider.estimateGas({ from, to: ctx.contract, data, value });
   });
 
-  /** Signs a call: the record to save before it is sent. The signed bytes stay on this machine until then. */
-  ctx.sign = async ({ data, value = 0n, gasLimit }) => {
+  /**
+   * Signs a call: the record to save before it is sent. The signed bytes stay on this machine until then. `nonce` is
+   * the caller's when it has read one with the state it checked (maker open); else the wallet's next, pending included.
+   */
+  ctx.sign = async ({ data, value = 0n, gasLimit, nonce: checked }) => {
     const from = await ctx.hunterAddress();
-    const nonce = await ctx.rpc(() => ctx.provider.getTransactionCount(from, 'pending'));
+    const nonce = checked ?? await ctx.rpc(() => ctx.provider.getTransactionCount(from, 'pending'));
     const fee = await ctx.feeCap();
     let raw;
     try {

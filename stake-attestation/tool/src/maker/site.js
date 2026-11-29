@@ -27,6 +27,20 @@ export const SITE_ROUTES = Object.freeze({
   scan: 'POST /api/listings/:id/scan',
 });
 
+/**
+ * The site's address, checked. It gets a signed sign-in and answers the maker's scan, so it is https, or http on this
+ * machine, with no credentials, query or fragment; the CLI and the library both take it through here.
+ */
+export function siteUrl(value) {
+  let url = null;
+  try {
+    url = new URL(value ?? DEFAULT_SITE_URL);
+  } catch { /* below */ }
+  const local = url !== null && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if (url === null || url.username || url.password || url.search || url.hash || !(url.protocol === 'https:' || (url.protocol === 'http:' && local))) throw fail('USAGE', 'the site is an https URL, or http on this machine: --site or VERDIKTA_SITE_URL');
+  return url.href.replace(/\/+$/, '');
+}
+
 const CALL_TIMEOUT_MS = 60_000;
 const CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const NONCE = /^[0-9a-f]{32}$/;
@@ -42,13 +56,12 @@ export const codeOf = (value, otherwise = 'UNNAMED') => (typeof value === 'strin
 /**
  * One call. The answer's status and its JSON come back whatever the status, for the caller to read; a site that
  * cannot be reached, is over its time, fails (5xx) or answers no JSON object is SITE_UNAVAILABLE.
- * @param {keyof typeof SITE_ROUTES} name @param {{ id?: string, body?: object }} [o]
+ * @param {keyof typeof SITE_ROUTES} name @param {{ id?: string, body?: object, timeoutMs?: number }} [o]
  * @returns {Promise<{ status: number, json: object }>}
  */
-export async function siteCall(ctx, name, { id, body } = {}) {
-  if (!ctx.site) throw fail('USAGE', 'This needs the site\'s address.');
+export async function siteCall(ctx, name, { id, body, timeoutMs = CALL_TIMEOUT_MS } = {}) {
   const [method, route] = SITE_ROUTES[name].split(' ');
-  const url = `${String(ctx.site).replace(/\/+$/, '')}${route.replace(':id', encodeURIComponent(id ?? ''))}`;
+  const url = `${ctx.site}${route.replace(':id', encodeURIComponent(id ?? ''))}`;
   try {
     return await within((async () => {
       const res = await ctx.fetch(url, {
@@ -61,7 +74,7 @@ export async function siteCall(ctx, name, { id, body } = {}) {
       if (res.status >= 500 && res.status !== 503) throw new Error('the site failed');
       if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new Error('no JSON object');
       return { status: res.status, json };
-    })(), CALL_TIMEOUT_MS, () => fail('SITE_UNAVAILABLE', 'It took too long.'));
+    })(), Math.min(CALL_TIMEOUT_MS, timeoutMs), () => fail('SITE_UNAVAILABLE', 'It took too long.'));
   } catch (err) {
     if (err instanceof ToolError) throw err;
     throw fail('SITE_UNAVAILABLE');
@@ -96,11 +109,11 @@ export async function signIn(ctx, challenge, { action, resource }) {
   if (!(issued <= now + MAX_CLOCK_SKEW_MS && expires > now && expires > issued && expires - issued <= MAX_LIFETIME_MS)) {
     throw fail('SIGN_IN_MISMATCH', `The challenge's times are not those of one made now: issued ${c.issuedAt}, expires ${c.expiresAt}.`);
   }
+  // each field the challenge states is this run's own, and so is the text they make
+  const other = Object.entries({ action, resource, address }).filter(([k, mine]) => c[k] !== mine).map(([k]) => k);
+  if (other.length) throw fail('SIGN_IN_MISMATCH', `The challenge does not state this run's ${other.join(', ')}.`);
   const text = authMessageText({ action, resource, address, nonce: c.nonce, issuedAt: c.issuedAt, expiresAt: c.expiresAt });
-  if (c.message !== text) {
-    const other = [['action', action], ['resource', resource], ['address', address]].filter(([k, mine]) => c[k] !== undefined && c[k] !== mine).map(([k]) => k);
-    throw fail('SIGN_IN_MISMATCH', other.length ? `The challenge names another ${other.join(', another ')} than this run's.` : 'The challenge\'s message is not the one its own fields make.');
-  }
+  if (c.message !== text) throw fail('SIGN_IN_MISMATCH', 'The challenge\'s message is not the one its own fields make.');
   let signature;
   try {
     signature = await ctx.signer.signMessage(text);

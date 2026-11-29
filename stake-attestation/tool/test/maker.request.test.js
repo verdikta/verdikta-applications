@@ -101,6 +101,14 @@ test('a draft whose disclosure key is not the folder\'s is refused, naming both,
   // a private key written where the public half goes is refused the same way, and never repeated
   writeDraft(dir, { ...readDraft(dir), stake: { ...readDraft(dir).stake, disclosureKey: other.identity } });
   await assert.rejects(makerOf(w, api, offline).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DISCLOSURE_KEY_MISMATCH' && !allForms(e).includes(other.identity));
+  // the CLI makes the same check before it asks the chain anything: here its RPC is not there
+  const cli = await runCli(w, ['maker', 'request', dir, '--yes'], { extra: { ...makerEnv(w, api), VERDIKTA_RPC_URL: 'http://127.0.0.1:9' } });
+  assert.match(cli.stderr, /^verdikta-attest: DISCLOSURE_KEY_MISMATCH: /);
+  // a draft file that is a link to a file elsewhere is not read, so nothing of that file can reach the site
+  writeDraft(dir, { ...readDraft(dir), stake: { ...readDraft(dir).stake, disclosureKey: mine } });
+  fs.symlinkSync(stateFile(dir, 'state.json'), path.join(dir, 'deployment_proof.json'));
+  await assert.rejects(makerOf(w, api, offline).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DRAFT_INVALID' && e.message.includes('deployment_proof.json'));
+  fs.rmSync(path.join(dir, 'deployment_proof.json'));
   // and a folder with no key says to make one
   fs.rmSync(stateFile(dir, KEY_FILE));
   await assert.rejects(makerOf(w, api, offline).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DISCLOSURE_KEY_MISSING');
@@ -139,6 +147,9 @@ test('a challenge whose text is not the one the tool builds from its own fields 
     'issued in the future': (c) => rebuilt(c, { issuedAt: iso(Date.now() + 3600000), expiresAt: iso(Date.now() + 3900000) }),
     'good for a month': (c) => rebuilt(c, { expiresAt: iso(Date.now() + 30 * 86400000) }),
     'no message': ({ message: _m, ...c }) => c,
+    'another action in the field alone': (c) => ({ ...c, action: 'pin-dispute' }),
+    'another address in the field alone': (c) => ({ ...c, address: w.hunterWallet.address }),
+    'no resource stated': ({ resource: _r, ...c }) => c,
   };
   for (const [name, tamper] of Object.entries(cases)) {
     api.reset();
@@ -177,8 +188,7 @@ test('a refused or failed request says the site\'s code and issues and changes n
   const asItWas = (label) => {
     assert.ok(fs.readFileSync(path.join(dir, 'code_review.json')).equals(draftBytes), label);
     assert.ok(fs.readFileSync(stateFile(dir, KEY_FILE)).equals(keyBytes), label);
-    for (const f of ['view.json', 'list.json', 'validation-report.json', 'scan.json']) assert.equal(fs.existsSync(stateFile(dir, f)), false, `${label}: ${f}`);
-    assert.equal(fs.existsSync(stateFile(dir)) ? readState(dir).request : null, null, `${label}: no request is saved`);
+    assert.deepEqual(saved(dir), [KEY_FILE], `${label}: no request, no answer and no state file is left`);
   };
   // the request itself is refused, before anything is signed: 400 with the issues
   api.reset();
@@ -188,6 +198,12 @@ test('a refused or failed request says the site\'s code and issues and changes n
   assert.deepEqual([invalid.status, invalid.code, invalid.issues], ['invalid', 'LISTING_REQUEST_INVALID', api.invalid]);
   assert.deepEqual(signer.signed.messages, []);
   asItWas('invalid');
+  // the same refusal from the request itself, after the sign-in: the same code and issues, in text too
+  api.invalidAt = 'submit';
+  const late = await runCli(w, ['maker', 'request', dir, '--yes'], { extra: makerEnv(w, api) });
+  assert.equal(late.code, 1, late.stderr);
+  assert.match(late.stdout, /: invalid, LISTING_REQUEST_INVALID\.\n {2}SPEC_INVALID \/spec\/stake\/bondWei: STAKE_BOND_INVALID/);
+  asItWas('invalid at the request');
   // the builder refuses it: the report's refusals
   api.reset();
   api.outcome = 'refused';
@@ -198,8 +214,7 @@ test('a refused or failed request says the site\'s code and issues and changes n
   // and the CLI says so, by code, exit 1; --json holds the same
   const cli = await runCli(w, ['maker', 'request', dir, '--yes', '--wait'], { extra: makerEnv(w, api) });
   assert.equal(cli.code, 1, cli.stderr);
-  assert.match(cli.stdout, /refused/);
-  assert.match(cli.stdout, /BUILD_FAILED build: forge build exited 1/);
+  assert.match(cli.stdout, /: refused, BUILD_FAILED\.\n {2}BUILD_FAILED build: forge build exited 1/);
   asItWas('refused, from the CLI');
   // the build fails on the site's side
   api.reset();
@@ -212,6 +227,12 @@ test('a refused or failed request says the site\'s code and issues and changes n
   // and the same folder requests again
   api.reset();
   assert.equal((await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true })).status, 'ready');
+  // one folder holds one listing: once it is ready, a changed draft is refused, and the ready answer stays as it is
+  const ready = saved(dir).map((f) => fs.readFileSync(stateFile(dir, f)).toString('base64'));
+  writeDraft(dir, { ...readDraft(dir), stake: { ...readDraft(dir).stake, scope: { include: ['src/**', 'script/**'] } } });
+  const calls = api.calls.length;
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DRAFT_CHANGED');
+  assert.deepEqual([api.calls.length, saved(dir).map((f) => fs.readFileSync(stateFile(dir, f)).toString('base64'))], [calls, ready]);
 });
 
 test('a run that stops at any point goes on from what the folder holds: the site takes one request, and the same answer is saved', async () => {
@@ -242,7 +263,14 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'REQUEST_NOT_TAKEN');
   assert.equal(api.accepted, 1);
   assert.equal(api.posts('/api/listings/challenge').length, 1, 'no new challenge was asked');
-  assert.equal(readState(dir).request, null);
+  assert.deepEqual(saved(dir), [KEY_FILE]);
+  // an answer that says neither yes with an id nor no keeps the signed request: the site may have taken it
+  api.reset();
+  api.noId = true;
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE');
+  assert.equal(readState(dir).request.stage, 'signed');
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'REQUEST_NOT_TAKEN');
+  assert.deepEqual([api.accepted, api.posts('/api/listings/challenge').length], [1, 1]);
 });
 
 test('a build that is not over ends with the tool\'s still-pending code; a run again goes on from the saved id and sends no second request', async () => {
@@ -253,6 +281,11 @@ test('a build that is not over ends with the tool\'s still-pending code; a run a
   assert.deepEqual([first.status, first.pending], ['building', true]);
   const waited = await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 30 });
   assert.equal(waited.pending, true);
+  // the wait is the run's whole time: a look whose wait does not fit in what is left is not started
+  const looks = () => api.calls.filter((c) => c.method === 'GET' && c.route.startsWith('/api/listings/')).length;
+  const [before_, at] = [looks(), Date.now()];
+  assert.equal((await makerOf(w, api, { pollMs: 60000 }).request({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 500 })).pending, true);
+  assert.ok(looks() === before_ + 1 && Date.now() - at < 5000, 'one look, and no sleep past the time given');
   const cli = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--max-wait-ms', '20'], { extra: makerEnv(w, api) });
   assert.equal(cli.code, 4, cli.stderr);
   assert.match(cli.stdout, /building/);
@@ -260,7 +293,7 @@ test('a build that is not over ends with the tool\'s still-pending code; a run a
   const lost = readState(dir).request.id;
   api.listings.delete(lost);
   await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'LISTING_LOST');
-  assert.equal(readState(dir).request, null);
+  assert.deepEqual(saved(dir), [KEY_FILE]);
   assert.equal(api.posts('/api/listings').length, 1, 'one request in all of it');
 });
 
@@ -288,8 +321,12 @@ test('the private half of the disclosure key is in no output, no error, no JSON 
   assert.match(runs[2].stdout, /ready/);
 });
 
-test('the site is a setting: --site or VERDIKTA_SITE_URL, https or this machine', async () => {
+test('the site is a setting: --site or VERDIKTA_SITE_URL, https or this machine, for the library as for the CLI; and only true is a yes', async () => {
   const dir = await makeListingDir(w);
+  assert.throws(() => makerOf(w, { url: 'http://example.invalid' }), (e) => e.code === 'USAGE');
+  api.reset();
+  for (const acknowledge of ['false', 'true', 1]) await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
+  assert.deepEqual(api.calls, []);
   api.reset();
   const flag = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--site', api.url], { extra: { VERDIKTA_WALLET_KEY: w.keyOf(1), VERDIKTA_SITE_URL: 'http://127.0.0.1:9' } });
   assert.equal(flag.code, 0, flag.stderr);

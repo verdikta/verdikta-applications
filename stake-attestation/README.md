@@ -1590,34 +1590,42 @@ in it and nowhere else, and without it no proof a hunter discloses to the listin
   where a rename would overwrite), and a key file someone else can read is refused, not repaired. The private half is
   never printed and never in `--json`, an error or another file; the public half is printed in both its forms.
 - **`maker request`** refuses a draft whose `stake.disclosureKey` is not the folder's key, naming both, before any network
-  call. Without `--yes` it says what it would sign and send, and exits 3. With it:
+  call (the CLI too, before it asks the RPC anything). A draft file that is a link, or larger than a request may be, is
+  not read. Without `--yes` it says what it would sign and send, and exits 3. With it:
   1. The site's `GET /api/status` must name the chain and the contract the tool is set to (`SITE_MISMATCH`).
   2. It asks `POST /api/listings/challenge` and builds the sign-in message itself with the shared package's
      `authMessageText`: the action `list-version`, the resource `list-request:<the SHA-256 of the request it is about to
      send>`, its own address, and the challenge's nonce and times, once each has its form and the times are those of a
      challenge made now (not expired, issued no more than five minutes ahead of this machine's clock, good for an hour
-     at most). It signs its own text, and only if the site's `message` is that same text: else `SIGN_IN_MISMATCH`.
+     at most). The challenge must state that action, resource and address itself, and its `message` must be the same
+     text. The wallet signs the tool's own text; anything else is `SIGN_IN_MISMATCH`, with nothing signed.
   3. The signed request is saved, then sent, and its id saved as soon as the site answers. `--wait` follows the build for
-     up to `--max-wait-ms` (15 minutes at most); a build not over is exit 4, and a run again goes on from the saved id.
-     A run that stopped before the answer arrived sends the same bytes with the same sign-in, which the site takes
-     once: if it took them the first time, the tool says `REQUEST_NOT_TAKEN` and sends nothing new in that run.
+     up to `--max-wait-ms` (15 minutes at most, the whole run's time: a look whose wait does not fit is not started); a
+     build not over is exit 4, and a run again goes on from the saved id. A run that got no usable answer sends the
+     same bytes with the same sign-in, which the site takes once: if it took them the first time, the tool says
+     `REQUEST_NOT_TAKEN` and sends nothing new in that run. Only a definite no (a 4xx) forgets the signed request.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
      (`read-scan` on `listing:<id>`, held the same way) and saves it. On a 400, `refused` or `error` it prints the
-     site's code and each issue, exits 1 and saves no request, so the folder can ask again.
+     site's code and each issue, exits 1 and leaves the folder as it was before it asked. One folder holds one
+     listing: once a request is ready, a changed draft is `DRAFT_CHANGED`, and nothing replaces the ready answer.
 - **`maker open`** makes the listing page's checks, then sends `list()` and the opening `fund()`:
   - The saved arguments of `list()` must be the draft's, by the rule the page uses: `listMismatches`, which moved to the
     shared package (`shared/src/listMismatches.js`), one implementation for both. Windows the draft leaves out are
     common's defaults, an award is read in either of common's two forms, and the disclosure key is compared as the
-    bytes `list()` stores. `LIST_MISMATCH` names what differs, on every run. The oracle settings and the two CIDs are
-    the site's: printed, not compared.
+    bytes `list()` stores. `LIST_MISMATCH` names what differs, on every run; the rest of the draft (the scope, the
+    documents, the commands) is held to the request by its digest (`DRAFT_CHANGED`). The oracle settings and the two
+    CIDs are the site's: printed, all six settings, and not compared.
   - It prints the terms, the listing fee read from the contract now, the escrow (the top award, or `--escrow`) and the
-    total; without `--yes` it signs and sends nothing, a saved transaction included.
+    total before anything goes out; without `--yes` it signs and sends nothing, a saved transaction included.
   - A version the wallet already lists (`activeListingOf`) is not listed again: `ALREADY_LISTED` names that listing.
-  - Before the payment the listing is read again, with `feeDue()` at the same block: still Listed, this wallet's, the
-    same artifact hash, top award and key. The fee must be the one the terms named (`FEE_CHANGED`), and it goes in as
-    `expectedFeeWei`. A listing found Open is not paid.
-  - Each transaction is signed once and saved before it is sent. A run again reads its receipt or sends those bytes at
-    that nonce, and signs a `fund()` anew only while the listing is still Listed.
+  - Before the payment the listing is read again, with `feeDue()` and the wallet's nonce at the same block: still
+    Listed, and still storing every argument of this folder's `list()`. The fee must be the one the terms named
+    (`FEE_CHANGED`), and it goes in as `expectedFeeWei`. A listing found Open is not paid. Nothing is signed while a
+    transaction of the wallet is not mined (`WALLET_BUSY`, exit 4): it may be this payment, sent from elsewhere.
+  - Each transaction is signed once, at that nonce, and saved before it is sent. A run again reads the chain, never its
+    own record: it sends the saved bytes again if they are not mined (a `fund()` only while it is still the payment the
+    listing takes, said by its own amounts: `ESCROW_SIGNED` for another `--escrow`), also after a block that held them
+    was replaced.
 
 Not among these verbs: upkeep and claims, a contract listing's signature, a wallet that is not a key file, a contract
 wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API

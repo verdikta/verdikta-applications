@@ -213,14 +213,14 @@ test('a ready request says whether the arguments of list() the site answered are
   assert.match(said.stdout, /They are NOT the draft's: they differ in disclosureKey, allowlist\. Do not send them to the chain\./);
   const json = JSON.parse((await runCli(w, ['maker', 'request', dir, '--json'], { extra: makerEnv(w, api) })).stdout);
   assert.deepEqual([json.listMatches, json.listDiffers], [false, ['disclosureKey', 'allowlist']]);
-  // An array of awards that only reads like the draft's four is not them: named, as the shared rule's own test holds.
+  // A saved answer that is not a whole one is said, not reported on. Here both files lose their arguments, then hold
+  // an array of awards that only reads like the draft's four: list() takes neither.
   const view = readState(dir, 'view.json');
   const put = (list) => { for (const [f, v] of [['view.json', { ...view, list }], ['list.json', list]]) fs.writeFileSync(stateFile(dir, f), JSON.stringify(v)); };
-  put({ ...view.list, params: { ...view.list.params, awards: [view.list.params.awards.join()] } });
-  assert.deepEqual((await makerOf(w, api).request({ listingDir: dir })).listDiffers, ['disclosureKey', 'awards', 'allowlist']);
-  // a saved answer that is not a whole one (here its arguments are gone, from both files) is said, not reported on
-  put({});
-  await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes('not a whole answer'));
+  for (const broken of [{}, { ...view.list, params: { ...view.list.params, awards: [view.list.params.awards.join()] } }]) {
+    put(broken);
+    await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes('not a whole answer'));
+  }
   // list.json is what a sender reads. With its keys in another order it is the same arguments; one that is no longer
   // the site's answer, in a CID alone, is said and not reported on, and so is a saved answer to another request.
   put(view.list);
@@ -245,7 +245,8 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   api.reset();
   const dir = await makeListingDir(w);
   // an archive CID is missing, the accepted report, or the artifact hash: nothing is saved, the request stays as sent
-  for (const short of [(v) => ({ ...v, list: { ...v.list, disputeCid: '' } }), (v) => ({ ...v, validationReport: null }), (v) => ({ ...v, artifactHash: null })]) {
+  const noOracle = (v) => ({ ...v, list: { ...v.list, params: { ...v.list.params, oracle: undefined } } }); // an argument list() takes, and the draft does not name
+  for (const short of [(v) => ({ ...v, list: { ...v.list, disputeCid: '' } }), (v) => ({ ...v, validationReport: null }), (v) => ({ ...v, artifactHash: null }), noOracle]) {
     api.alterView = short;
     await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('the artifact hash or the accepted report'));
   }
@@ -268,8 +269,8 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   assert.deepEqual([signer.signed.messages, api.calls.length, readState(dir).request.scan], [[], calls, 'unread']);
   // the file as it was, the scan is asked for: another request's scan is not saved as this one's
   fs.writeFileSync(stateFile(dir, 'list.json'), JSON.stringify(list));
-  // nor is an answer with neither a document nor an error saved as a scan
-  for (const not of [(s) => ({ ...s, id: 'f'.repeat(32) }), (s) => ({ id: s.id })]) {
+  // nor is an answer with neither a document that has its findings nor an error that has its code saved as a scan
+  for (const not of [(s) => ({ ...s, id: 'f'.repeat(32) }), (s) => ({ id: s.id }), (s) => ({ ...s, scan: [] }), (s) => ({ id: s.id, error: {} })]) {
     api.alterScan = not;
     await assert.rejects(makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('scan'));
     assert.deepEqual([readState(dir).request.scan, saved(dir).includes('scan.json')], ['unread', false]);
@@ -277,17 +278,35 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   api.alterScan = null;
   const read = await makerOf(w, api).request({ listingDir: dir, acknowledge: true });
   assert.deepEqual([read.scan, read.findings, api.posts('/api/listings').length], ['saved', 1, 1]);
-  // A folder restored without its scan does not call it saved: without --yes it says the scan is to be read, and
-  // with it the scan is read again, with no second request.
-  fs.rmSync(stateFile(dir, 'scan.json'));
-  await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
-  const again = await makerOf(w, api).request({ listingDir: dir, acknowledge: true });
-  assert.deepEqual([again.scan, again.findings, saved(dir).includes('scan.json'), api.posts('/api/listings').length], ['saved', 1, true, 1]);
+  assert.deepEqual([read.scanStatus, read.scanError, readState(dir, 'scan.json').id], ['ok', null, id]);
+  // A folder restored without its scan, with a file that is no scan, or with another request's, does not call it
+  // saved: without --yes it says the scan is to be read, and with it the scan is read again, with no second request.
+  for (const restored of [null, '{}', '[]', JSON.stringify({ ...readState(dir, 'scan.json'), id: 'f'.repeat(32) })]) {
+    if (restored === null) fs.rmSync(stateFile(dir, 'scan.json'));
+    else fs.writeFileSync(stateFile(dir, 'scan.json'), restored);
+    await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT', String(restored));
+    const again = await makerOf(w, api).request({ listingDir: dir, acknowledge: true });
+    assert.deepEqual([again.scan, again.findings, readState(dir, 'scan.json').id, api.posts('/api/listings').length], ['saved', 1, id, 1], String(restored));
+  }
+  // A scan that failed is said as that, in the result and in the text, and is not a scan that found nothing: the
+  // server's two forms, a document that says so (what it found is not a whole scan's) and an error with no document.
+  const failures = [
+    [(s) => ({ ...s, status: 'error', scan: { ...s.scan, status: 'error', error: { code: 'TOOL_FAILED' }, findings: [] } }), ['saved', 'error', 'TOOL_FAILED', 0], /it FAILED \(TOOL_FAILED\); its 0 findings are from what ran/],
+    [(s) => ({ ...s, status: 'error', scan: null, error: { code: 'SCAN_FAILED', detail: 'the baseline scan could not be run' } }), ['saved', 'error', 'SCAN_FAILED', null], /it FAILED \(SCAN_FAILED\), and left no document/],
+  ];
+  for (const [failing, want, text] of failures) {
+    fs.rmSync(stateFile(dir, 'scan.json'));
+    api.alterScan = failing;
+    const r = await makerOf(w, api).request({ listingDir: dir, acknowledge: true });
+    assert.deepEqual([r.status, r.scan, r.scanStatus, r.scanError, r.findings], ['ready', ...want]);
+    assert.match((await runCli(w, ['maker', 'request', dir], { extra: makerEnv(w, api) })).stdout, text);
+  }
   // a listing whose scan was not run has none to read: nothing is asked or signed for it
   api.reset();
   api.scanStatus = 'not_run';
-  const none = await makerOf(w, api, { signer }).request({ listingDir: await makeListingDir(w), acknowledge: true, wait: true });
-  assert.deepEqual([none.status, none.scan, routes().filter((r) => r.includes('/scan')), signer.signed.messages.length], ['ready', 'not_run', [], 3]);
+  const alone = recordingSigner(w);
+  const none = await makerOf(w, api, { signer: alone }).request({ listingDir: await makeListingDir(w), acknowledge: true, wait: true });
+  assert.deepEqual([none.status, none.scan, routes().filter((r) => r.includes('/scan')), alone.signed.messages.length], ['ready', 'not_run', [], 1]);
   // and one the site says it has not finished is not taken for none: the listing is saved, and the scan stays to be read
   api.scanStatus = 'running';
   const dir2 = await makeListingDir(w);
@@ -393,11 +412,13 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   fs.rmSync(stateFile(dir2));
   assert.equal((await makerOf(w, api).request({ listingDir: dir2, acknowledge: true, wait: true })).status, 'ready');
   // An answer that is neither a yes with an id nor a no keeps the signed request, and says the site's code for it
-  api.reset();
-  api.submitAnswer = [503, { error: 'BUILD_BUDGET_UNAVAILABLE', detail: 'the site starts no build just now' }];
-  const dir4 = await makeListingDir(w);
-  await assert.rejects(makerOf(w, api).request({ listingDir: dir4, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('503, BUILD_BUDGET_UNAVAILABLE,'));
-  assert.equal(readState(dir4).request.stage, 'signed');
+  for (const [status, code] of [[503, 'BUILD_BUDGET_UNAVAILABLE'], [500, 'INTERNAL']]) {
+    api.reset();
+    api.submitAnswer = [status, { error: code, detail: 'the site starts no build just now' }];
+    const dir4 = await makeListingDir(w);
+    await assert.rejects(makerOf(w, api).request({ listingDir: dir4, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes(`${status}, ${code}`), code);
+    assert.equal(readState(dir4).request.stage, 'signed', code);
+  }
   // A signed request whose file is lost is still that request: the draft's digest is the saved one's, so the same
   // bytes go out with the same sign-in. If the site took it the first time, there is no second build.
   api.reset();

@@ -75,7 +75,7 @@ export async function siteCall(ctx, name, { id, body, timeoutMs = CALL_TIMEOUT_M
         ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) } : {}),
       });
       const json = await res.json();
-      if (res.status >= 500 && res.status !== 503) throw new Error('the site failed');
+      if (res.status >= 500 && res.status !== 503) throw fail('SITE_UNAVAILABLE', `It answered ${res.status}${codeOf(json?.error, '') && `, ${codeOf(json.error)}`}.`);
       if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new Error('no JSON object');
       return { status: res.status, json };
     })(), Math.min(CALL_TIMEOUT_MS, timeoutMs), () => Object.assign(fail('SITE_UNAVAILABLE', 'It took too long.'), { timedOut: true }));

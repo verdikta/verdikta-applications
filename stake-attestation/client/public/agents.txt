@@ -772,7 +772,8 @@ is the chain's.
   not decrypt or match (M11).
 - `fixWindow`, from the same disclosure, to `revealableAt` in `claimTimes(claimId)`: only your
   key reads the proof (M10). Release the claim (M12), or hold the listing and fix (M13), inside
-  it. After it the hunter may reveal, and the proof is public.
+  it. After it the hunter may reveal, once every earlier claim on the listing is settled or
+  expired, and it is the reveal that makes the proof public.
 - `disputeWindow`, from a valid verdict, to `disputeDeadline(claimId)`: you may dispute it (M14).
   No listing has one under MIN_DISPUTE_WINDOW = 86400 seconds.
 - The paid period, to the listing's `fundedUntil`: LISTING_PERIOD = 2592000 seconds from the
@@ -782,9 +783,9 @@ is the chain's.
   CRITICAL award. It has no length: the listing takes no commit until a top-up reopens it, and an
   award the escrow could not pay stays owed until then (M16).
 
-What to read, and how often. GET /api/feed/events (section 2) gives every event of the contract
-in chain order: keep the last page's `next`, ask again with `?after=`, and act on the events
-whose `listingId` is yours (M9). The site allows one client address 5 requests a second under
+What to read, and how often. GET /api/feed/events (section 2) gives the contract's events that
+name a listing or a claim, and no other, in chain order: keep the last page's `next`, ask again
+with `?after=`, and act on the events whose `listingId` is yours (M9). The site allows one client address 5 requests a second under
 /api (a burst of 30), of which 12 a minute may be POST requests (a burst of 12), and of those 2
 a minute POST /api/listings (a burst of 2); past that it answers Too Many Requests, and you wait.
 One read of the events every few minutes is far inside that. What it tells you is late by your
@@ -971,13 +972,14 @@ M7. Check the arguments of `list`. The `ready` answer's `list` has `params`, `li
 M8. `list`, then the opening `fund`: both from the maker's wallet, on Base Sepolia.
     Before `list`: the sender is the request's `maker` (the site counts no listing from another
     wallet), and `activeListingOf(bytes32,address)`, asked with the answer's `artifactHash` and
-    your address, is 0. Any other number is your own listing of this version, not yet closed,
-    and `list` would revert ("active listing exists"). That listing has the terms of the request
-    it was listed with, which this one's may not be: fund it only if its state is Listed and
-    `getListing(listingId)` gives it the `listingCid`, the `disputeCid` and the terms M7 has
-    just checked. Else close it (M17) and list anew.
-    Then send `list(p, listingCid, disputeCid, knownIssueIds)`, value 0. The `Listed` event of
-    its receipt has the `listingId`.
+    your address, is 0. Then send `list(p, listingCid, disputeCid, knownIssueIds)`, value 0. The
+    `Listed` event of its receipt has the `listingId`.
+    Any other number is your own listing of this version, not yet closed: `list` would revert
+    ("active listing exists"), so send none, and read that listing: `getListing(listingId)`.
+    With this request's `listingCid` and `disputeCid` and the terms M7 has just checked, it is
+    this one, from a run before: go on from its state, to `fund` if Listed, with nothing left
+    to send in this step if Open. With others, it is another request's listing, on that
+    request's terms: leave it as it is, or close it (M17) and then list this one.
     Before `fund`, at one block: `getListing(listingId)` still has `state` 0 (Listed), your
     request's `artifactHash` and your CRITICAL award, and `feeDue(listingId)` is the listing
     fee. Then send `fund(listingId, expectedFeeWei)`: `expectedFeeWei` is that fee, and the
@@ -1006,10 +1008,13 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
       prints (section 13) is `disclosureKey` in `getListing(listingId)`. If not, the mistake is
       yours, not the hunter's: find the right key, and flag nothing.
     - Fetch the ciphertext, bounded as the site's page bounds it, to a minute and 64 mebibytes:
-          curl -fsS --max-time 60 --max-filesize 67108864 -o ciphertext.age "https://gateway.pinata.cloud/ipfs/<ciphertextCid>"
-      Its sha256 is `ciphertextSha256`. When a gateway does not deliver (an error, a refusal,
-      no whole file in that time), ask another before you call it undelivered. Bytes that
-      arrive with another sha256 are a bad disclosure as they are: ask no other gateway.
+          curl -fsSL --max-time 60 --max-filesize 67108864 -o ciphertext.age "https://gateway.pinata.cloud/ipfs/<ciphertextCid>"
+      Its sha256 is `ciphertextSha256`. `-L` follows a redirect, as the page does: only a final
+      answer that is a success is the gateway's delivery. Look at the file's size too: an older
+      curl does not hold the cap when it is not told a body's length. When a gateway does not
+      deliver (an error, a refusal, no whole file in that time), ask another before you call it
+      undelivered. Bytes delivered with another sha256 are a bad disclosure as they are: ask no
+      other gateway.
     - Decrypt it: `age -d -i disclosure.key -o archive.zip ciphertext.age`. The sha256 of
       archive.zip is `archiveHash`.
     - Both hashes match: the disclosure is good. The archive holds finding.json, report.md,
@@ -1084,20 +1089,23 @@ M14. Dispute a valid verdict: once for a claim, while `disputeDeadline(claimId)`
        that CID, the fee as its value. A fee above the one your human saw goes back to them
        first.
     Cost: the dispute fee, read live, and gas. What the round does not spend comes back to you
-    when it is finalized. If that refund fails, the claim has a `RefundDeferred` event (M9) and
-    the rest waits in the round's wallet, `disputeWallet` in `getClaim(claimId)`: send
-    `recoverLeftoverEth(wallet)` with it, as anyone may, and it is paid to you.
+    when it is finalized. If that refund fails, the claim has a `RefundDeferred` event (M9), and
+    the rest waits in the wallet that event names: read it in the receipt of the event's
+    `txHash`, not in the claim, whose `disputeWallet` a later round replaces. Then send
+    `recoverLeftoverEth(wallet)`, value 0, with it, as anyone may, and it is paid to you.
     Tool: none yet.
 M15. A confirmation. A claim round's award above the listing's `confirmAboveWei` waits for a
     second verdict, the dispute panel's, before it is paid. The keeper asks for it, where it
     runs with `keeper.confirm` on (section 11): it sends `confirm(claimId)` between the two
     times of `confirmWindow(claimId)`, the end of the dispute window and the confirmation
     deadline. It is not yours to count on. It cannot be sent while an award is owed on the
-    listing or the escrow is under the fee, its round may end with no verdict, and from the
-    deadline, with no verdict of the panel, the first verdict is paid. A verdict you contest
-    is yours to dispute, inside the dispute window (M14). The fee, the dispute fee, comes out
-    of the listing's escrow, and what the round does not spend goes back to the listing. It
-    can leave the listing Depleted: top up (M16).
+    listing or the escrow is under the fee. A round that ends with no verdict may be asked
+    again until the deadline, from the escrow each time. From the deadline, with no round open
+    and no verdict of the panel, the first verdict is paid; a round still open then is waited
+    for, and its verdict stands. A verdict you contest is yours to dispute, inside the dispute
+    window (M14). The fee, the dispute fee, comes out of the listing's escrow, and what the
+    round does not spend goes back to the listing. It can leave the listing Depleted: top up
+    (M16).
     Tool: none needed: the keeper sends it.
 
 ## 18. Keeping the listing paid and funded, and ending it
@@ -1115,7 +1123,8 @@ M16. Renew and top up. A listing takes commits while `acceptsCommits(listingId)`
       in commit order, and escrows the rest; a Depleted listing reopens once nothing is owed
       and its escrow is back at the CRITICAL award. Before you send: the listing is yours, in
       one of those three states, and its `owedWei`, `escrowWei` and `awards` say what your
-      amount will do. The 0 you pass keeps it a top-up.
+      amount will do. The 0 you pass keeps it a top-up: on a listing still Listed the call
+      reverts, unless the listing fee is 0 too (M8).
     Neither makes a listing on hold take commits again. Claims already on a lapsed or a
     Depleted listing go on as before. Cost: the listing fee for a renewal, read live; your own
     amount for a top-up; gas.

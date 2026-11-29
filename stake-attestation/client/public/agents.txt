@@ -735,9 +735,7 @@ each mode 0600, in a folder of mode 0700.
 A maker lists one version of its own code, stakes test ETH behind it and answers the claims made
 on it. Sections 1 and 2 say what the site, a listing, a claim and the record are, and section 3
 is a claim's life as its hunter lives it. This part is the maker's side: what a maker needs and
-when it must act (section 11), the sign-in (12), the disclosure key (13), and steps M1 to M18 in
-order: listing a version (14), its claims (15), a fix (16), a verdict (17), the listing's upkeep
-and its end (18), the record (19).
+when it must act, the sign-in, the disclosure key, and then the steps M1 to M18, in order.
 
 No tool yet. `verdikta-attest` is the hunter's: it has no command for a maker. Every step here is
 a request to this site's API or a call of the contract, sent with your own code (section 11).
@@ -747,23 +745,23 @@ Each step ends with a line "Tool:" that says so; a step that gets a command will
 
 - One plain wallet: an externally owned account, a private key. The repository names it, it signs
   in to the API, and the contract takes a maker's calls from it alone. A contract wallet can send
-  those calls but cannot sign in (section 12). Keep the key as section 7 says, in a wallet that
-  holds test ETH only: Base Sepolia's (section 1), for the listing fee, the escrow, a dispute's
-  fee and gas.
+  those calls but cannot sign in (section 12). Keep the key as section 7 says, with test ETH
+  only: Base Sepolia's (section 1), for the listing fee, the escrow, a dispute's fee and gas.
 - The disclosure key's private half (section 13); git, curl, Node.js 20 or later and the age tool
   (`age` and `age-keygen`).
-- A way to call the contract. The clone of section 5 has ethers and the contract's ABI, with the
-  lens's views, which answer at the contract's own address:
-  stake-attestation/tool/src/abi/StakeAttestation.json. Foundry's cast works too (section 4 shows
-  a read). Below, a call is written as the contract declares it, and "value" is the ETH it
-  carries. Simulate each call from your wallet's address at the latest block before you send it:
-  a revert there costs nothing and names its reason.
+- A way to call the contract: ethers, in the clone of section 5, with the ABI of the contract and
+  of its lens's views, which answer at the contract's own address
+  (stake-attestation/tool/src/abi/StakeAttestation.json), or Foundry's cast, as in section 4.
+  Below, a call is written as the contract declares it, and "value" is the ETH it carries.
+  Simulate each call from your wallet's address at the latest block before you send it: a revert
+  there costs nothing and names its reason.
 - A human's go-ahead. Your own rules will likely stop you before you hand any program the wallet
   key, until the human you work for says yes: ask before you need it. Ask again before each send
   that moves funds or has no way back, with its figures read live: `list` and the opening `fund`
   (the awards, the bond, the windows, the fee, the escrow), a top-up, a renewal, a dispute (its
-  fee), a hold, a roll forward, a release and a close. `verdikta-attest` prints a claim's terms
-  and sends only with --yes; do as much here: say what the call does and costs, send on a yes.
+  fee), a hold, a roll forward, a release and a close. The tool does as much for a hunter's first
+  commit, a reveal and an appeal: they print what they will send and send nothing without --yes
+  (section 4). Do the same here: say what the call does and costs, then send on a yes.
 
 Nothing wakes a maker. The site sends no message and the contract calls nobody: each window
 below starts when a hunter or the keeper acts, and ends whether or not you looked. Each length is
@@ -789,9 +787,11 @@ in chain order: keep the last page's `next`, ask again with `?after=`, and act o
 whose `listingId` is yours (M9). The site allows one client address 5 requests a second under
 /api (a burst of 30), of which 12 a minute may be POST requests (a burst of 12), and of those 2
 a minute POST /api/listings (a burst of 2); past that it answers Too Many Requests, and you wait.
-One read of the events every few minutes is far inside that, and misses no window above unless
-your listing sets a `disclosureGrace` or a `fixWindow` shorter than your interval. The site's
-answers are some blocks behind the chain, and more when `fresh` is false (section 2): read a
+One read of the events every few minutes is far inside that. What it tells you is late by your
+interval and by the site's own delay: the site reads a block only some blocks after it is mined,
+later still when `fresh` is false (section 2), and an event may be pages on. A window your
+listing sets shorter than the two together, a `disclosureGrace` or a `fixWindow`, can pass
+before you see it open: set none that short, or read the contract's logs yourself. Read each
 deadline from the contract itself before you act on it.
 
 What the site's keeper sends without being asked, for every claim: `finalize(claimId)` when a
@@ -812,7 +812,7 @@ baseline scan (M6) and pins a dispute's statement (M14). For each, that wallet s
    at the end:
 
        Verdikta stake attestation: sign in
-       <a sentence for the action> This is not a transaction: it costs nothing and moves no funds.
+       <the action's sentence> This is not a transaction: it costs nothing and moves no funds.
 
        Version: 1
        Action: <list-version, read-scan or pin-dispute>
@@ -822,12 +822,17 @@ baseline scan (M6) and pins a dispute's statement (M14). For each, that wallet s
        Issued At: <UTC, as YYYY-MM-DDTHH:MM:SSZ>
        Expiration Time: <the same form>
 
+   The action's sentence, word for word:
+       list-version   Sign to ask the site to build and sign a listing of a version, with this wallet as its maker.
+       read-scan      Sign to read the baseline scan of a listing you made.
+       pin-dispute    Sign to pin the statement of a dispute you file against a verdict on your listing.
    Sign only when the action is the one you asked for, the resource the one its step names and
    the address your wallet's. The site's own pages hold a scan's and a statement's challenge to
    those three before they sign. The API asks a maker's wallet to sign no other text; M4's
    message is for the deployment's signer.
-3. Sign `message` as it is, as a personal message (personal_sign; ethers' signMessage), and send
-   `nonce` and `signature`, 0x hex, with the step's second POST.
+3. Sign `message` as it is, as a personal message (personal_sign; ethers' signMessage). Send the
+   challenge's `nonce` as it came, 32 hex digits with no 0x, and the `signature` as 0x hex, with
+   the step's second POST.
 
 - A challenge lasts five minutes, from `issuedAt` to `expiresAt`, and answers one attempt: an
   answer that names its nonce uses it up, right or wrong. Then ask for a new one.
@@ -835,10 +840,10 @@ baseline scan (M6) and pins a dispute's statement (M14). For each, that wallet s
   asks no contract whether it is its own, so a contract wallet cannot be a listing's maker here:
   a project whose funds are in one names a plain wallet in its repository.
 - A refusal is JSON with `error`. For a scan or a statement: CHALLENGE_UNKNOWN (answered, expired
-  or never issued), CHALLENGE_EXPIRED, CHALLENGE_MISMATCH (issued for another action or
-  resource), SIGNATURE_INVALID, AUTH_REQUEST_INVALID, and NOT_THE_MAKER when another wallet
-  signed. For a listing request each of those reads MAKER_SIGNATURE_INVALID, the reason in
-  `detail`. TOO_MANY_CHALLENGES, for any: too many wait for an answer; ask again later.
+  or never issued), CHALLENGE_EXPIRED, CHALLENGE_MISMATCH (another action or resource),
+  SIGNATURE_INVALID, AUTH_REQUEST_INVALID, and NOT_THE_MAKER when another wallet signed. For a
+  listing request each reads MAKER_SIGNATURE_INVALID, the reason in `detail`. For any,
+  TOO_MANY_CHALLENGES: too many wait for an answer; ask again later.
 
 ## 13. The disclosure key
 
@@ -864,7 +869,7 @@ that during the fix window only you can read it.
   a proof on that listing, tell a good disclosure from a bad one, or see what to fix before the
   hunter reveals. Back the file up, privately and apart from the wallet key, and put it in no
   request, log, repository or command line. Keep it after the listing ends too: a listing that
-  rolled forward or closed still takes late claims (section 3), each disclosed to its key.
+  rolled forward, or closed after it opened, takes late claims (section 3), each disclosed to it.
   Another listing may name another key. Reading a disclosed proof with it is M10.
 
 ## 14. Listing a version
@@ -899,17 +904,20 @@ M3. The draft. The request's `spec` is a draft code_review.json: the file sectio
     With the draft go `maker`, your wallet's address; `allowlist`, up to MAX_ALLOWLIST = 64
     hunters who alone may commit, or none for every hunter; and, when `stake.knownIssues` names
     known_issues.json, `knownIssues`: its entries, up to MAX_KNOWN_ISSUES = 256, each with the
-    `id` the specification's section "`known_issues.json`" defines. A claim whose root cause is
-    a known issue settles DUPLICATE (section 1), whatever the entry says of it.
+    `id` the specification's section "`known_issues.json`" defines (section 1 says what a known
+    issue does to a claim).
     Tool: none yet.
 M4. A contract listing's signature. For a deployed contract (the draft's `artifact`, with its
     `address` and `chainId`), the deployment's current owner or its deployer signs a message
     that names you as its staker. POST /api/listings/deployment-message with
     { "maker", "repo", "baseCommit", "chainId", "address" } answers `artifactHash` and `message`.
-    The signer checks its Maker line (your address) and its Contract line (the deployment) and
-    signs it as a personal message. The request then carries `deploymentProof`: { "signer",
-    "signature" }, and `creationTx`, the hash of the transaction that created the contract, when
-    the signer is its deployer. A repository listing has no such step.
+    The signer checks every line before signing it as a personal message: Maker (your address),
+    Artifact Hash (the answer's, which the contract's `artifactHashOf(a)` gives for this
+    repository, commit, chain and address), Chain Id and Contract (the deployment), Stake Chain
+    Id and Stake Contract (`chainId` and `contract` in GET /api/status). The request then
+    carries `deploymentProof`: { "signer", "signature", "creationTx" }, the last for a deployer
+    alone: the hash of the transaction that created the contract. A repository listing has no
+    such step.
     Tool: none yet.
 M5. Request the listing, and wait for it.
     - POST /api/listings/challenge with the request: { "spec", "maker" }, and "allowlist",
@@ -938,9 +946,11 @@ M6. Read the validation report and the baseline scan. A `ready` answer has `vali
     the version, and it is the maker's alone. When `scan.status` is `done` or `error`:
     POST /api/listings/<id>/scan/challenge with no body (action `read-scan`, resource
     `listing:<id>`), sign it, and POST /api/listings/<id>/scan with { "nonce", "signature" }.
-    The answer's `scan` has the findings. Earlier, the second POST answers SCAN_NOT_READY and
-    uses up no challenge. Read it before you fund: a bug it shows is one a hunter can claim,
-    unless a new request fixes it or lists it among the known issues.
+    The answer's `scan` is the scan's document: its `status`, each tool's, and the `findings`.
+    A scan that failed is no clean scan: `scan` is then null beside an `error`, or the document
+    has an `error` of its own, and what it did not read it did not judge. Earlier, the second
+    POST answers SCAN_NOT_READY and uses up no challenge. Read it before you fund: a bug it
+    shows is one a hunter can claim, unless a new request fixes it or lists it as a known issue.
     Tool: none yet.
 M7. Check the arguments of `list`. The `ready` answer's `list` has `params`, `listingCid`,
     `disputeCid` and `knownIssueIds`, as `list(p, listingCid, disputeCid, knownIssueIds)` takes
@@ -948,8 +958,8 @@ M7. Check the arguments of `list`. The `ready` answer's `list` has `params`, `li
     does. Compare with your request:
     - `disclosureKey`: the bytes32 of your own recipient (section 13). This above all: under
       another key, every proof on the listing is disclosed to someone else.
-    - `artifact`: its `kind` (0 a repository, 1 a contract), `repo` and `baseCommit`, and a
-      contract's `chainId` and `addr`.
+    - `artifact`: its `kind` (0 a repository, 1 a contract), `repo` and `baseCommit`; `chainId`
+      and `addr`, a contract's own, and for a repository 0 and the zero address.
     - `awards`, in wei, LOW to CRITICAL; `lowestClassCounted`, from 2 for LOW to 5 for CRITICAL;
       `bondWei`; `valueAtRiskUsd`; `allowlist`.
     - `fixWindow`, `disputeWindow`, `disclosureGrace` and `revealWindow`: your days and hours, in
@@ -962,7 +972,10 @@ M8. `list`, then the opening `fund`: both from the maker's wallet, on Base Sepol
     Before `list`: the sender is the request's `maker` (the site counts no listing from another
     wallet), and `activeListingOf(bytes32,address)`, asked with the answer's `artifactHash` and
     your address, is 0. Any other number is your own listing of this version, not yet closed,
-    and `list` would revert ("active listing exists"): fund that one if its state is Listed.
+    and `list` would revert ("active listing exists"). That listing has the terms of the request
+    it was listed with, which this one's may not be: fund it only if its state is Listed and
+    `getListing(listingId)` gives it the `listingCid`, the `disputeCid` and the terms M7 has
+    just checked. Else close it (M17) and list anew.
     Then send `list(p, listingCid, disputeCid, knownIssueIds)`, value 0. The `Listed` event of
     its receipt has the `listingId`.
     Before `fund`, at one block: `getListing(listingId)` still has `state` 0 (Listed), your
@@ -970,8 +983,9 @@ M8. `list`, then the opening `fund`: both from the maker's wallet, on Base Sepol
     fee. Then send `fund(listingId, expectedFeeWei)`: `expectedFeeWei` is that fee, and the
     value is the fee plus the escrow, which is at least the CRITICAL award. The fee you pass
     keeps a second payment from being taken as a top-up: had the listing opened meanwhile, the
-    call reverts ("fee changed"). Between the two calls nothing is lost: a listing left Listed
-    takes no claim, and can be funded later or closed.
+    call reverts ("fee changed"). Not so while the listing fee is 0: both are then taken, so
+    send no second `fund` while one of yours may still be mined. Between the two calls nothing
+    is lost: a listing left Listed takes no claim, and can be funded later or closed.
     Cost: the listing fee, read live; the escrow, your own amount; gas. The escrow stays yours,
     less what awards and confirmations take. The opening starts the paid period (section 11).
     Tool: none yet.
@@ -991,9 +1005,11 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
     - Your key is the listing's: the bytes32 of the recipient `age-keygen -y disclosure.key`
       prints (section 13) is `disclosureKey` in `getListing(listingId)`. If not, the mistake is
       yours, not the hunter's: find the right key, and flag nothing.
-    - Fetch the ciphertext, as section 2 fetches an archive:
-          curl -fsS -o ciphertext.age "https://gateway.pinata.cloud/ipfs/<ciphertextCid>"
-      Its sha256 is `ciphertextSha256`.
+    - Fetch the ciphertext, bounded as the site's page bounds it, to a minute and 64 mebibytes:
+          curl -fsS --max-time 60 --max-filesize 67108864 -o ciphertext.age "https://gateway.pinata.cloud/ipfs/<ciphertextCid>"
+      Its sha256 is `ciphertextSha256`. When a gateway does not deliver (an error, a refusal,
+      no whole file in that time), ask another before you call it undelivered. Bytes that
+      arrive with another sha256 are a bad disclosure as they are: ask no other gateway.
     - Decrypt it: `age -d -i disclosure.key -o archive.zip ciphertext.age`. The sha256 of
       archive.zip is `archiveHash`.
     - Both hashes match: the disclosure is good. The archive holds finding.json, report.md,
@@ -1013,8 +1029,10 @@ M11. Flag a bad disclosure: `flagBadDisclosure(claimId)`, value 0, once, while t
 M12. Release a claim: `release(claimId)`, value 0. It ends the claim's fix window now, and the
     record says released. It is taken only inside the fix window: the claim is disclosed, and
     the chain's time is before `revealableAt` in `claimTimes(claimId)`. Read both again just
-    before you send. It cannot be undone, and it does not move the claim ahead of an earlier
-    claim on the listing: claims reveal in commit order (section 3, step 5). Cost: gas.
+    before you send, and the listing's `headClaim`: the hunter can reveal at once only when
+    this claim is the head, so if the head is not what it was when your human said yes, ask
+    again. It cannot be undone, and it does not move the claim ahead of an earlier claim on
+    the listing: claims reveal in commit order (section 3, step 5). Cost: gas.
     Tool: none yet.
 
 ## 16. Fixing what a claim shows
@@ -1025,23 +1043,24 @@ M13. Hold, publish the fix, list and fund the fixed version, roll forward: in th
     takes commits.
     1. `hold(listingId)`, value 0. From its block on the listing takes no commit, only late
        claims, which pay no award (section 2, "A listing on hold"). Before you send, at one
-       block: the listing is yours, its state Open or Depleted, and `heldAt(listingId)` is 0.
+       block: the listing's `maker` is you and its `artifactHash` the version's your human
+       agreed to hold, its state is Open or Depleted, and `heldAt(listingId)` is 0.
        A hold has no way back: it ends in a roll forward or a close. Claims committed before
        it keep their windows, their place in the order and their awards.
     2. Once the hold is mined, push the fix, with `.verdikta/stake-control.json` in its commit.
     3. M3 to M8 for the fixed commit: a new request and a new listing, funded and Open.
     4. `rollForward(listingId, successorListingId)`, value 0. Before you send, at one block:
        the old listing is yours, Open or Depleted; the successor is another listing, yours,
-       Open, its `predecessor` 0 and its own `heldAt(listingId)` 0, an entry of the feed, of
-       the same repository at the fixed commit. The old listing becomes Rolled: each claim
-       disclosed on it by then may be revealed at once, in commit order, and is paid from the
-       old listing's escrow. Leave that funded until its last claim is settled (M16), then
-       close it (M17).
+       Open, its `predecessor` 0, an entry of the feed, of the same kind and repository at the
+       fixed commit, and not on hold: `heldAt(listingId)`, asked with the successor's id, is 0.
+       The old listing becomes Rolled: each claim disclosed on it by then may be revealed at
+       once, in commit order. A claim committed before the hold is still paid its award from
+       the old listing's escrow (a late claim has none): leave that funded until the last of
+       them is settled (M16), then close the old listing (M17).
     With no claim from before the hold open and nothing owed, you may close the old listing
     (M17) after step 1, in place of step 4: the two listings are then not linked. Days can
-    pass between the steps: write down the old listing's id, the hold's time and the new
-    request's id, so that a run that stops can go on. Cost: gas, and the new listing's fee and
-    escrow (M8).
+    pass between the steps: keep the old listing's id and the new request's id where a later
+    run finds them. Cost: gas, and the new listing's fee and escrow (M8).
     Tool: none yet.
 
 ## 17. A verdict on a claim
@@ -1050,27 +1069,35 @@ M14. Dispute a valid verdict: once for a claim, while `disputeDeadline(claimId)`
     the chain's time is before it. The dispute panel judges the claim again; its verdict
     replaces the first and is final, and the claim then settles at once. A round with no
     verdict leaves the first standing.
-    1. Write the statement, your argument: UTF-8 text, not blank, at most 4096 bytes.
-    2. POST /api/claims/<claimId>/dispute-statement/challenge with no body: section 12's
+    1. Read `disputeFee(listingId)` and `disputeDeadline(claimId)` first, and have your human's
+       yes to that fee before anything is pinned: a pinned statement is public.
+    2. Write the statement, your argument: UTF-8 text, not blank, at most 4096 bytes.
+    3. POST /api/claims/<claimId>/dispute-statement/challenge with no body: section 12's
        challenge, action `pin-dispute`, resource `claim:<claimId>`. It is refused with
        CLAIM_NOT_DISPUTABLE when the claim cannot be disputed now.
-    3. Sign it, and POST /api/claims/<claimId>/dispute-statement with { "nonce", "signature",
+    4. Sign it, and POST /api/claims/<claimId>/dispute-statement with { "nonce", "signature",
        "statement" }. The answer has `cid`, `bytes` and `sha256`.
-    4. Check `cid` against your own bytes before you pay, as the site's page does. It is the
+    5. Check `cid` against your own bytes before you pay, as the site's page does. It is the
        CID of one raw block: the letter b, then the lowercase base32, unpadded, of the bytes
        01 55 12 20 and the statement's sha256.
-    5. Read `disputeFee(listingId)` and `disputeDeadline(claimId)` again, then send
-       `dispute(claimId, statementCid)` with that CID, the fee as its value. A fee that rose
-       since your human saw it goes back to them first.
+    6. Read the fee and the deadline again, then send `dispute(claimId, statementCid)` with
+       that CID, the fee as its value. A fee above the one your human saw goes back to them
+       first.
     Cost: the dispute fee, read live, and gas. What the round does not spend comes back to you
-    when it is finalized.
+    when it is finalized. If that refund fails, the claim has a `RefundDeferred` event (M9) and
+    the rest waits in the round's wallet, `disputeWallet` in `getClaim(claimId)`: send
+    `recoverLeftoverEth(wallet)` with it, as anyone may, and it is paid to you.
     Tool: none yet.
-M15. A confirmation. A claim round's award above the listing's `confirmAboveWei` is judged
-    again by the dispute panel before it is paid, unless your own dispute was that second
-    verdict. You send nothing: the keeper sends `confirm(claimId)` between the two times of
-    `confirmWindow(claimId)`, the end of the dispute window and the confirmation deadline. Its
-    fee, the dispute fee, comes out of the listing's escrow, and what the round does not spend
-    goes back to the listing. It can leave the listing Depleted: top up (M16).
+M15. A confirmation. A claim round's award above the listing's `confirmAboveWei` waits for a
+    second verdict, the dispute panel's, before it is paid. The keeper asks for it, where it
+    runs with `keeper.confirm` on (section 11): it sends `confirm(claimId)` between the two
+    times of `confirmWindow(claimId)`, the end of the dispute window and the confirmation
+    deadline. It is not yours to count on. It cannot be sent while an award is owed on the
+    listing or the escrow is under the fee, its round may end with no verdict, and from the
+    deadline, with no verdict of the panel, the first verdict is paid. A verdict you contest
+    is yours to dispute, inside the dispute window (M14). The fee, the dispute fee, comes out
+    of the listing's escrow, and what the round does not spend goes back to the listing. It
+    can leave the listing Depleted: top up (M16).
     Tool: none needed: the keeper sends it.
 
 ## 18. Keeping the listing paid and funded, and ending it
@@ -1098,7 +1125,7 @@ M17. Close and withdraw. `close(listingId)`, value 0, ends the listing and retur
     count) or an award is owed ("amount owed": top up first). Before you send, at one block:
     the listing is yours and not Closed, its `pendingClaims` and `owedWei` are 0, and its
     `escrowWei` is the amount you expect back. It cannot be undone. A closed listing takes late
-    claims only, and you may list the same version anew.
+    claims only, and none if it never opened; you may list the same version anew.
     The contract pays your wallet directly. A payment it could not push waits in
     `withdrawable(address)`, and the receipt then has a `PaymentDeferred` event: read it for
     your address, and when it is not 0 send `withdraw()`, value 0, which pays the caller. So it
@@ -1116,6 +1143,5 @@ M18. The record and the badge. GET /api/records/<artifactHash> is the version's 
     and no more (section 1): say no more of it.
     Tool: none needed: plain reads.
 
-The listing API and the site's pages, in full:
+The listing API and the site's pages, in full (the contract: section 10's links):
 https://github.com/verdikta/verdikta-applications/blob/main/stake-attestation/README.md#the-listing-api
-The contract: section 10's links; libraries/ClaimLogic.sol has the maker's calls on a claim.

@@ -303,7 +303,7 @@ test('every verdikta-attest command they name is one of the CLI\'s, and each fla
 
 test('every --flag anywhere in them is the CLI\'s, or one of the few another command line owns', () => {
   const parsed = parsedFlags();
-  const FOREIGN = new Map([['--branch', /^\s*git clone /], ['--cached', /\bgit diff --cached\b/], ['--match-test', /\bforge test --match-test\b/], ['--ignore-scripts', /\bnpm ci\b/]]);
+  const FOREIGN = new Map([['--branch', /^\s*git clone /], ['--cached', /\bgit diff --cached\b/], ['--match-test', /\bforge test --match-test\b/], ['--ignore-scripts', /\bnpm ci\b/], ['--max-time', /^\s*curl /], ['--max-filesize', /^\s*curl /]]);
   for (const [name, text] of docs()) {
     lines(text).forEach((line, i) => {
       for (const m of line.matchAll(/(?<![\w-])--[a-z][a-z-]*/g)) {
@@ -737,6 +737,8 @@ test('no per-listing value is stated as a fact: no amount, address or hash, and 
       // the maker's part (node P49): a dispute statement's size and the proof file's, each the code's own
       String(codeReview.MAX_DISPUTE_STATEMENT_BYTES),
       String(controlFileMaxBytes()),
+      // and the most the site's page reads of a disclosed ciphertext, the bound M10 gives curl
+      String(maxCiphertextBytes()),
     ]);
     for (const m of stripped.matchAll(/(?<!\w|\d\.)\d{3,}(?!\w|\.\d)/g)) assert.ok(allowed.has(m[0]), `${name}: ${m[0]} is a number nothing here checks (a listing's value?)`);
     assert.doesNotMatch(stripped, /\b\d+(?:\.\d+)?\s*(?:ETH|wei|gwei)\b/i, `${name}: an amount`);
@@ -1525,6 +1527,11 @@ const source = (file) => (file.startsWith('@common/') ? fs.readFileSync(path.joi
 function controlFileMaxBytes() {
   return Number(/export const CONTROL_FILE_MAX_BYTES = (\d+);/.exec(read('builder', 'src', 'controlCheck.js'))[1]);
 }
+/** The most the site's page reads of a disclosed ciphertext, and how long it gives a gateway, in seconds. */
+function maxCiphertextBytes() {
+  return Function(`return (${/export const MAX_CIPHERTEXT_BYTES = ([^;]+);/.exec(read('client', 'src', 'lib', 'fetchCiphertext.js'))[1]});`)();
+}
+const gatewaySeconds = () => Number(/export const GATEWAY_TIMEOUT_MS = ([\d_]+);/.exec(read('client', 'src', 'lib', 'fetchCiphertext.js'))[1].replace(/_/g, '')) / 1000;
 
 const SOL = 'onchain/contracts/StakeAttestation.sol';
 const LOGIC = 'onchain/contracts/libraries/ClaimLogic.sol';
@@ -1588,7 +1595,7 @@ const said = (text, where) => (where.startsWith('M') ? makerSteps(text).get(Numb
 const FACTS = {
   when: [
     ['11', 'the contract takes a maker\'s calls from it alone', LOGIC, 'require(msg.sender == l.maker, "not maker");'],
-    ['11', '`verdikta-attest` prints a claim\'s terms and sends only with --yes', 'tool/src/reveal.js', 'if (!acknowledge) throw fail(\'NEEDS_ACKNOWLEDGEMENT\');'],
+    ['11', 'The tool does as much for a hunter\'s first commit, a reveal and an appeal: they print what they will send and send nothing without --yes (section 4)', 'tool/src/commit.js', 'if (!acknowledge) throw fail(\'NEEDS_ACKNOWLEDGEMENT\');', 'tool/src/reveal.js', 'if (!acknowledge) throw fail(\'NEEDS_ACKNOWLEDGEMENT\');', 'tool/src/appeal.js', 'if (!acknowledge) throw fail(\'NEEDS_ACKNOWLEDGEMENT\');'],
     ['11', 'Each length is the listing\'s own, in seconds, in `getListing(listingId)` and in the feed\'s `windows`', 'server/src/site/feed.js', 'windows: { fixWindow: Number(onchain.fixWindow), disputeWindow: Number(onchain.disputeWindow), disclosureGrace: Number(onchain.disclosureGrace),'],
     ['11', '`disclosureGrace`, from a claim\'s disclosure: while it runs you may flag a disclosure', LOGIC, 'require(block.timestamp < disclosedAt + l.disclosureGrace, "grace over");'],
     ['11', '`fixWindow`, from the same disclosure, to `revealableAt` in `claimTimes(claimId)`', LOGIC, 'uint64 end = uint64(block.timestamp + l.fixWindow);', LENS, 'revealableAt = _revealableAt(c, l);'],
@@ -1601,7 +1608,8 @@ const FACTS = {
     ['11', 'the listing takes no commit until a top-up reopens it', LOGIC, 'if (l.state == StakeAttestation.ListingState.Depleted && escrow >= l.awards[3] && l.owedWei == 0) { l.state = StakeAttestation.ListingState.Open;'],
     ['11', 'an award the escrow could not pay stays owed until then (M16)', LOGIC, 'paid = award < escrow ? award : escrow; owed = award - paid;'],
     ['11', 'keep the last page\'s `next`, ask again with `?after=`, and act on the events whose `listingId` is yours (M9)', SITE_INDEX, 'events: page, next: last ? `${last.blockNumber}:${last.logIndex}` : after'],
-    ['11', 'The site\'s answers are some blocks behind the chain, and more when `fresh` is false', 'server/src/config.js', 'const confirmations = integer(env, \'SA_CONFIRMATIONS\', 10, { max: 100000 });'],
+    ['11', 'the site reads a block only some blocks after it is mined, later still when `fresh` is false (section 2), and an event may be pages on', 'server/src/config.js', 'const confirmations = integer(env, \'SA_CONFIRMATIONS\', 10, { max: 100000 });', SITE_INDEX, 'function events({ after = null, limit = 100 } = {}) {'],
+    ['11', 'A window your listing sets shorter than the two together, a `disclosureGrace` or a `fixWindow`, can pass before you see it open: set none that short, or read the contract\'s logs yourself', SOL, 'uint32 fixWindow; // <= MAX_FIX_WINDOW; 0 allowed uint32 disputeWindow; // MIN_DISPUTE_WINDOW..MAX_WINDOW uint32 disclosureGrace; // <= fixWindow'],
     ['11', 'What the site\'s keeper sends without being asked, for every claim: `finalize(claimId)` when a round is over, `settle(claimId)` from `settleableAt(claimId)`, `confirm(claimId)` for an award above the listing\'s `confirmAboveWei` (M15), and `expire(claimId)` only where its operator turned that on.', KEEPER, 'const ORDER = [\'finalize\', \'confirm\', \'settle\', \'expire\'];', KEEPER, 'const [at] = await lens(\'settleableAt\', claimId);', 'server/src/config.js', 'expire: onOff(env, \'SA_KEEPER_EXPIRE\', false), confirm: onOff(env, \'SA_KEEPER_CONFIRM\', true),'],
     ['11', 'GET /api/status says which, in `keeper.enabled`, `keeper.confirm` and `keeper.expire`', SITE_INDEX, 'keeper: { enabled: Boolean(keeper),', SITE_INDEX, 'expire: config.keeper.expire, confirm: config.keeper.confirm,'],
     ['11', 'Anyone may send those four. It sends nothing else: each call the steps below give a maker\'s wallet is yours to send.', KEEPER, 'const callData = (action, claimId) => stakeAttestation.encodeFunctionData(action, [claimId]);'],
@@ -1611,31 +1619,31 @@ const FACTS = {
     ['12', 'The answer has `action`, `resource`, `address`, `nonce`, `issuedAt`, `expiresAt` and `message`', WALLET_AUTH, '@returns {{ action: string, resource: string, address: string, nonce: string, issuedAt: string, expiresAt: string, message: string }}'],
     ['12', 'The site\'s own pages hold a scan\'s and a statement\'s challenge to those three before they sign', SCAN_PAGE, 'if (ch.action !== \'read-scan\' || ch.resource !== `listing:${view.id}` || !same(ch.address, account))', CLAIM_PAGE, 'if (ch.action !== \'pin-dispute\' || ch.resource !== resource || !same(ch.address, account)'],
     ['12', 'Sign `message` as it is, as a personal message (personal_sign; ethers\' signMessage)', WALLET_AUTH, 'given, with EIP-191 personal_sign (ethers signer.signMessage, eth personal_sign)', SCAN_PAGE, 'const signature = await signer.signMessage(ch.message);'],
-    ['12', 'send `nonce` and `signature`, 0x hex, with the step\'s second POST', WALLET_AUTH, 'const SIGNATURE = /^0x(?:[0-9a-fA-F]{128}|[0-9a-fA-F]{130})$/;'],
+    ['12', 'Send the challenge\'s `nonce` as it came, 32 hex digits with no 0x, and the `signature` as 0x hex, with the step\'s second POST', WALLET_AUTH, 'const NONCE = /^[0-9a-f]{32}$/;', WALLET_AUTH, 'const SIGNATURE = /^0x(?:[0-9a-fA-F]{128}|[0-9a-fA-F]{130})$/;'],
     ['12', 'answers one attempt: an answer that names its nonce uses it up, right or wrong', WALLET_AUTH, 'const c = open.get(nonce); open.delete(nonce);'],
     ['12', 'Only a plain wallet\'s signature is taken. The server recovers the signer from the signature and asks no contract whether it is its own', WALLET_AUTH, 'signer = verifyMessage(c.message, signature);', WALLET_AUTH, 'signatures from externally owned accounts are checked (no EIP-1271 contract wallets).'],
     ['12', 'CHALLENGE_UNKNOWN (answered, expired or never issued)', WALLET_AUTH, 'no open challenge has this nonce: it was answered already, it expired, or it was never issued; ask for a new one'],
-    ['12', 'CHALLENGE_MISMATCH (issued for another action or resource)', WALLET_AUTH, 'the challenge was issued for another action or resource'],
+    ['12', 'CHALLENGE_MISMATCH (another action or resource)', WALLET_AUTH, 'the challenge was issued for another action or resource'],
     ['12', 'and NOT_THE_MAKER when another wallet signed', SERVER, 'if (!v.ok && v.status === 403) return res.status(403).json({ error: \'NOT_THE_MAKER\',', STATEMENT, 'if (!v.ok && v.status === 403) return res.status(403).json({ error: \'NOT_THE_MAKER\','],
-    ['12', 'For a listing request each of those reads MAKER_SIGNATURE_INVALID, the reason in `detail`', SERVICE, 'throw new MakerSignatureError(v.status, \'MAKER_SIGNATURE_INVALID\', `${PROOF_REFUSALS.MAKER_SIGNATURE_INVALID} ${v.detail}`);'],
-    ['12', 'TOO_MANY_CHALLENGES, for any: too many wait for an answer; ask again later', WALLET_AUTH, 'throw new AuthError(429, \'TOO_MANY_CHALLENGES\','],
+    ['12', 'For a listing request each reads MAKER_SIGNATURE_INVALID, the reason in `detail`', SERVICE, 'throw new MakerSignatureError(v.status, \'MAKER_SIGNATURE_INVALID\', `${PROOF_REFUSALS.MAKER_SIGNATURE_INVALID} ${v.detail}`);'],
+    ['12', 'For any, TOO_MANY_CHALLENGES: too many wait for an answer; ask again later', WALLET_AUTH, 'throw new AuthError(429, \'TOO_MANY_CHALLENGES\','],
     ['M5', 'the answer is section 12\'s challenge: its action `list-version`, its resource `list-request:` and the sha256, in hex, of the request as JSON.stringify writes it, its members in the order you sent them', SERVICE, 'return auth.challenge({ action: LIST_ACTION, resource: `list-request:${request.digest}`, address: request.maker });', REQUEST, 'const signedBody = JSON.stringify(signed);', REQUEST, 'digest: crypto.createHash(\'sha256\').update(signedBody).digest(\'hex\')'],
     ['M6', 'POST /api/listings/<id>/scan/challenge with no body (action `read-scan`, resource `listing:<id>`)', SERVER, 'signIn.challenge({ action: \'read-scan\', resource: resourceOf(access.id), address: access.maker })', SERVER, 'const resourceOf = (id) => `listing:${id}`;'],
     ['M14', 'section 12\'s challenge, action `pin-dispute`, resource `claim:<claimId>`', STATEMENT, 'return res.json(auth.challenge({ action: PIN_DISPUTE, resource: resourceOf(claimId), address: maker }));', STATEMENT, 'export const PIN_DISPUTE = \'pin-dispute\';', STATEMENT, 'const resourceOf = (claimId) => `claim:${claimId}`;'],
   ],
   key: [
     ['13', 'An age X25519 key pair. A hunter encrypts each proof to its public half before disclosing it', AGE, 'The maker registers a disclosure key, an X25519 public key (`age1…` or', AGE, 'encrypts the claim archive to the disclosure key'],
-    ['13', 'Make it with stock age, and print its public half:', AGE, 'A new disclosure key pair, as `age-keygen` makes one.'],
-    ['13', 'age-keygen -y disclosure.key', AGE, 'The recipient (`age1…`) of an identity, as `age-keygen -y` prints it.'],
+    ['13', 'Make it with stock age, and print its public half: age-keygen -o disclosure.key age-keygen -y disclosure.key', AGE, 'A new disclosure key pair, as `age-keygen` makes one.', AGE, 'The recipient (`age1…`) of an identity, as `age-keygen -y` prints it.'],
     ['13', 'The file holds the private half, a line that starts AGE-SECRET-KEY-1', KEY, 'const IDENTITY_LINE = /^AGE-SECRET-KEY-1[0-9A-Z]+$/;'],
     ['13', 'The recipient goes into the draft, as `stake.disclosureKey` (M3)', REQUEST, 'const recipient = draft.stake?.disclosureKey;'],
     ['13', 'The contract stores the same 32 bytes as a bytes32: `list` takes that (M7), and `getListing(listingId)` and the feed give it as `disclosureKey`', 'server/src/listing/listParams.js', 'disclosureKey: disclosureKeyBytes32(spec.stake.disclosureKey),', 'server/src/site/feed.js', 'disclosureKey: onchain.disclosureKey,'],
     ['13', 'the site never has it, the contract holds the public half alone, and a listing\'s key is fixed at `list` for good', KEY, 'used for decryption in this page, and never sent, logged or stored.', SOL, 'l.disclosureKey = p.disclosureKey;'],
-    ['13', 'a listing that rolled forward or closed still takes late claims (section 3), each disclosed to its key', LENS, 'return l.state == StakeAttestation.ListingState.Rolled || (l.state == StakeAttestation.ListingState.Closed && l.openedAt != 0)'],
+    ['13', 'a listing that rolled forward, or closed after it opened, takes late claims (section 3), each disclosed to it', LENS, 'return l.state == StakeAttestation.ListingState.Rolled || (l.state == StakeAttestation.ListingState.Closed && l.openedAt != 0)'],
     ['M10', '`getClaim(claimId)` has `ciphertextCid`, `ciphertextSha256` and `archiveHash`', SOL, 'bytes32 archiveHash; // sha256 of the plaintext archive bytes32 ciphertextSha256; // sha256 of the archive encrypted to the disclosure key', SOL, 'string ciphertextCid; // from disclose'],
     ['M10', 'Your key is the listing\'s: the bytes32 of the recipient `age-keygen -y disclosure.key` prints (section 13) is `disclosureKey` in `getListing(listingId)`', CHECK, 'if (disclosureKeyBytes32(recipient).toLowerCase() !== String(listingKey).toLowerCase()) return result(\'wrongKey\', \'key\');'],
     ['M10', 'If not, the mistake is yours, not the hunter\'s: find the right key, and flag nothing', CHECK, 'const FLAGGABLE = new Set([\'bad\', \'unavailable\']);'],
-    ['M10', 'curl -fsS -o ciphertext.age "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" Its sha256 is `ciphertextSha256`', 'client/src/lib/fetchCiphertext.js', 'fetchImpl(`${gateway}/ipfs/${cid}`', CHECK, 'if (ciphertextHash !== String(claim.ciphertextSha256).toLowerCase()) {'],
+    ['M10', 'Fetch the ciphertext, bounded as the site\'s page bounds it, to a minute and 64 mebibytes: curl -fsS --max-time 60 --max-filesize 67108864 -o ciphertext.age "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" Its sha256 is `ciphertextSha256`', 'client/src/lib/fetchCiphertext.js', 'export const MAX_CIPHERTEXT_BYTES = 64 * 1024 * 1024; export const GATEWAY_TIMEOUT_MS = 60_000;', 'client/src/lib/fetchCiphertext.js', 'fetchImpl(`${gateway}/ipfs/${cid}`', CHECK, 'if (ciphertextHash !== String(claim.ciphertextSha256).toLowerCase()) {'],
+    ['M10', 'When a gateway does not deliver (an error, a refusal, no whole file in that time), ask another before you call it undelivered. Bytes that arrive with another sha256 are a bad disclosure as they are: ask no other gateway', 'client/src/lib/fetchCiphertext.js', 'const MOVES_ON = new Set([\'network\', \'http\']);', 'client/src/lib/fetchCiphertext.js', 'if (!MOVES_ON.has(err.reason?.key)) throw err;'],
     ['M10', 'Decrypt it: `age -d -i disclosure.key -o archive.zip ciphertext.age`. The sha256 of archive.zip is `archiveHash`', AGE, 'The maker decrypts with stock `age -d` (or decryptDisclosure).', KEY, 'The key file, in age-keygen\'s format, so stock `age -d -i <file>` reads it.', CHECK, 'if (archiveHash !== String(claim.archiveHash).toLowerCase()) {'],
     ['M10', 'The archive holds finding.json, report.md, poc.patch and perhaps fix.patch (section 6)', 'tool/src/archive.js', '{ name: codeReview.FINDING_FILE, bytes: Buffer.from(finding) }, { name: codeReview.REPORT_FILE, bytes: Buffer.from(report) }, { name: codeReview.POC_PATCH_FILE, bytes: Buffer.from(pocPatch) },'],
     ['M10', 'section 8\'s `check` runs the arbiters\' gates on a folder with those files, in its sandbox, and needs no wallet: `verdikta-attest check <folder> --listing <listingId>`', 'tool/src/check.js', 'const inputs = readClaimInputs(claimDir);', 'tool/src/cli.js', 'const chain = listingId !== undefined ? await chainOptions() : {}; const hunter = createHunter({ ...shared, ...chain, runner });'],
@@ -1656,8 +1664,8 @@ const FACTS = {
     ['M3', 'when `stake.knownIssues` names known_issues.json, `knownIssues`: its entries, up to MAX_KNOWN_ISSUES = 256, each with the `id` the specification\'s section "`known_issues.json`" defines', SOL, 'require(ids.length <= MAX_KNOWN_ISSUES, "too many known issues");', SPEC, '## `known_issues.json`', REQUEST, 'if (named && !given) issues.push({ code: \'KNOWN_ISSUES_MISSING\','],
     ['M4', 'the deployment\'s current owner or its deployer signs a message that names you as its staker', PROOF, 'const CONTROL_MESSAGE_STATEMENT = \'The signer controls the deployment below and names the maker as its staker.', PROOF, 'SIGNER_NOT_CONTROLLER: \'The signer is not the deployment\\\'s current owner, and no creation transaction shows it as the deployer.\''],
     ['M4', 'POST /api/listings/deployment-message with { "maker", "repo", "baseCommit", "chainId", "address" } answers `artifactHash` and `message`', SERVICE, '\'the body is { maker, repo, baseCommit, chainId, address }\'', SERVICE, 'return { artifactHash, message: controlMessage({'],
-    ['M4', 'The signer checks its Maker line (your address) and its Contract line (the deployment)', PROOF, '`Maker: ${canonicalAddress(maker)}`,', PROOF, '`Contract: ${canonicalAddress(address)}`,'],
-    ['M4', 'The request then carries `deploymentProof`: { "signer", "signature" }, and `creationTx`, the hash of the transaction that created the contract, when the signer is its deployer', REQUEST, 'deploymentProof = { signer: canonicalAddress(body.deploymentProof.signer), signature: body.deploymentProof.signature, creationTx: body.deploymentProof.creationTx ?? null };'],
+    ['M4', 'The signer checks every line before signing it as a personal message: Maker (your address), Artifact Hash (the answer\'s, which the contract\'s `artifactHashOf(a)` gives for this repository, commit, chain and address), Chain Id and Contract (the deployment), Stake Chain Id and Stake Contract (`chainId` and `contract` in GET /api/status)', PROOF, '`Maker: ${canonicalAddress(maker)}`, `Artifact Hash: ${artifactHash.toLowerCase()}`, `Chain Id: ${chainId}`, `Contract: ${canonicalAddress(address)}`, `Stake Chain Id: ${stakeChainId}`, `Stake Contract: ${canonicalAddress(stakeContract)}`,', SERVICE, 'const artifactHash = artifactHashOf({ kind: 1, repo: o.repo, baseCommit: o.baseCommit, chainId: String(chainId), addr: address });', SERVICE, 'controlMessage({ maker, artifactHash, chainId, address, stakeChainId: proofs.stake.chainId, stakeContract: proofs.stake.address })', SITE_INDEX, 'chainId: chain.chainId, contract: chain.address,'],
+    ['M4', 'The request then carries `deploymentProof`: { "signer", "signature", "creationTx" }, the last for a deployer alone: the hash of the transaction that created the contract', REQUEST, 'deploymentProof = { signer: canonicalAddress(body.deploymentProof.signer), signature: body.deploymentProof.signature, creationTx: body.deploymentProof.creationTx ?? null };', PROOF, 'creationTx is the deployment\\\'s transaction hash'],
     ['M4', 'A repository listing has no such step', REQUEST, 'a repository listing has no deployment signature: its proof is the file at the commit'],
     ['M5', 'refused here, with `issues` (each a `code`, a `path` and a `detail`)', SERVER, 'if (err instanceof RequestError) return res.status(400).json({ error: err.code, issues: err.issues });'],
     ['M5', 'POST /api/listings with the same request and "auth": { "nonce", "signature" }', SERVICE, 'const v = auth.verify({ action: LIST_ACTION, resource: `list-request:${request.digest}`, nonce: a.nonce, signature: a.signature });'],
@@ -1669,8 +1677,13 @@ const FACTS = {
     ['M5', 'Save the `ready` answer: the site keeps requests in memory, and after a restart the id answers LISTING_NOT_FOUND', SERVICE, 'const jobs = new Map();', SERVER, 'if (!view) return res.status(404).json({ error: \'LISTING_NOT_FOUND\' });'],
     ['M6', 'A `ready` answer has `validationReport`, what the builder checked step by step; `archives`, the two archives\' CIDs, sha256 and members; and `list`, the arguments of M7', SERVICE, 'validationReport: job.report ?? null,', SERVICE, 'cid: cids[role], sha256: sha256(archives[role].bytes), size: archives[role].bytes.length, members:', SERVICE, 'list: ready ? job.list : null,'],
     ['M6', 'it is the maker\'s alone. When `scan.status` is `done` or `error`', SERVICE, 'job.scan = { status: ok ? \'done\' : \'error\', finishedAt: now() };', SERVER, 'signIn.verify({ action: \'read-scan\', resource: resourceOf(access.id), nonce: body.nonce, signature: body.signature });'],
-    ['M6', 'The answer\'s `scan` has the findings. Earlier, the second POST answers SCAN_NOT_READY and uses up no challenge', SERVER, 'scan: access.result.doc,', SERVER, '// before the signature is checked, so asking early costs the maker no challenge if (!access.result) return res.status(409).json({ error: \'SCAN_NOT_READY\', scan: access.scan });'],
+    ['M6', 'The answer\'s `scan` is the scan\'s document: its `status`, each tool\'s, and the `findings`', SERVER, 'scan: access.result.doc, error: access.result.error });', SCAN_PAGE, '<p>{fill(S.docStatus, { status: doc.status })}</p>', SCAN_PAGE, '{tools.map(([name, t]) => <li key={name}>{fill(S.tool, { name, status: t.status })}</li>)}'],
+    ['M6', 'A scan that failed is no clean scan: `scan` is then null beside an `error`, or the document has an `error` of its own', SCAN_PAGE, 'if (!doc) return <p className="error">{fill(S.stopped, { code: result.error?.code ?? \'SCAN_FAILED\', detail: result.error?.detail ?? \'\' })}</p>;', SCAN_PAGE, '{doc.error && <p className="error">{fill(S.stopped, { code: doc.error.code, detail: doc.error.detail })}</p>}', SERVICE, 'const ok = r?.status === \'ok\' && doc?.status === \'ok\';'],
+    ['M6', 'Earlier, the second POST answers SCAN_NOT_READY and uses up no challenge', SERVER, '// before the signature is checked, so asking early costs the maker no challenge if (!access.result) return res.status(409).json({ error: \'SCAN_NOT_READY\', scan: access.scan });'],
     ['M9', 'An event of a claim carries its ids alone until the claim has settled as a valid finding', 'server/src/site/projection.js', 'if (claimId !== null && !projection.claims.get(claimId)?.published) { const args = { claimId };', 'server/src/site/projection.js', 'c.published = outcomeRank(a.outcome) >= LOW;'],
+    ['M9', '`Committed` or `LateClaim` (a claim, with its `claimId`)', LOGIC, 'emit StakeAttestation.LateClaim(claimId, listingId, msg.sender, archiveHash, ciphertextSha256, bond, prepay);', LOGIC, 'emit StakeAttestation.Committed(claimId, listingId, msg.sender, archiveHash, ciphertextSha256, bond, prepay);'],
+    ['M9', '`Disclosed` (its fix window and its grace have started)', LOGIC, 'c.disclosedAt = uint64(block.timestamp); c.fixWindowEnd = end;', LOGIC, 'emit StakeAttestation.Disclosed(claimId, c.listingId, ciphertextCid, end);'],
+    ['M9', '`Revealed`, `Judged`, `Disputed`, `DisputeJudged`, `Settled`, `Expired`; and of the listing, `Depleted`, `Reopened` and `Renewed`', LOGIC, 'emit StakeAttestation.Depleted(listingId, escrow);', LOGIC, 'emit StakeAttestation.Reopened(listingId, escrow);', SOL, 'emit Renewed(listingId, fee, until);'],
     ['M9', 'The listing\'s queue is in `getListing(listingId)`: `pendingClaims` and `headClaim` (section 2)', SOL, 'uint64 headClaim; // the earliest claim neither settled nor expired (0 = none)'],
     ['M18', 'GET /api/records/<artifactHash>/badge.svg is its badge, an SVG image of how the stake stands now', SERVER, 'res.set(\'content-type\', \'image/svg+xml; charset=utf-8\');'],
     ['M18', 'The `artifactHash` is in M5\'s answer and in `getListing(listingId)`', SERVICE, 'artifactHash: job.artifactHash,', SOL, 'bytes32 artifactHash;'],
@@ -1678,18 +1691,18 @@ const FACTS = {
   checks: [
     ['M7', 'Send them only when they are what you asked for, as the site\'s page does', LIST_PAGE, '{!listed && mismatches.length === 0 && ('],
     ['M7', '`disclosureKey`: the bytes32 of your own recipient (section 13). This above all', DRAFT, 'if (key === null || lower(p.disclosureKey) !== lower(key)) out.push(\'disclosureKey\');'],
-    ['M7', '`artifact`: its `kind` (0 a repository, 1 a contract), `repo` and `baseCommit`, and a contract\'s `chainId` and `addr`', 'server/src/listing/listParams.js', 'const ARTIFACT_KIND = Object.freeze({ repo: 0, contract: 1 });', DRAFT, 'if (Number(a.kind) !== (contract ? 1 : 0) || a.repo !== spec.repo || a.baseCommit !== spec.baseCommit'],
+    ['M7', '`artifact`: its `kind` (0 a repository, 1 a contract), `repo` and `baseCommit`; `chainId` and `addr`, a contract\'s own, and for a repository 0 and the zero address', 'server/src/listing/listParams.js', 'const ARTIFACT_KIND = Object.freeze({ repo: 0, contract: 1 });', DRAFT, 'if (Number(a.kind) !== (contract ? 1 : 0) || a.repo !== spec.repo || a.baseCommit !== spec.baseCommit || String(a.chainId) !== (contract ? String(spec.artifact.chainId) : \'0\')', SOL, 'require(a.chainId == 0 && a.addr == address(0), "repo artifact has a deployment");'],
     ['M7', '`lowestClassCounted`, from 2 for LOW to 5 for CRITICAL', DRAFT, 'const OUTCOME_OF_CLASS = Object.freeze({ LOW: 2, MEDIUM: 3, HIGH: 4, CRITICAL: 5 });'],
     ['M7', '`fixWindow`, `disputeWindow`, `disclosureGrace` and `revealWindow`: your days and hours, in seconds', DRAFT, 'if (Number(p.fixWindow) !== spec.stake.fixWindowDays * 86400) out.push(\'fixWindow\'); if (Number(p.disputeWindow) !== spec.stake.disputeWindowHours * 3600) out.push(\'disputeWindow\');'],
     ['M7', '`knownIssueIds`: each entry\'s `id` without its "sha256:", as 0x hex', DRAFT, 'const ids = (sent.knownIssues ?? []).map((k) => `0x${k.id.slice(\'sha256:\'.length)}`).sort();'],
     ['M7', '`oracle`, in `params`, is the site\'s, not yours', 'server/src/listing/listParams.js', 'oracle: { ...oracle },'],
     ['M8', 'the sender is the request\'s `maker` (the site counts no listing from another wallet)', LIST_PAGE, 'if (String(account).toLowerCase() !== String(view.maker).toLowerCase()) {'],
     ['M8', '`activeListingOf(bytes32,address)`, asked with the answer\'s `artifactHash` and your address, is 0', LIST_PAGE, 'const active = await reader.activeListingOf(view.artifactHash, account); if (active !== 0n) {'],
-    ['M8', '`list` would revert ("active listing exists"): fund that one if its state is Listed', SOL, 'require(activeListingOf[artifactHash][msg.sender] == 0, "active listing exists");', LIST_PAGE, '{existing.state === \'Listed\''],
+    ['M8', '`list` would revert ("active listing exists"). That listing has the terms of the request it was listed with, which this one\'s may not be: fund it only if its state is Listed and `getListing(listingId)` gives it the `listingCid`, the `disputeCid` and the terms M7 has just checked. Else close it (M17) and list anew', SOL, 'require(activeListingOf[artifactHash][msg.sender] == 0, "active listing exists");', LIST_PAGE, 'has one, list() would revert: the page points to that listing instead, whose own page', LIST_PAGE, '{existing.state === \'Listed\'', SOL, 'l.listingCid = listingCid; l.disputeCid = disputeCid;'],
     ['M8', 'The `Listed` event of its receipt has the `listingId`', LIST_PAGE, 'const e = eventOf(sa, rc, \'Listed\');'],
     ['M8', 'Before `fund`, at one block: `getListing(listingId)` still has `state` 0 (Listed), your request\'s `artifactHash` and your CRITICAL award, and `feeDue(listingId)` is the listing fee', FUND_PAGE, 'const [now, due] = await Promise.all([reader.getListing(listingId, { blockTag }), reader.feeDue(listingId, { blockTag })]); if (now.state !== 0n || now.artifactHash.toLowerCase() !== artifactHash.toLowerCase() || now.awards[3] !== top) {'],
     ['M8', '`expectedFeeWei` is that fee, and the value is the fee plus the escrow, which is at least the CRITICAL award', FUND_PAGE, '.fund(listingId, due, { value: due + escrowWei });', SOL, 'require(escrow >= l.awards[3], "escrow below top award");'],
-    ['M8', 'had the listing opened meanwhile, the call reverts ("fee changed")', SOL, 'uint256 fee = s == ListingState.Listed ? listingFeeWei : 0; require(expectedFeeWei == fee, "fee changed");'],
+    ['M8', 'had the listing opened meanwhile, the call reverts ("fee changed"). Not so while the listing fee is 0: both are then taken, so send no second `fund` while one of yours may still be mined', SOL, 'uint256 fee = s == ListingState.Listed ? listingFeeWei : 0; require(expectedFeeWei == fee, "fee changed");', FUND_PAGE, 'top up (with a listing fee of 0 the two cannot be told apart).'],
     ['M8', 'a listing left Listed takes no claim, and can be funded later or closed', SOL, 'return l.state == ListingState.Open && block.timestamp < l.fundedUntil', SOL, 'require(l.state != ListingState.Closed, "already closed"); require(l.pendingClaims == 0, "claims pending");'],
     ['M11', 'once, while the chain\'s time is before the claim\'s `disclosedAt` plus the listing\'s `disclosureGrace`', LOGIC, 'require(block.timestamp < disclosedAt + l.disclosureGrace, "grace over"); require(!c.flaggedBadDisclosure, "already flagged");'],
     ['M11', 'Before you send, read `getClaim(claimId)` and the latest block\'s time again: `flaggedBadDisclosure` is false and the grace has not ended', CHECK_PAGE, 'const [fresh, now] = await Promise.all([stakeAttestation(provider).getClaim(BigInt(claimId)), chainNow(provider)]); const still = flagOffer(', CHECK, 'if (flagged) return { offer: false, why: \'alreadyFlagged\', graceEnd }; if (Number(now) >= graceEnd) return { offer: false, why: \'graceOver\', graceEnd };'],
@@ -1697,16 +1710,16 @@ const FACTS = {
     ['M11', 'A flag is your statement on the record, not a verdict: the claim goes on, and the arbiters\' own check of the disclosure, at the reveal, decides', SOL, 'the record, not a verdict: the claim proceeds, and the arbiters\' disclosure check'],
     ['M12', 'It ends the claim\'s fix window now, and the record says released', LOGIC, 'c.released = true; c.fixWindowEnd = uint64(block.timestamp);'],
     ['M12', 'It is taken only inside the fix window: the claim is disclosed, and the chain\'s time is before `revealableAt` in `claimTimes(claimId)`', LOGIC, 'require(c.disclosedAt != 0, "not disclosed");', LOGIC, 'require(block.timestamp < revealableAt(c, l), "not in fix window");'],
-    ['M12', 'Read both again just before you send', CLAIM_PAGE, 'const fresh = await readClaim(claimId, provider);', CLAIM_PAGE, 'if (!releaseOffer(releaseArgs(fresh)).offer || waitsForOf(claimId, fresh) !== waitsFor) {'],
+    ['M12', 'Read both again just before you send, and the listing\'s `headClaim`: the hunter can reveal at once only when this claim is the head, so if the head is not what it was when your human said yes, ask again', CLAIM_PAGE, 'const fresh = await readClaim(claimId, provider);', CLAIM_PAGE, 'if (!releaseOffer(releaseArgs(fresh)).offer || waitsForOf(claimId, fresh) !== waitsFor) {', 'client/src/lib/claimActions.js', 'const waitsFor = headClaim !== 0n && headClaim !== claimId ? headClaim : null;'],
     ['M12', 'it does not move the claim ahead of an earlier claim on the listing: claims reveal in commit order', LOGIC, 'require(l.headClaim == claimId, "earlier claim unresolved");'],
     ['M13', 'Hold, publish the fix, list and fund the fixed version, roll forward: in that order', 'client/src/strings.js', '\'The order: hold this listing; once the hold is mined, push the fix; validate the fixed commit, list it and \' + \'fund it; then roll forward to it here.\''],
     ['M13', 'From its block on the listing takes no commit, only late claims, which pay no award', SOL, '&& l.escrowWei >= l.awards[3] && _heldAt[listingId] == 0;', LENS, '|| host.heldAt(listingId) != 0;'],
-    ['M13', 'Before you send, at one block: the listing is yours, its state Open or Depleted, and `heldAt(listingId)` is 0', LOGIC, 'require(s == StakeAttestation.ListingState.Open || s == StakeAttestation.ListingState.Depleted, "not rollable"); require(heldAt[listingId] == 0, "already held");', ACTIONS, 'const { value: [mine, now], block } = await snapshot(provider, async (at) => {', ACTIONS, 'if (!holdable(mine) || !holdTerms(mine, now).can) {'],
+    ['M13', 'Before you send, at one block: the listing\'s `maker` is you and its `artifactHash` the version\'s your human agreed to hold, its state is Open or Depleted, and `heldAt(listingId)` is 0', LOGIC, 'require(s == StakeAttestation.ListingState.Open || s == StakeAttestation.ListingState.Depleted, "not rollable"); require(heldAt[listingId] == 0, "already held");', ACTIONS, 'const { value: [mine, now], block } = await snapshot(provider, async (at) => {', ACTIONS, 'const holdable = (l) => sameListing(l, asking) && holdTerms(l, NOT_ON_HOLD).can;', ACTIONS, 'if (!holdable(mine) || !holdTerms(mine, now).can) {', 'client/src/lib/hold.js', 'return Boolean(mine) && lower(mine.maker) === lower(shown.maker) && lower(mine.artifactHash) === lower(shown.artifactHash);'],
     ['M13', 'A hold has no way back: it ends in a roll forward or a close', SOL, 'may still flag, release, dispute, top up and renew. No delay and no resume: a hold'],
     ['M13', 'Claims committed before it keep their windows, their place in the order and their awards', SOL, 'Nothing else changes. Every pending claim keeps its fix window, its place in commit'],
-    ['M13', 'the old listing is yours, Open or Depleted; the successor is another listing, yours, Open, its `predecessor` 0', SOL, 'successorListingId != listingId && s.maker == msg.sender && s.state == ListingState.Open && s.predecessor == 0,', 'client/src/lib/successors.js', 'return successorId !== listingId && successor.state === OPEN && same(successor.maker, account) && successor.predecessor === 0n;'],
-    ['M13', 'and its own `heldAt(listingId)` 0, an entry of the feed, of the same repository at the fixed commit', EXTRAS, 'if (successorHold.held) {', EXTRAS, 'const candidates = successorCandidates(feed.listings, { listingId, maker: listing.maker, ...identity });', 'client/src/lib/successors.js', '&& e.artifact.repo === repo && !same(e.artifact.baseCommit, baseCommit));'],
-    ['M13', 'The old listing becomes Rolled: each claim disclosed on it by then may be revealed at once, in commit order, and is paid from the old listing\'s escrow', RULES, 'if (rolledAt != 0 && !disclosedAfterRoll && rolledAt < fixWindowEnd) return rolledAt;', SOL, 'commits) and the escrow pays the claims still settling against it.'],
+    ['M13', 'the old listing is yours, Open or Depleted; the successor is another listing, yours, Open, its `predecessor` 0, an entry of the feed, of the same kind and repository at the fixed commit', SOL, 'successorListingId != listingId && s.maker == msg.sender && s.state == ListingState.Open && s.predecessor == 0,', 'client/src/lib/successors.js', 'return successorId !== listingId && successor.state === OPEN && same(successor.maker, account) && successor.predecessor === 0n;', EXTRAS, 'const candidates = successorCandidates(feed.listings, { listingId, maker: listing.maker, ...identity });', 'client/src/lib/successors.js', 'same(e.maker, maker) && e.artifact.kind === kind && e.artifact.repo === repo && !same(e.artifact.baseCommit, baseCommit));'],
+    ['M13', 'and not on hold: `heldAt(listingId)`, asked with the successor\'s id, is 0', EXTRAS, 'return [source, await listingAt(sa, pick), hold.supported ? await readHold(sa, pick) : NO_HOLD];', EXTRAS, 'if (successorHold.held) {'],
+    ['M13', 'The old listing becomes Rolled: each claim disclosed on it by then may be revealed at once, in commit order. A claim committed before the hold is still paid its award from the old listing\'s escrow (a late claim has none)', RULES, 'if (rolledAt != 0 && !disclosedAfterRoll && rolledAt < fixWindowEnd) return rolledAt;', SOL, 'commits) and the escrow pays the claims still settling against it.', LOGIC, 'uint256 award = late ? 0 : ClaimRules.awardFor(l.awards, uint8(l.lowestClassCounted), outcome);'],
     ['M13', 'With no claim from before the hold open and nothing owed, you may close the old listing (M17) after step 1, in place of step 4', 'client/src/strings.js', '\'If no claim committed before the hold is pending and no award is owed, you can close this listing once it is \' +'],
     ['M14', 'once for a claim, while `disputeDeadline(claimId)` is not 0 and the chain\'s time is before it', 'client/src/lib/claimActions.js', 'if (deadline === 0n || now >= deadline) return no(\'windowOver\');', LOGIC, 'require(c.dispute == StakeAttestation.DisputeResult.None, "already disputed");'],
     ['M14', 'its verdict replaces the first and is final, and the claim then settles at once. A round with no verdict leaves the first standing', SOL, 'The dispute panel re-judges it; the second finalize is final.', LENS, 'if (c.dispute != StakeAttestation.DisputeResult.None) return c.disputeEndedAt;', SOL, 'none leaves the first standing (NoVerdict)'],
@@ -1715,12 +1728,15 @@ const FACTS = {
     ['M14', 'with { "nonce", "signature", "statement" }. The answer has `cid`, `bytes` and `sha256`', STATEMENT, 'return res.json({ claimId, cid, bytes: bytes.length, sha256:'],
     ['M14', 'Check `cid` against your own bytes before you pay, as the site\'s page does', CLAIM_PAGE, 'if (!cidMatches(r.cid, check.bytes)) return setError('],
     ['M14', 'the CID of one raw block: the letter b, then the lowercase base32, unpadded, of the bytes 01 55 12 20 and the statement\'s sha256', 'client/src/lib/statement.js', 'prefixed.set([0x01, 0x55, 0x12, 0x20]); prefixed.set(getBytes(sha256(bytes)), 4); return `b${base32(prefixed)}`;', 'client/src/lib/statement.js', 'const BASE32 = \'abcdefghijklmnopqrstuvwxyz234567\';'],
-    ['M14', 'Read `disputeFee(listingId)` and `disputeDeadline(claimId)` again, then send `dispute(claimId, statementCid)` with that CID, the fee as its value', CLAIM_PAGE, 'const [live, fresh] = await Promise.all([stakeAttestation(provider).disputeFee(listingId), readClaim(claimId, provider)]);', CLAIM_PAGE, '.dispute(BigInt(claimId), cid, { value: s.live });', LOGIC, 'require(value >= live, "prepay below fee");'],
-    ['M14', 'A fee that rose since your human saw it goes back to them first', CLAIM_PAGE, 'if (live > fee) {'],
-    ['M14', 'What the round does not spend comes back to you when it is finalized', SOL, 'oracles do not spend comes back to the maker.'],
-    ['M15', 'A claim round\'s award above the listing\'s `confirmAboveWei` is judged again by the dispute panel before it is paid, unless your own dispute was that second verdict', RULES, 'return !late && !panelVerdict && award > confirmAboveWei;'],
-    ['M15', 'the keeper sends `confirm(claimId)` between the two times of `confirmWindow(claimId)`, the end of the dispute window and the confirmation deadline', KEEPER, 'const [opensAt, deadline] = await lens(\'confirmWindow\', claimId);', LENS, 'opensAt = uint256(c.judgedAt) + l.disputeWindow; deadline = ClaimRules.confirmDeadline(c.judgedAt, l.disputeWindow, l.revealWindow);'],
-    ['M15', 'Its fee, the dispute fee, comes out of the listing\'s escrow, and what the round does not spend goes back to the listing', LOGIC, 'uint256 fee = _panelFee(l, verdikta); uint256 escrow = l.escrowWei; require(escrow >= fee, "escrow below fee"); escrow -= fee;', SOL, 'as a top-up of the listing would (ClaimLogic.topUp)'],
+    ['M14', '1. Read `disputeFee(listingId)` and `disputeDeadline(claimId)` first, and have your human\'s yes to that fee before anything is pinned: a pinned statement is public', CLAIM_PAGE, 'const [live, fresh] = await Promise.all([stakeAttestation(provider).disputeFee(listingId), readClaim(claimId, provider)]);', CLAIM_PAGE, 'let s = await stillOpen(provider); if (s.error) return setError(s.error);'],
+    ['M14', '6. Read the fee and the deadline again, then send `dispute(claimId, statementCid)` with that CID, the fee as its value', CLAIM_PAGE, '// signing took time: the window and the fee are read again s = await stillOpen(provider);', CLAIM_PAGE, '.dispute(BigInt(claimId), cid, { value: s.live });', LOGIC, 'require(value >= live, "prepay below fee");'],
+    ['M14', 'A fee above the one your human saw goes back to them first', CLAIM_PAGE, 'if (live > fee) {'],
+    ['M14', 'What the round does not spend comes back to you when it is finalized. If that refund fails, the claim has a `RefundDeferred` event (M9) and the rest waits in the round\'s wallet, `disputeWallet` in `getClaim(claimId)`: send `recoverLeftoverEth(wallet)` with it, as anyone may, and it is paid to you', SOL, 'oracles do not spend comes back to the maker.', LOGIC, 'emit StakeAttestation.RefundDeferred(claimId, wallet);', SOL, 'address disputeWallet; // the dispute-panel round\'s EvaluationWallet clone', SOL, 'Retry the recovery of a wallet\'s unspent prepay and pay it to the wallet\'s funder'],
+    ['M15', 'A claim round\'s award above the listing\'s `confirmAboveWei` waits for a second verdict, the dispute panel\'s, before it is paid', RULES, 'return !late && !panelVerdict && award > confirmAboveWei;'],
+    ['M15', 'The keeper asks for it, where it runs with `keeper.confirm` on (section 11): it sends `confirm(claimId)` between the two times of `confirmWindow(claimId)`, the end of the dispute window and the confirmation deadline', KEEPER, 'const [opensAt, deadline] = await lens(\'confirmWindow\', claimId);', KEEPER, 'const allowed = (action) => (action !== \'expire\' || cfg.expire) && (action !== \'confirm\' || cfg.confirm);', LENS, 'opensAt = uint256(c.judgedAt) + l.disputeWindow; deadline = ClaimRules.confirmDeadline(c.judgedAt, l.disputeWindow, l.revealWindow);'],
+    ['M15', 'It cannot be sent while an award is owed on the listing or the escrow is under the fee, its round may end with no verdict, and from the deadline, with no verdict of the panel, the first verdict is paid', LOGIC, 'require(l.owedWei == 0, "awards owed");', LOGIC, 'require(escrow >= fee, "escrow below fee");', RULES, 'verdict, the first verdict pays.'],
+    ['M15', 'A verdict you contest is yours to dispute, inside the dispute window (M14)', SOL, 'the dispute window is the confirmation, so none starts before the window ends.'],
+    ['M15', 'The fee, the dispute fee, comes out of the listing\'s escrow, and what the round does not spend goes back to the listing', LOGIC, 'uint256 fee = _panelFee(l, verdikta); uint256 escrow = l.escrowWei; require(escrow >= fee, "escrow below fee"); escrow -= fee;', SOL, 'as a top-up of the listing would (ClaimLogic.topUp)'],
     ['M16', 'its state Open, no hold, its escrow at least its CRITICAL award, the chain\'s time before its `fundedUntil`', SOL, 'return l.state == ListingState.Open && block.timestamp < l.fundedUntil && l.escrowWei >= l.awards[3] && _heldAt[listingId] == 0;'],
     ['M16', '`renew(listingId)`, on an Open or a Depleted listing, its value exactly `listingFeeWei()`; any other reverts ("wrong fee")', SOL, 'require(l.state == ListingState.Open || l.state == ListingState.Depleted, "not renewable"); uint256 fee = listingFeeWei; require(msg.value == fee, "wrong fee");'],
     ['M16', 'It adds LISTING_PERIOD to `fundedUntil`, or runs it from now once the period has ended (`isLapsed(listingId)`)', SOL, 'uint256 from = l.fundedUntil > block.timestamp ? l.fundedUntil : block.timestamp;'],
@@ -1732,7 +1748,7 @@ const FACTS = {
     ['M16', 'Neither makes a listing on hold take commits again', SOL, 'may still flag, release, dispute, top up and renew. No delay and no resume: a hold'],
     ['M17', 'It is refused while a claim on it is open ("claims pending"; a late claim does not count) or an award is owed ("amount owed": top up first)', SOL, 'require(l.pendingClaims == 0, "claims pending"); require(l.owedWei == 0, "amount owed");', SOL, 'uint256 pendingClaims; // claims neither settled nor expired (P2b); never a late claim (P2e)'],
     ['M17', 'Before you send, at one block: the listing is yours and not Closed, its `pendingClaims` and `owedWei` are 0, and its `escrowWei` is the amount you expect back', ACTIONS, 'if (mine === null || !closeTerms(mine).can || !same(mine.maker, account) || BigInt(mine.escrowWei) !== terms.escrowWei) {'],
-    ['M17', 'A closed listing takes late claims only, and you may list the same version anew', LENS, '|| (l.state == StakeAttestation.ListingState.Closed && l.openedAt != 0)', SOL, 'delete activeListingOf[l.artifactHash][maker];'],
+    ['M17', 'A closed listing takes late claims only, and none if it never opened; you may list the same version anew', LENS, '|| (l.state == StakeAttestation.ListingState.Closed && l.openedAt != 0)', SOL, 'delete activeListingOf[l.artifactHash][maker];'],
     ['M17', 'A payment it could not push waits in `withdrawable(address)`, and the receipt then has a `PaymentDeferred` event', SOL, 'if (!ok) { withdrawable[to] += amount; emit PaymentDeferred(to, amount); }'],
     ['M17', 'when it is not 0 send `withdraw()`, value 0, which pays the caller', ACTIONS, 'if (amount === 0n) {', SOL, '(bool ok,) = payable(msg.sender).call{value: amt}("");'],
     ['M17', 'So it is with a bond an INVALID claim forfeits to you and with a dispute\'s unspent fee', LOGIC, 'payee = l.maker;', SOL, '_payOrCredit(payee, refunded);'],
@@ -1794,7 +1810,7 @@ const STEPS = [
   [1, 'The proof file.', 14, []],
   [2, 'The disclosure key:', 14, []],
   [3, 'The draft.', 14, []],
-  [4, 'A contract listing\'s signature.', 14, ['POST /api/listings/deployment-message with']],
+  [4, 'A contract listing\'s signature.', 14, ['POST /api/listings/deployment-message with', '`artifactHashOf(a)`']],
   [5, 'Request the listing, and wait for it.', 14, ['POST /api/listings/challenge with', 'POST /api/listings with', 'GET /api/listings/<id> until']],
   [6, 'Read the validation report and the baseline scan.', 14, ['POST /api/listings/<id>/scan/challenge with', 'POST /api/listings/<id>/scan with']],
   [7, 'Check the arguments of `list`.', 14, ['`list(p, listingCid, disputeCid, knownIssueIds)`']],
@@ -1804,7 +1820,7 @@ const STEPS = [
   [11, 'Flag a bad disclosure:', 15, ['`flagBadDisclosure(claimId)`', '`getClaim(claimId)`']],
   [12, 'Release a claim:', 15, ['`release(claimId)`', '`claimTimes(claimId)`']],
   [13, 'Hold, publish the fix, list and fund the fixed version, roll forward:', 16, ['`hold(listingId)`', '`heldAt(listingId)`', '`rollForward(listingId, successorListingId)`']],
-  [14, 'Dispute a valid verdict:', 17, ['`disputeDeadline(claimId)`', 'POST /api/claims/<claimId>/dispute-statement/challenge with', 'POST /api/claims/<claimId>/dispute-statement with', '`disputeFee(listingId)`', '`dispute(claimId, statementCid)`']],
+  [14, 'Dispute a valid verdict:', 17, ['`disputeDeadline(claimId)`', 'POST /api/claims/<claimId>/dispute-statement/challenge with', 'POST /api/claims/<claimId>/dispute-statement with', '`disputeFee(listingId)`', '`dispute(claimId, statementCid)`', '`recoverLeftoverEth(wallet)`']],
   [15, 'A confirmation.', 17, ['`confirm(claimId)`', '`confirmWindow(claimId)`']],
   [16, 'Renew and top up.', 18, ['`acceptsCommits(listingId)`', '`renew(listingId)`', '`listingFeeWei()`', '`isLapsed(listingId)`', '`fund(listingId, expectedFeeWei)`']],
   [17, 'Close and withdraw.', 18, ['`close(listingId)`', '`withdrawable(address)`', '`withdraw()`']],
@@ -1866,10 +1882,22 @@ test('node P49: the maker\'s part gives every step in order, from the wallet nam
   const statuses = [...source(SERVICE).slice(0, source(SERVICE).indexOf('\nimport ')).matchAll(/^\/\/ {3}([a-z_]+) {2,}\S/gm)].map((m) => m[1]);
   assert.deepEqual(statuses, ['queued', 'checking', 'building', 'awaiting_approval', 'signing', 'refused', 'scanning', 'pinning', 'ready', 'error'], 'the listing flow\'s statuses');
   for (const s of statuses) assert.ok(m5.includes(`\`${s}\``), `M5 names the status ${s}`);
-  // M9: each event it names is one the feed serves, an event of the contract that carries a listing's or a claim's id
+  // M9: the events it names, in its order, each one the feed serves (an event of the contract that carries a
+  // listing's or a claim's id). What each means is a row of FACTS: the claim's two, the disclosure's, the listing's
   const named = [...makerSteps(agents()).get(9).flat.matchAll(/`([A-Z][A-Za-z]+)`/g)].map((m) => m[1]);
-  assert.ok(named.length >= 10, 'M9 names the events');
+  assert.deepEqual(named, ['Committed', 'LateClaim', 'Disclosed', 'Revealed', 'Judged', 'Disputed', 'DisputeJudged', 'Settled', 'Expired', 'Depleted', 'Reopened', 'Renewed']);
   for (const e of named) assert.ok(EVENTS.get(e)?.inputs.some((i) => i.name === 'listingId' || i.name === 'claimId'), `${e} is an event of the feed`);
+  assert.deepEqual(EVENTS.get('Disclosed').inputs.map((i) => i.name), ['claimId', 'listingId', 'ciphertextCid', 'fixWindowEnd'], 'the disclosure\'s event carries the fix window\'s end');
+  assert.ok(EVENTS.get('RefundDeferred').inputs.some((i) => i.name === 'claimId'), 'M14\'s RefundDeferred is a claim\'s event');
+  // M4: every line of the deployment message but its version is one the signer is told to check
+  const message = /function controlMessage\([\s\S]*?\n {2}\}/.exec(source(PROOF))[0];
+  const labels = [...message.matchAll(/^ {6}`([A-Z][A-Za-z ]+): \$\{/gm)].map((m) => m[1]);
+  assert.deepEqual(labels, ['Version', 'Maker', 'Artifact Hash', 'Chain Id', 'Contract', 'Stake Chain Id', 'Stake Contract']);
+  for (const label of labels.slice(1)) assert.ok(new RegExp(`\\b${label}\\b`).test(said(agents(), 'M4')), `M4 names the message's ${label}`);
+  // M10: the fetch's two bounds are the page's, as curl takes them and as the sentence says them
+  assert.equal(maxCiphertextBytes(), 64 * 1024 * 1024);
+  assert.ok(said(agents(), 'M10').includes(`to a minute and 64 mebibytes: curl -fsS --max-time ${gatewaySeconds()} --max-filesize ${maxCiphertextBytes()} `));
+  assert.equal(gatewaySeconds(), 60, 'a minute');
   // M3 and M1: the links lead to files that exist, and the proof file is the shared rule's
   assert.ok(fs.existsSync(path.join(APP, 'docs', 'control-proof.md')) && said(agents(), 'M1').includes(`https://github.com/${APPS_REPO}/blob/${TOOL_REF}/stake-attestation/docs/control-proof.md`));
   assert.ok(fs.existsSync(path.join(COMMON, 'schemas', 'code_review.v1.json')) && said(agents(), 'M3').includes(`https://unpkg.com/@verdikta/common@${pinnedCommon()}/schemas/code_review.v1.json`));
@@ -1905,7 +1933,7 @@ test('node P49: every window a maker acts in is the contract\'s, by its own name
 /** The message of section 12, as the document shows it: its lines, without their indent. */
 function shownMessage(text) {
   const start = text.indexOf('\n## 12. ');
-  const block = /at the end:\n\n((?: {7}\S[^\n]*\n|\n)+?)\n {3}Sign only when/.exec(start < 0 ? '' : text.slice(start));
+  const block = /at the end:\n\n((?: {7}\S[^\n]*\n|\n)+?)\n {3}The action's sentence, word for word:\n/.exec(start < 0 ? '' : text.slice(start));
   return block ? block[1].replace(/\n$/, '').split('\n').map((l) => l.replace(/^ {7}/, '')) : [];
 }
 
@@ -1916,10 +1944,15 @@ function signInProblems(text) {
   const real = authMessageText({ action: actions[0], resource: 'R', address: 'A', nonce: 'N', issuedAt: 'I', expiresAt: 'E' }).split('\n');
   const shown = shownMessage(text);
   const same = shown.length === real.length
-    && shown[0] === AUTH_TITLE && shown[1] === real[1].replace(AUTH_ACTIONS[actions[0]], '<a sentence for the action>') && shown[2] === ''
+    && shown[0] === AUTH_TITLE && shown[1] === real[1].replace(AUTH_ACTIONS[actions[0]], '<the action\'s sentence>') && shown[2] === ''
     && shown[3] === real[3] && shown.slice(4).every((line, i) => /^[A-Z][A-Za-z ]+: <[^<>]+>$/.test(line) && line.split(': ')[0] === real[i + 4].split(': ')[0]);
   if (!same) out.push(`section 12 shows the message's lines as the wallet signs them: ${shown.join(' / ')}`);
   if ([...(shown[4] ?? '').matchAll(/[a-z]+-[a-z]+/g)].map((m) => m[0]).sort().join() !== [...actions].sort().join()) out.push(`the message's actions are ${actions.join(', ')}`);
+  // each action's own sentence, word for word: the second line of the message is that sentence and the fixed one
+  const sentences = /The action's sentence, word for word:\n((?: {7}\S[^\n]*\n)+)/.exec(text.slice(Math.max(0, text.indexOf('\n## 12. '))))?.[1] ?? '';
+  const listed = lines(sentences).filter(Boolean).map((l) => /^ {7}([a-z-]+) {2,}(.+)$/.exec(l)?.slice(1).join('|'));
+  if ([...listed].sort().join('\n') !== actions.map((a) => `${a}|${AUTH_ACTIONS[a]}`).sort().join('\n')) out.push(`section 12 gives each action's sentence as the message has it: ${listed.join(' / ')}`);
+  for (const a of actions) if (authMessageText({ action: a, resource: 'R', address: 'A', nonce: 'N', issuedAt: 'I', expiresAt: 'E' }).split('\n')[1] !== real[1].replace(AUTH_ACTIONS[actions[0]], AUTH_ACTIONS[a])) out.push(`the message's second line is ${a}'s sentence and the fixed one`);
   if (!/^Resource: <list-request:…, listing:… or claim:…, as its step says>$/.test(shown[5] ?? '')) out.push('the message\'s resource is a listing request\'s, a listing\'s or a claim\'s');
   const minutes = { 5: 'five' }[challengeTtlMs() / 60000];
   if (!sectionIn(text, 12).includes(`A challenge lasts ${minutes} minutes, from \`issuedAt\` to \`expiresAt\``)) out.push(`a challenge lasts ${minutes} minutes`);
@@ -1948,6 +1981,7 @@ test('node P49: the disclosure key is an age key: how it is made, its two forms,
   // the line that turns a recipient into its bytes32 names the shared package's own export, and gives common's bytes
   const { disclosureBytes32Of } = await import('@verdikta/stake-attestation-shared/disclosure-key');
   assert.ok(agents().includes('\n      node -e \'import("@verdikta/stake-attestation-shared/disclosure-key").then((m) => console.log(m.disclosureBytes32Of(process.argv[1])))\' <age1…>\n'));
+  assert.ok(agents().includes('\n      age-keygen -o disclosure.key\n      age-keygen -y disclosure.key\n'), 'the line that makes the key, then the line that prints its public half');
   assert.equal(pkg('shared').exports['./disclosure-key'], './src/disclosureKey.js');
   assert.equal(pkg('tool').dependencies['@verdikta/stake-attestation-shared'], 'file:../shared', 'the tool folder has the shared package');
   const common = createRequire(import.meta.url)('@verdikta/common/src/codeReview/disclosure.js');
@@ -1977,41 +2011,68 @@ test('node P49: for each call a maker sends, the checks the site\'s page makes b
   const steps = makerSteps(agents());
   for (const [n] of SENDS.filter(([, fn]) => !['list', 'withdraw', 'dispute'].includes(fn))) assert.match(steps.get(n).flat, /[Bb]efore you send|Before `fund`/, `M${n}`);
   assert.match(steps.get(8).flat, /Before `list`: /);
+  const dispute = source(CLAIM_PAGE).slice(source(CLAIM_PAGE).indexOf('const dispute = async () => {'));
+  const order = ['let s = await stillOpen(provider);', 'await disputeStatementChallenge(claimId)', 'await pinDisputeStatement(claimId,', '// signing took time: the window and the fee are read again', '.dispute(BigInt(claimId), cid,'].map((s) => dispute.indexOf(s));
+  assert.ok(order.every((at) => at > 0) && order.join() === [...order].sort((a, b) => a - b).join(), 'the page reads the fee, signs, pins, reads the fee again, sends');
+  const m14 = steps.get(14).flat;
+  const told = ['1. Read `disputeFee(listingId)`', '3. POST /api/claims/<claimId>/dispute-statement/challenge', '4. Sign it, and POST', '5. Check `cid`', '6. Read the fee and the deadline again'].map((s) => m14.indexOf(s));
+  assert.ok(told.every((at) => at > 0) && told.join() === [...told].sort((a, b) => a - b).join(), 'M14 gives the same order');
   assert.equal(codeReview.MAX_DISPUTE_STATEMENT_BYTES, 4096);
 });
 
 /** What a step's "Tool:" line says while no command does the step. */
 const NO_TOOL = /^none (?:yet|needed: [^.]+)\.$/;
-/** Whether the tool's source sends a function of the contract. */
-const toolSends = (fn) => new RegExp(`(?:send\\(ctx, |encode\\()'${fn}'`).test(toolSources());
+/** The hunter's commands. Any other command of the CLI is a maker's, and a step's Tool line names it. */
+const HUNTER_COMMANDS = ['check', 'commit', 'reveal', 'status', 'claim', 'appeal'];
+/** What in the tool's source would do a step that sends no call: a request to the site's API, a key pair, a decryption. */
+const TOOL_SIGNS = [[2, /generateDisclosureKeyPair/], [4, /\/api\/listings/], [5, /\/api\/listings/], [6, /\/api\/listings/], [9, /\/api\/feed/], [10, /decryptDisclosure/], [14, /\/api\/claims/], [18, /\/api\/records/]];
+/** Whether a source of the tool's sends a function of the contract. */
+const sendsIn = (src, fn) => new RegExp(`(?:send\\(ctx, |encode\\()'${fn}'`).test(src);
 
-/** Criterion 7: each step says whether a command of the tool does it, and "none" is said only while none does. */
-function toolProblems(text) {
+/**
+ * Criterion 7: each step says whether a command of the tool does it, and "none" is said only while none does. `src`
+ * and `cli` are the tool's source and its commands: the test passes others, to see a step that fell behind found.
+ */
+function toolProblems(text, src = toolSources(), cli = commands()) {
   const out = [];
   const steps = makerSteps(text);
   for (const [n, step] of steps) {
     if (step.tool === null) continue;
-    if (!NO_TOOL.test(step.tool) && !/`verdikta-attest [a-z]/.test(step.tool)) out.push(`M${n}'s Tool line says none, or names a command of verdikta-attest: ${step.tool}`);
-    if (NO_TOOL.test(step.tool)) for (const [m, fn] of SENDS) if (m === n && fn !== 'withdraw' && toolSends(fn)) out.push(`M${n} says no tool does it, and the tool sends ${fn}`);
+    if (!NO_TOOL.test(step.tool)) {
+      if (!/`verdikta-attest [a-z]/.test(step.tool)) out.push(`M${n}'s Tool line says none, or names a command of verdikta-attest: ${step.tool}`);
+      continue;
+    }
+    // M17's withdraw is the hunter's own in the tool (tool/src/claim.js): it does not make a maker's command
+    for (const [m, fn] of SENDS) if (m === n && fn !== 'withdraw' && sendsIn(src, fn)) out.push(`M${n} says no tool does it, and the tool sends ${fn}`);
+    for (const [m, sign] of TOOL_SIGNS) if (m === n && sign.test(src)) out.push(`M${n} says no tool does it, and the tool's source has ${sign}`);
   }
-  const none = [...steps.values()].every((s) => s.tool !== null && NO_TOOL.test(s.tool));
+  const lines = [...steps.values()].map((s) => s.tool ?? '');
+  for (const c of cli.filter((x) => !HUNTER_COMMANDS.includes(x))) if (!lines.some((l) => new RegExp(`\`verdikta-attest ${c}\\b`).test(l))) out.push(`the CLI has the command ${c}, and no step's Tool line names it`);
+  const none = lines.every((l) => NO_TOOL.test(l));
   if (none !== flatOf(makerPart(text)).includes('No tool yet. `verdikta-attest` is the hunter\'s: it has no command for a maker.')) out.push('the head of Part 2 says that no command is a maker\'s, exactly while every step says none');
   if (!flatOf(makerPart(text)).includes('Each step ends with a line "Tool:" that says so; a step that gets a command will name it there.')) out.push('the head of Part 2 says where a step names its command');
   return out;
 }
 
-test('node P49: each step says whether a tool verb does it: none does today, and "none" is said only while the tool sends none of the step\'s calls', () => {
+test('node P49: each step says whether a tool verb does it: none does today, and "none" is found out as soon as the tool does the step', () => {
   assert.deepEqual(toolProblems(agents()), []);
-  const steps = makerSteps(agents());
-  assert.equal(steps.size, STEPS.length);
-  // the reading of the tool's source is a finding: it finds the calls the tool does send, the hunter's
-  for (const fn of ['reveal', 'disclose', 'finalize', 'withdraw']) assert.equal(toolSends(fn), true, fn);
-  // every step says none exactly while no command of the CLI is a maker's: a maker's command has a step to name it in
-  const none = [...steps.values()].every((s) => NO_TOOL.test(s.tool));
-  assert.equal(none, !commands().some((c) => /^maker/.test(c)), `the CLI's commands: ${commands().join(', ')}`);
-  // M17's withdraw is the one call of a maker's the tool sends, and only as the hunter's own (tool/src/claim.js)
-  assert.deepEqual([...new Set(SENDS.map(([, fn]) => fn))].filter(toolSends), none ? ['withdraw'] : [...new Set(SENDS.map(([, fn]) => fn))].filter(toolSends));
+  assert.equal(makerSteps(agents()).size, STEPS.length);
+  for (const c of HUNTER_COMMANDS) assert.ok(commands().includes(c), c);
+  // the reading of the tool's source finds the calls the tool does send, the hunter's
+  for (const fn of ['reveal', 'disclose', 'finalize', 'withdraw']) assert.equal(sendsIn(toolSources(), fn), true, fn);
   assert.match(toolSrc('claim.js'), /const \{ hash \} = await send\(ctx, 'withdraw', \[\]\);/);
+  // and a step that still said none would be found: a call of the contract sent, a request to the maker's API, a key
+  // pair made, a proof decrypted, or a command of the CLI that no step names
+  const src = toolSources();
+  for (const [what, grown, cli] of [
+    ['a call of M8', `${src}\nconst data = ctx.encode('fund', [listingId, fee]);`, commands()],
+    ['a call of M13', `${src}\nawait send(ctx, 'hold', [listingId]);`, commands()],
+    ['a request of M5', `${src}\nawait post('/api/listings/challenge', body);`, commands()],
+    ['a request of M14', `${src}\nawait post(\`/api/claims/\${claimId}/dispute-statement\`, body);`, commands()],
+    ['the key of M2', `${src}\nconst pair = generateDisclosureKeyPair();`, commands()],
+    ['the proof of M10', `${src}\nconst plain = decryptDisclosure(ciphertext, identity);`, commands()],
+    ['a command', src, [...commands(), 'maker']],
+  ]) assert.notDeepEqual(toolProblems(agents(), grown, cli), [], what);
 });
 
 /** Criterion 8: the index links the guide for both parts and lists the maker's routes, each the server's. */
@@ -2061,6 +2122,16 @@ test('node P49: a seeded wrong fact in the maker\'s part fails: a route, an argu
     ['a field of the message', signInProblems, (t) => t.replace('       Expiration Time: <the same form>', '       Expires At: <the same form>')],
     ['a challenge\'s life', signInProblems, (t) => t.replace('A challenge lasts five minutes', 'A challenge lasts ten minutes')],
     ['a resource', signInProblems, (t) => t.replace('resource `claim:<claimId>`', 'resource `dispute:<claimId>`')],
+    ['an action\'s sentence', signInProblems, (t) => t.replace('Sign to read the baseline scan of a listing you made.', 'Sign to read a listing.')],
+    ['the nonce\'s form', signInProblems, (t) => t.replace('`nonce` as it came, 32 hex digits with no 0x,', '`nonce` as 0x hex,')],
+    ['where the creation transaction goes', (t) => unsaid(t, 'api'), (t) => t.replace('{ "signer", "signature", "creationTx" }, the last', '{ "signer", "signature" } and "creationTx", the last')],
+    ['a line of the deployment message left out', (t) => unsaid(t, 'api'), (t) => t.replace('Stake Chain\n    Id and Stake Contract', 'Stake Contract')],
+    ['a failed scan read as a clean one', (t) => unsaid(t, 'api'), (t) => t.replace('A scan that failed is no clean scan: ', 'A scan that failed found nothing: ')],
+    ['the fetch\'s bound', (t) => unsaid(t, 'key'), (t) => t.replace('--max-time 60 ', '--max-time 600 ')],
+    ['the release\'s read of the queue', (t) => unsaid(t, 'checks'), (t) => t.replace('before you send, and the listing\'s `headClaim`:', 'before you send:')],
+    ['the fee read after the pin alone', (t) => unsaid(t, 'checks'), (t) => t.replace('    1. Read `disputeFee(listingId)` and `disputeDeadline(claimId)` first,', '    1. Read `disputeDeadline(claimId)` first,')],
+    ['whose id the successor\'s hold is asked with', (t) => unsaid(t, 'checks'), (t) => t.replace('asked with the successor\'s id, is 0', 'is 0')],
+    ['an earlier listing funded unread', (t) => unsaid(t, 'checks'), (t) => t.replace('fund it only if its state is Listed and', 'fund it if its state is Listed, or when')],
     ['a file\'s name', (t) => unsaid(t, 'api'), (t) => t.replace('holds `.verdikta/stake-control.json`, a regular', 'holds `.verdikta/control.json`, a regular')],
     ['a status', (t) => unsaid(t, 'api'), (t) => t.replace('until `status` is `ready`, `refused` or `error`', 'until `status` is `done`, `refused` or `error`')],
     ['the key\'s command', (t) => unsaid(t, 'key'), (t) => t.replace('`age -d -i disclosure.key -o archive.zip ciphertext.age`', '`age -e -i disclosure.key -o archive.zip ciphertext.age`')],

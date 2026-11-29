@@ -1639,8 +1639,8 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      `list.json` is what such a sender reads, so every run on a ready request first holds the saved answer together,
      before anything is said or signed on it: `view.json` is this request's and whole, and `list.json` and
      `validation-report.json` are what it holds, in any order of keys (`SAVED_ANSWER_CHANGED`). A folder restored
-     without its `scan.json`, or with one that is not this request's scan, reads the scan again, and a scan that is in
-     the folder is taken from it, whatever a stop left the state at.
+     without its `scan.json`, or with one that is not this request's scan, reads the scan again. A whole answer, or
+     a scan, that is in the folder is taken from it, whatever a stop left the state at.
 
 Not among these verbs: `list()` and the opening `fund()` (#258), upkeep and claims, a contract listing's signature, a
 wallet that is not a key file, a contract wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API

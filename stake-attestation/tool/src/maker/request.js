@@ -34,9 +34,8 @@ const ID = /^[0-9a-f]{32}$/;
 const text = (v) => (typeof v === 'string' ? v : '');
 /** A value as JSON with every object's keys in order: two saved values are the same when this text is. */
 /**
- * Whether a ready view is a whole answer, and this wallet's: arguments list() takes, every one of them (the contract's
- * own encoding of the call says so, the oracle's settings included), both archive CIDs, the artifact hash and the
- * accepted report. An answer is saved, and a saved one reported on, only if it is.
+ * Whether a ready view is a whole answer, and this wallet's: every argument list() takes (the contract's own encoding
+ * of the call says so), both archive CIDs, the artifact hash and the accepted report. Only such a one is saved.
  */
 function whole(ctx, view, maker) {
   try {
@@ -51,8 +50,7 @@ function whole(ctx, view, maker) {
 /**
  * A scan's answer for request `id`, over (done or error) and in one of the server's two forms: the builder's
  * document, with its own outcome (ok or error) and its findings, or no document and the error that says why. Null
- * for anything else, a scan not over among them: nothing else is saved as a scan, or read back as one, and what is
- * saved names its request.
+ * for anything else: nothing else is saved as a scan or read back as one, and what is saved names its request.
  */
 function scanOf(j, id) {
   if (!j || typeof j !== 'object' || j.id !== id || !['done', 'error'].includes(j.status)) return null;
@@ -137,8 +135,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       const { view, list } = answer();
       // the page's check, on every ready answer: said here and acted on by whatever sends list(), never by this verb
       const differs = listDiffers(draft, list);
-      // What the scan was is read from its own file. It ran only if the site says done and its document says ok: any
-      // other is said as failed, with the code there is, and what it found is not the count of a scan that ran.
+      // the scan ran only if the site says done and its document says ok: any other is said as failed, with its code
       const scan = req.scan === 'saved' ? savedScan() : null;
       const ran = scan?.status === 'done' && scan.scan?.status === 'ok';
       const said = { scan: req.scan, scanStatus: scan ? (ran ? 'ok' : 'error') : null, scanError: scan && !ran ? codeOf((scan.scan?.error ?? scan.error)?.code, '') || null : null, findings: scan?.scan ? scan.scan.findings.length : null };
@@ -149,10 +146,18 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       forget();
       return result('invalid', { code: codeOf(answer.json.error), issues: (Array.isArray(answer.json.issues) ? answer.json.issues : []).map((i) => issue(i)) });
     };
+    // A whole answer in the folder is this request's answer, whatever a stop left the state at: one saved just before
+    // the state was is taken from the folder, with nothing asked of a site that may have forgotten the request.
+    if (req?.stage === 'sent') {
+      try {
+        save(req = { ...req, stage: 'ready', scan: answer().view.scan?.status === NO_SCAN ? NO_SCAN : 'unread' });
+      } catch (err) {
+        if (err.code !== 'SAVED_ANSWER_CHANGED') throw err; // no such answer: the build is followed as it was
+      }
+    }
     if (req?.stage === 'ready') {
       answer();
-      // The scan's file says whether this request's scan is in the folder, whatever the state was left at: one
-      // written just before a stop is saved, with nothing asked of the site, and one that is gone is read again.
+      // the scan's file says whether it is in the folder, whatever a stop left the state at; one that is gone is read again
       const scan = savedScan() ? 'saved' : req.scan === 'saved' ? 'unread' : req.scan;
       if (scan !== req.scan) save(req = { ...req, scan });
       if (req.scan !== 'unread') return done();

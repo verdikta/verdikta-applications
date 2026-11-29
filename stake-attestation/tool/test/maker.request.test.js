@@ -269,8 +269,7 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   assert.deepEqual([signer.signed.messages, api.calls.length, readState(dir).request.scan], [[], calls, 'unread']);
   // the file as it was, the scan is asked for: another request's scan is not saved as this one's
   fs.writeFileSync(stateFile(dir, 'list.json'), JSON.stringify(list));
-  // nor is an answer saved as a scan that is neither a document with its findings nor an error with its code, or
-  // that is of a scan not over, by the site's word or by the document's
+  // nor is an answer saved as a scan that is no document with findings and no error with a code, or is of one not over
   for (const not of [(s) => ({ ...s, id: 'f'.repeat(32) }), (s) => ({ id: s.id }), (s) => ({ ...s, scan: [] }), (s) => ({ id: s.id, error: {} }), (s) => ({ ...s, status: 'running' }), (s) => ({ ...s, scan: { ...s.scan, status: 'pending' } })]) {
     api.alterScan = not;
     await assert.rejects(makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('scan'));
@@ -289,9 +288,8 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
     const again = await makerOf(w, api).request({ listingDir: dir, acknowledge: true });
     assert.deepEqual([again.scan, again.findings, readState(dir, 'scan.json').id, api.posts('/api/listings').length], ['saved', 1, id, 1], String(restored));
   }
-  // A scan that failed is said as that, in the result and in the text, and is not a scan that found nothing: the
-  // server's forms, a document that says so or that the site says came of a failed run (what it found is not a
-  // whole scan's), and an error with no document.
+  // A scan that failed is said as that, never as one that found nothing, in the server's forms: a document that
+  // says so, one the site says came of a failed run, and an error with no document.
   const failures = [
     [(s) => ({ ...s, status: 'error' }), ['saved', 'error', null, 1], /it FAILED \(no code\); its 1 findings are from what ran/],
     [(s) => ({ ...s, status: 'error', scan: { ...s.scan, status: 'error', error: { code: 'TOOL_FAILED' }, findings: [] } }), ['saved', 'error', 'TOOL_FAILED', 0], /it FAILED \(TOOL_FAILED\); its 0 findings are from what ran/],
@@ -304,14 +302,23 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
     assert.deepEqual([r.status, r.scan, r.scanStatus, r.scanError, r.findings], ['ready', ...want]);
     assert.match((await runCli(w, ['maker', 'request', dir], { extra: makerEnv(w, api) })).stdout, text);
   }
-  // A stop between the scan's file and the state leaves the scan in the folder and the state at unread: the run
-  // again takes it from the folder, with no signature and no call, also once the site has forgotten the request.
+  // a scan written just before a stop, the state still at unread, is taken from the folder: no signature, no call
   const stopped = readState(dir);
   fs.writeFileSync(stateFile(dir), JSON.stringify({ ...stopped, request: { ...stopped.request, scan: 'unread' } }));
   api.listings.clear();
   const [asked, signed] = [api.calls.length, signer.signed.messages.length];
   const kept = await makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge: true });
   assert.deepEqual([kept.scan, kept.scanError, api.calls.length, signer.signed.messages.length], ['saved', 'SCAN_FAILED', asked, signed]);
+  // A stop between the answer's files and the state leaves a whole answer in the folder and the state at sent: the
+  // run again takes it from the folder, also once the site has forgotten the request. Only the scan is lost with it.
+  api.reset();
+  const dir3 = await makeListingDir(w);
+  await assert.rejects(makerOf(w, api, { onStep: stopAt('request:ready') }).request({ listingDir: dir3, acknowledge: true }), /stop/);
+  const was = readState(dir3);
+  fs.writeFileSync(stateFile(dir3), JSON.stringify({ ...was, request: { digest: was.request.digest, site: was.request.site, stage: 'sent', id: was.request.id } }));
+  api.listings.clear();
+  const found = await makerOf(w, api).request({ listingDir: dir3, acknowledge: true });
+  assert.deepEqual([found.status, found.id, found.listingCid, found.scan], ['ready', was.request.id, readState(dir3, 'list.json').listingCid, 'lost']);
   // a listing whose scan was not run has none to read: nothing is asked or signed for it
   api.reset();
   api.scanStatus = 'not_run';

@@ -181,6 +181,18 @@ test('the scan\'s sign-in is held the same way: a challenge for another listing 
   assert.equal(r.status, 'ready');
   assert.equal(api.posts('/api/listings').length, 1, 'no second request');
   assert.ok(JSON.stringify(readState(dir, 'scan.json')).includes(SCAN_MARKER));
+  // a wait that runs out before the scan is read leaves the listing ready and the scan for the next run: nothing is
+  // signed for it past the time given
+  api.reset();
+  api.scanDelayMs = 5000;
+  const dir2 = await makeListingDir(w);
+  const signer2 = recordingSigner(w);
+  const at = Date.now();
+  const late = await makerOf(w, api, { signer: signer2 }).request({ listingDir: dir2, acknowledge: true, wait: true, maxWaitMs: 1200 });
+  assert.deepEqual([late.status, late.pending, late.scan, signer2.signed.messages.length], ['ready', false, 'unread', 1]);
+  assert.ok(Date.now() - at < 3500, `${Date.now() - at} ms`);
+  api.scanDelayMs = 0;
+  assert.equal((await makerOf(w, api, { signer: signer2 }).request({ listingDir: dir2, acknowledge: true })).scan, 'saved');
 });
 
 test('a refused or failed request says the site\'s code and issues and changes nothing else: the folder can request again', async () => {

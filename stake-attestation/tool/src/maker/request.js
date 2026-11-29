@@ -91,21 +91,32 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       ctx.notice(req?.stage === 'ready' ? 'The listing is ready and saved. Its baseline scan is not read yet: that takes a sign-in message signed with the wallet, which costs nothing and moves no funds.' : requestNotice(ctx, body, key));
       throw fail('NEEDS_ACKNOWLEDGEMENT');
     }
-    // Every run that goes on from here signs or sends something: first, the site is this deployment's. A run that
-    // only follows a build it has already sent has its wait for this too.
-    const following = wait && req?.stage === 'sent';
-    const left = until - ctx.now();
+    /**
+     * A call to the site. With `wait`, the time given is the whole run's: no call is started once it is over, and each
+     * has what is left of it. `expired` on its error says the end of that time cut it short, which is the wait running
+     * out; a call over its own time, or failing, is the site's.
+     */
+    const call = async (name, o = {}, via = siteCall) => {
+      const left = until - ctx.now();
+      if (wait && left <= 0) throw Object.assign(fail('SITE_UNAVAILABLE', 'The time given to wait is over.'), { expired: true });
+      try {
+        return await via(ctx, name, { ...o, ...(wait ? { timeoutMs: left } : {}) });
+      } catch (err) {
+        throw Object.assign(err, { expired: wait && err.timedOut === true && left < CALL_TIMEOUT_MS });
+      }
+    };
+    // Every run that goes on from here signs or sends something: first, the site is this deployment's.
     try {
-      await holdSiteToChain(ctx, following ? { timeoutMs: Math.max(1, left) } : {});
+      await call('status', {}, (c, _name, o) => holdSiteToChain(c, o));
     } catch (err) {
-      // only a read the end of the wait cut short is the wait running out; one over the call's own time is the site's
-      if (following && err.timedOut && left < CALL_TIMEOUT_MS) return result(last, { pending: true });
+      // a run that only follows a build it has sent is still following it when its time runs out here
+      if (err.expired && req?.stage === 'sent') return result(last, { pending: true });
       throw err;
     }
 
     // The request: signed here, or saved by a run that stopped before the site's answer reached the folder.
     if (!req) {
-      const asked = await siteCall(ctx, 'challenge', { body });
+      const asked = await call('challenge', { body });
       if (asked.status === 400) return invalid(asked);
       if (asked.status !== 200) throw fail('SITE_REFUSED', `${codeOf(asked.json.error, `HTTP ${asked.status}`)}. Nothing was signed.`);
       const auth = await signIn(ctx, asked.json, { action: LIST_ACTION, resource: `list-request:${digest}` });
@@ -117,7 +128,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       // the request the wallet signed for: the draft's digest is the saved one's, so this body is those bytes, with
       // or without the file that recorded them, and the sign-in is the saved one, never a new one
       if (ws.readOptional('request.json') === null) saveJson(ws, 'request.json', body);
-      const sent = await siteCall(ctx, 'submit', { body: { ...body, auth: req.auth } });
+      const sent = await call('submit', { body: { ...body, auth: req.auth } });
       if (sent.status === 202 && ID.test(text(sent.json.id))) {
         last = text(sent.json.status) || last;
         save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id });
@@ -140,14 +151,11 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     if (req.stage === 'sent') {
       const poll = ctx.pollMs ?? POLL_MS;
       for (;;) {
-        const left = until - ctx.now();
-        if (wait && left <= 0) return result(last, { pending: true });
         let got;
         try {
-          got = await siteCall(ctx, 'view', { id: req.id, ...(wait ? { timeoutMs: left } : {}) });
+          got = await call('view', { id: req.id });
         } catch (err) {
-          // a look cut short by the end of the run's time is the wait running out, not the site failing
-          if (wait && err.timedOut && left < CALL_TIMEOUT_MS) return result(last, { pending: true });
+          if (err.expired) return result(last, { pending: true });
           throw err;
         }
         if (got.status === 404) {
@@ -177,17 +185,24 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       }
     }
 
-    // The scan, for this wallet alone.
+    // The scan, for this wallet alone. When the run's time is over before it is read, the listing is ready all the
+    // same, and the scan stays unread for the next run: nothing is signed for it past that time.
     if (req.scan === 'unread') {
-      const asked = await siteCall(ctx, 'scanChallenge', { id: req.id });
+      let asked;
+      let got = null;
+      try {
+        asked = await call('scanChallenge', { id: req.id });
+        if (asked.status === 200 && !(wait && ctx.now() >= until)) got = await call('scan', { id: req.id, body: await signIn(ctx, asked.json, { action: 'read-scan', resource: `listing:${req.id}` }) });
+      } catch (err) {
+        if (!err.expired) throw err;
+      }
+      if (!asked || (asked.status === 200 && !got)) return done();
       if (asked.status === 404) {
         // the site forgot the request (it keeps them in memory): the listing is saved here, and its scan is gone
         save(req = { ...req, scan: 'lost' });
         return done();
       }
       if (asked.status !== 200) throw fail('SITE_REFUSED', `${codeOf(asked.json.error, `HTTP ${asked.status}`)}. The listing is saved; its scan was not read.`);
-      const auth = await signIn(ctx, asked.json, { action: 'read-scan', resource: `listing:${req.id}` });
-      const got = await siteCall(ctx, 'scan', { id: req.id, body: auth });
       if (got.status !== 200) throw fail('SITE_REFUSED', `${codeOf(got.json.error, `HTTP ${got.status}`)}. The listing is saved; its scan was not read.`);
       saveJson(ws, 'scan.json', { status: got.json.status ?? null, scan: got.json.scan ?? null, error: got.json.error ?? null });
       save(req = { ...req, scan: 'saved', findings: Array.isArray(got.json.scan?.findings) ? got.json.scan.findings.length : null });

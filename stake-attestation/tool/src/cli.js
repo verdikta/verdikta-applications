@@ -299,7 +299,8 @@ function printRequest(out, r) {
     out(`Dispute archive CID ${r.disputeCid}`);
     out(`Artifact hash ${r.artifactHash}`);
     out(`The arguments of list() are saved (${LISTING_STATE_DIR}/list.json). maker open checks them against the draft before it sends anything.`);
-    out(r.scan === 'saved' ? `Baseline scan: read for this wallet, ${r.findings ?? 'an unknown number of'} findings (${LISTING_STATE_DIR}/scan.json). It is yours alone: the site shows it to nobody else.` : `Baseline scan: none to read (${r.scan}).`);
+    out(r.scan === 'saved' ? `Baseline scan: read for this wallet, ${r.findings ?? 'an unknown number of'} findings (${LISTING_STATE_DIR}/scan.json). It is yours alone: the site shows it to nobody else.`
+      : r.scan === 'unread' ? 'Baseline scan: not read yet, since the time given to wait was over. Run request again to read it.' : `Baseline scan: none to read (${r.scan}).`);
   }
 }
 

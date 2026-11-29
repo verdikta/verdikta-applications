@@ -9,11 +9,11 @@
 //      a file under stake-attestation/onchain/contracts other than contracts/interfaces/. Every import is
 //      resolved as a relative path (./ or ../) or under an include path of foundry.toml, and must exist under
 //      the test folder, the vendored libraries or contracts/interfaces/. Symbolic links are refused at three
-//      points, and nothing is listed or read through one. First, before either folder is listed: the test
-//      folder and the probe's, each path taken from the repository's root down; if one is a link or under one,
-//      the check ends there. Then, where it is met: a link under the test folder, in the probe's folder, or
-//      given with --with. Last, when an import is resolved: a path that is not its file's real path is
-//      refused, and that file is not read. An import path has no backslash: solc decodes the escapes of that
+//      points, and nothing is listed or read through one. First, before anything is listed or read: the test
+//      folder, the probe's and foundry.toml, each path taken from the repository's root down; if one is a link
+//      or under one, the check ends there. Then, where it is met: a link under the test folder, in the probe's
+//      folder, or given with --with. Last, when an import is resolved: a path that is not its file's real
+//      path is refused, and that file is not read. An import path has no backslash: solc decodes the escapes of that
 //      string, and this check reads it as written. No file read has a line end other than LF: solc ends a
 //      line, and a // comment with it, at CR, VT, FF, NEL, LS and PS as well, and what follows on that line
 //      is code.
@@ -169,8 +169,9 @@ function main() {
     return problems.length ? 1 : 0;
   };
   const linked = (link) => problems.push(`${shown(link)} is a symbolic link: this check lists and reads nothing through one`);
-  // First the two folders' own paths. Where one is a link, or under one, neither is listed and the check ends.
-  [TEST, PROBES].map(linkOn).filter(Boolean).forEach(linked);
+  // First the two folders' own paths, and foundry.toml's. Where one is a link, or under one, nothing is listed
+  // or read and the check ends.
+  [TEST, PROBES, path.join(ROOT, 'foundry.toml')].map(linkOn).filter(Boolean).forEach(linked);
   if (problems.length) return report();
   const includes = includePaths();
   // Then what is in them, and the file given with --with: a link is refused where it is met, and is neither

@@ -1,0 +1,252 @@
+name: Stake attestation (Foundry)
+
+# The Foundry build of the stake-attestation contracts (issue #252; stake-attestation/README.md, "The Foundry
+# build"), which a stake listing of this repository runs from the repository's root. Hardhat stays the build that
+# deploys. The foundry job holds the two builds to the same runtime code, the vendored files to their upstream,
+# the tests' interfaces to the contracts' ABIs, and the tests to the rule that keeps a claim's build short. The
+# dry run is the reusable builder workflow on a draft listing of this repository, with build-only: it builds the
+# draft's commit and validates it on the runner's loopback registry under gVisor, publishes nothing and signs
+# nothing. No job reads a secret.
+# claude/stake-attestation: the stake-attestation integration branch.
+
+on:
+  pull_request:
+    branches:
+      - main
+      - claude/stake-attestation
+    paths:
+      - 'foundry.toml'
+      - '.gitattributes'
+      - 'stake-attestation/onchain/**'
+      - '.github/workflows/stake-attestation-foundry.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stake-attestation-foundry-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The forge stake listings run: the foundry base @verdikta/common pins (BASE_IMAGE_PINS.foundry) is v1.8.5.
+  # The SHA-256 is the one the release publishes for this file.
+  FOUNDRY_VERSION: v1.8.5
+  FOUNDRY_SHA256: 6c66ffcc55fa4249197721baa3098bc208014ea1d8aa04b2ed50ac6bccffb226
+  # The seed the arbiters' runner gives every forge test (@verdikta/common FORGE_FUZZ_SEED; a step holds it to that).
+  FORGE_FUZZ_SEED: '0x76657264696b7461'
+  DRAFT: stake-attestation/onchain/foundry/listing/code_review.json
+
+jobs:
+  foundry:
+    name: Foundry build, suite, vendored files, interfaces and bytecode
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # the listing draft's commit must be an ancestor of the head
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Install forge (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          tarball="foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/foundry-rs/foundry/releases/download/${FOUNDRY_VERSION}/${tarball}"
+          echo "${FOUNDRY_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/foundry"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/foundry" forge
+          echo "$RUNNER_TEMP/foundry" >> "$GITHUB_PATH"
+
+      # Before any npm install: the checkout holds the committed files and nothing else.
+      - name: forge build and forge test at the root (the build fetches solc 0.8.23, as a listing's setup does)
+        run: |
+          set -euo pipefail
+          forge --version
+          if [ -e stake-attestation/onchain/node_modules ]; then echo "::error::node_modules is there before the build"; exit 1; fi
+          forge build
+          forge test
+
+      - name: With no network, a scratch copy of the committed files (each build timed, a proof's build held to what it compiles, the suite three times)
+        run: |
+          set -euo pipefail
+          # A network namespace of its own, with no interface up, as this user.
+          sudo unshare --net -- sudo -u "$(id -un)" env "PATH=$PATH" "HOME=$HOME" bash -euo pipefail -c "
+            if curl -fsS --max-time 5 https://github.com >/dev/null 2>&1; then echo '::error::the namespace has a network'; exit 1; fi
+            node stake-attestation/onchain/foundry/ci/time-builds.js --fuzz-seed '$FORGE_FUZZ_SEED' --json '$RUNNER_TEMP/times.json'
+          "
+          {
+            echo "### Foundry build times on this runner (forge ${FOUNDRY_VERSION}, no network)"
+            echo
+            echo "| Build | Seconds |"
+            echo "|---|---|"
+            jq -r '.times | to_entries[] | "| \(.key) | \(.value / 1000) |"' "$RUNNER_TEMP/times.json"
+            echo
+            jq -r '"\(.tests) tests, the probe included, each passed on three runs. The fix build compiled again: \(.rebuiltByFix | join(", "))."' "$RUNNER_TEMP/times.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Vendored files are the recorded bytes, and their sources' bytes
+        run: node stake-attestation/onchain/foundry/ci/check-vendored-sources.js --upstream
+
+      - name: Hardhat build, from the locked dependencies
+        working-directory: stake-attestation/onchain
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npx hardhat compile
+
+      - name: The vendored OpenZeppelin files are the files Hardhat reads
+        run: node stake-attestation/onchain/foundry/ci/check-vendored-sources.js --installed
+
+      - name: The same runtime code as Hardhat's
+        run: node stake-attestation/onchain/foundry/ci/compare-bytecode.js
+
+      - name: The interfaces are made from the ABIs and equal to them
+        run: node stake-attestation/onchain/foundry/ci/interfaces.js
+
+      - name: No test imports a contract's source, etches code or writes storage
+        run: node stake-attestation/onchain/foundry/ci/check-test-imports.js
+
+      - name: The suite ran with the runner's fuzz seed
+        working-directory: stake-attestation/onchain
+        run: |
+          set -euo pipefail
+          seed=$(node -p 'require("@verdikta/common").codeReview.FORGE_FUZZ_SEED')
+          if [ "$seed" != "$FORGE_FUZZ_SEED" ]; then echo "::error::@verdikta/common's FORGE_FUZZ_SEED is $seed; this workflow ran the suite with $FORGE_FUZZ_SEED"; exit 1; fi
+          echo "the runner's seed: $seed"
+
+      - name: Every check fails on a seeded difference, the bytecode comparison on another optimizer run count too
+        run: bash stake-attestation/onchain/foundry/ci/seeded-failures.sh --rebuild
+
+      - name: The listing draft names an ancestor of the head, and a listing of either runs the same files
+        # The dry run builds the draft's baseCommit, not the head, so it says something about the head only while
+        # the two run the same files. A change to one of them needs a new baseCommit: push it, then name it.
+        run: |
+          set -euo pipefail
+          commit=$(jq -r .baseCommit "$DRAFT")
+          echo "baseCommit $commit; the head is $(git rev-parse HEAD)"
+          if [ "$(jq -r .repo "$DRAFT")" != https://github.com/verdikta/verdikta-applications ]; then echo "::error::the draft lists another repository"; exit 1; fi
+          if ! git merge-base --is-ancestor "$commit" HEAD; then echo "::error::baseCommit $commit is not an ancestor of the head"; exit 1; fi
+          git diff --exit-code --stat "$commit" HEAD -- foundry.toml stake-attestation/onchain/contracts stake-attestation/onchain/foundry/lib stake-attestation/onchain/foundry/test
+
+  dry-run-due:
+    name: Whether the listing draft's dry run is due
+    # On a pull request, when it changes the draft or this workflow; always when the workflow is dispatched.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      due: ${{ steps.paths.outputs.due }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2 # the merge commit and its first parent, the base branch
+          persist-credentials: false
+      - name: The pull request's files against the dry run's paths
+        id: paths
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != pull_request ]; then echo "due=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          rc=0
+          git diff --quiet HEAD^1 HEAD -- "$DRAFT" .github/workflows/stake-attestation-foundry.yml || rc=$?
+          case "$rc" in
+            0) due=false ;;
+            1) due=true ;;
+            *) echo "::error::git diff failed ($rc)"; exit 1 ;;
+          esac
+          echo "due=$due" >> "$GITHUB_OUTPUT"
+          echo "the dry run is due: $due"
+
+  dry-run:
+    name: Builder dry run on the listing draft
+    # The reusable builder workflow, called as stake-attestation.yml calls it for the seed listing, on a draft of a
+    # repository listing of this repository at the draft's commit, with build-only: the build job checks the draft
+    # and the repository's proof (.verdikta/stake-control.json names the maker), runs the setup (forge build)
+    # under the egress rules, pushes to registry:2 on the runner's loopback and validates there under gVisor; the
+    # image goes nowhere else, and publish and sign are skipped. The draft is evidence that a listing would be
+    # accepted; the listing itself is made through the site.
+    needs: dry-run-due
+    if: needs.dry-run-due.outputs.due == 'true'
+    uses: ./.github/workflows/stake-attestation-builder.yml
+    # GitHub checks each called job's permissions against the caller's before anything runs, whatever the
+    # job's condition, so publish's packages: write is granted here though build-only skips publish. No job
+    # that runs holds it: source has contents: read, build has nothing.
+    permissions:
+      contents: read
+      packages: write
+    with:
+      builder-ref: ${{ github.workflow_sha }}
+      spec: stake-attestation/onchain/foundry/listing/code_review.json
+      maker: '0xC8658795Faa64Ac57230c07F15055f33bD06aBDB'
+      publish-repository: ghcr.io/verdikta/stake-env
+      signing: production
+      runtime: runsc
+      build-only: true
+
+  dry-run-report:
+    name: The dry run's validation report
+    # Also after a dry run that failed: a refused listing's report is what there is to read.
+    needs: dry-run
+    if: ${{ always() && needs.dry-run.result != 'skipped' && needs.dry-run.result != 'cancelled' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The draft, as this run's commit has it
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            stake-attestation/onchain/foundry/listing/code_review.json
+          sparse-checkout-cone-mode: false
+      - name: Download the listing folder the build job left (the run's only artifact of that name)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: '*-listing'
+          merge-multiple: true
+          path: listing
+      - name: Accepted, every step ok, on the class platform under gVisor, with the solc the setup downloaded
+        env:
+          PUBLISH_REPOSITORY: ghcr.io/verdikta/stake-env
+          SOLC: 0.8.23
+          DRY_RUN_RESULT: ${{ needs.dry-run.result }}
+        run: |
+          set -euo pipefail
+          report=listing/validation-report.json
+          spec=listing/code_review.json
+          {
+            echo "validation report: $(jq -r .status "$report")"
+            jq -r '.steps[] | "  \(.name): \(.status), \(.durationMs / 1000) s\(if .detail then " (\(.detail))" else "" end)"' "$report"
+            jq -r '.refusals[]? | "  refused: \(.code) at \(.step): \(.detail)"' "$report"
+            jq -r '.error // empty | "  error: \(.code) at \(.step): \(.detail)"' "$report"
+            jq -r '.listingCheck.timings // {} | "code-runner timings: \(tojson)"' "$report"
+            jq -r '.listingCheck.limits // {} | "default limits (the measured times, raised to the class floors): \(tojson)"' "$report"
+            jq -r '.limits // {} | "limits written to code_review.json (the draft sets buildSeconds and runSeconds): \(tojson)"' "$report"
+            jq -r '.baseline // {} | "baseline: \(tojson)"' "$report"
+            jq -r '.listingCheck.compilers.checked[]? | "the setup left solc \(.release) at \(.path)"' "$report"
+            jq -r '.image // {} | "image: \(.unpackedBytes.attested // "?") bytes unpacked, \(.compressedBytes // "?") compressed"' "$report"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          if [ "$(jq -r .status "$report")" != accepted ] || [ "$DRY_RUN_RESULT" != success ]; then
+            echo "::error::the listing is $(jq -r .status "$report") (the dry run's jobs: $DRY_RUN_RESULT)"
+            exit 1
+          fi
+          problems=$(jq -r --arg repository "$PUBLISH_REPOSITORY" --arg solc "$SOLC" --slurpfile spec "$spec" --slurpfile draft "$DRAFT" '
+            (.steps[] | select(.status != "ok" and ([.name, .status] != ["verifiedSource", "skipped"])) | "step \(.name) is \(.status)"),
+            (["build", "listingCheck"] - [.steps[] | select(.status == "ok") | .name] | .[] | "no \(.) step"),
+            (.devOnly[]? | "fit for dev trust only: \(.code)"),
+            (if .listingCheck.runner.runtime != "runsc" then "validated under \(.listingCheck.runner.runtime)" else empty end),
+            (if [.listingCheck.compilers.checked[]? | select(.release == $solc and (.path | startswith("/opt/verdikta/tools/share/svm/")))] == [] then "no solc \($solc) from the setup in the image" else empty end),
+            (if (.baseline.tests // 0) < 1 or .baseline.tests != .baseline.stable or (.baseline.unstable | length) != 0 then "the baseline is \(.baseline | tojson)" else empty end),
+            (if $spec[0].baseCommit != $draft[0].baseCommit then "code_review.json lists \($spec[0].baseCommit), the draft \($draft[0].baseCommit)" else empty end),
+            (if $spec[0].limits.buildSeconds != $draft[0].limits.buildSeconds or $spec[0].limits.runSeconds != $draft[0].limits.runSeconds then "code_review.json has limits \($spec[0].limits | tojson)" else empty end),
+            (if ($spec[0].env.image | startswith($repository + "@sha256:")) then empty else "code_review.json names \($spec[0].env.image)" end)
+          ' "$report")
+          if [ -n "$problems" ]; then
+            while IFS= read -r line; do echo "::error::$line"; done <<< "$problems"
+            exit 1
+          fi
+          echo "accepted, every step ok (verifiedSource skipped: a repository listing); validated under runsc; solc $SOLC came from the setup"

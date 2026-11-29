@@ -1,0 +1,101 @@
+#!/usr/bin/env node
+// Do the Foundry tests reach the contracts only through interfaces and artifacts? (issue #252)
+//
+// These contracts compile with viaIR. A test file that imports the source of StakeAttestation, its lens, its
+// wallet or a library makes forge compile that source again whenever the file is new, which is what a claim's
+// test file is, and a claim's build has 90 s on an arbiter. So the rule, held here without a clock:
+//
+//   1. No file under stake-attestation/onchain/foundry/test imports, directly or through any chain of imports,
+//      a file under stake-attestation/onchain/contracts other than contracts/interfaces/. Every import is
+//      resolved as forge resolves it (a relative path, or a remapping of foundry.toml) and must exist under the
+//      test folder, the vendored libraries or contracts/interfaces/.
+//   2. No file there etches code or writes storage (vm.etch, vm.store, deployCodeTo, stdstore and the like):
+//      a test starts from what a deployment has.
+//
+//   node stake-attestation/onchain/foundry/ci/check-test-imports.js [--with <file>]
+//
+// --with also walks <file> as if it were in the test folder (the seeded-failure step). Exit 0 when both hold,
+// 1 otherwise.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+
+const ONCHAIN = path.resolve(__dirname, '../..');
+const ROOT = path.resolve(ONCHAIN, '../..');
+const CONTRACTS = path.join(ONCHAIN, 'contracts') + path.sep;
+const ALLOWED = [path.join(ONCHAIN, 'contracts/interfaces') + path.sep, path.join(ONCHAIN, 'foundry/lib') + path.sep];
+const WRITES = /\b(?:vm\s*\.\s*(?:etch|store|setArbitraryStorage|copyStorage|loadAllocs)|deployCodeTo|stdstore|StdStorage)\b/;
+
+const TEST = path.join(ONCHAIN, 'foundry/test') + path.sep;
+const argv = process.argv.slice(2);
+if (argv.length && (argv.length !== 2 || argv[0] !== '--with')) {
+  console.error(`usage: check-test-imports.js [--with <file>] (got ${argv.join(' ')})`);
+  process.exit(1);
+}
+// A file walked as if it stood in the test folder: where it would be, and where its text is.
+const EXTRA = argv.length ? { as: path.join(TEST, path.basename(argv[1])), from: path.resolve(argv[1]) } : null;
+
+const shown = (file) => (path.relative(ROOT, file).startsWith('..') ? file : path.relative(ROOT, file));
+
+/** Solidity source without comments; string literals are kept whole. */
+function withoutComments(text) {
+  return text.replace(/"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (m) => (m[0] === '/' ? ' ' : m));
+}
+
+/** foundry.toml's remappings, longest prefix first. */
+function remappings() {
+  const text = fs.readFileSync(path.join(ROOT, 'foundry.toml'), 'utf8');
+  const list = /^\s*remappings\s*=\s*\[([^\]]*)\]/m.exec(text);
+  if (!list) throw new Error('foundry.toml has no remappings');
+  return [...list[1].matchAll(/"([^"=]+)=([^"]+)"/g)].map((m) => [m[1], path.join(ROOT, m[2])]).sort((a, b) => b[0].length - a[0].length);
+}
+
+function sources(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...sources(p));
+    else if (entry.name.endsWith('.sol')) out.push(p);
+  }
+  return out.sort();
+}
+
+function main() {
+  const maps = remappings();
+  const problems = [];
+  const tests = sources(TEST);
+  if (EXTRA) tests.push(EXTRA.as);
+  const seen = new Map(); // file -> the chain of imports that reached it
+  const queue = tests.map((file) => [file, [file]]);
+  while (queue.length) {
+    const [file, chain] = queue.shift();
+    if (seen.has(file)) continue;
+    seen.set(file, chain);
+    const text = withoutComments(fs.readFileSync(EXTRA && file === EXTRA.as ? EXTRA.from : file, 'utf8'));
+    if (file.startsWith(TEST) && WRITES.test(text)) problems.push(`${shown(file)} etches code or writes storage (${WRITES.exec(text)[0]})`);
+    // import "x"; import "x" as y; import * as y from "x"; import {a, b as c} from "x";
+    for (const m of text.matchAll(/\bimport\b[^;"']*["']([^"']+)["'][^;]*;/g)) {
+      const spec = m[1];
+      const map = maps.find(([prefix]) => spec.startsWith(prefix));
+      const target = spec.startsWith('.') ? path.resolve(path.dirname(file), spec) : map ? path.join(map[1], spec.slice(map[0].length)) : null;
+      const via = [...chain, target || spec].map((f) => (path.isAbsolute(f) ? shown(f) : f)).join(' -> ');
+      if (!target) problems.push(`an import that is neither relative nor remapped: ${via}`);
+      else if (target.startsWith(CONTRACTS) && !target.startsWith(ALLOWED[0])) problems.push(`a contract's source is imported: ${via}`);
+      else if (!target.startsWith(TEST) && !ALLOWED.some((dir) => target.startsWith(dir))) problems.push(`an import from outside the test folder, the vendored libraries and contracts/interfaces: ${via}`);
+      else if (!fs.existsSync(target)) problems.push(`an import that does not exist: ${via}`);
+      else queue.push([target, [...chain, target]]);
+    }
+  }
+  console.log(`${tests.length} files under ${shown(TEST)}, ${seen.size} files with everything they import`);
+  for (const p of problems) console.log(`PROBLEM: ${p}`);
+  console.log(problems.length ? `FAIL: ${problems.length} problem(s)` : "OK: no test imports a contract's source, etches code or writes storage");
+  return problems.length ? 1 : 0;
+}
+
+try {
+  process.exit(main());
+} catch (err) {
+  console.error(`ERROR: ${err.message}`);
+  process.exit(1);
+}

@@ -12,7 +12,9 @@
 //                  remappings, which it keeps as absolute paths, are not the project's, so this layout has none
 //   proof build    forge build after adding one test file that uses the base (ci/probe/ProofProbe.t.sol), as a
 //                  claim's build does. It must write the probe's artifact and no artifact that was there: one
-//                  written again means the proof made forge compile something of the listing again
+//                  written again means forge took the listing's own build as stale. That is all it shows:
+//                  forge writes no artifact again for an unchanged file a new file imports, though solc
+//                  compiles it. check-test-imports.js holds that rule; here its cost is the time printed
 //   warm build     forge build with nothing changed; it must write no artifact again
 //   suite          forge test, then twice more, with --fuzz-seed: on each run, exactly the test functions the
 //                  test files declare (the probe's with them) must run, and each must pass; and the files must

@@ -15,6 +15,8 @@ on:
       - claude/stake-attestation
     paths:
       - 'foundry.toml'
+      - 'remappings.txt'
+      - '.env'
       - '.gitattributes'
       - 'stake-attestation/onchain/**'
       - '.github/workflows/stake-attestation-foundry.yml'
@@ -70,7 +72,7 @@ jobs:
           forge build
           forge test
 
-      - name: With no network, a scratch copy of the committed files, built in one folder and run in another (each build timed, the move and a proof's build held to what they compile, the suite three times)
+      - name: With no network, a scratch copy of the committed files, built in one folder and run in another (each build timed; no artifact written again after the move or after a proof's file is added; the suite three times)
         run: |
           set -euo pipefail
           # A network namespace of its own, with no interface up, as this user.
@@ -109,10 +111,10 @@ jobs:
           if [ "$seed" != "$FORGE_FUZZ_SEED" ]; then echo "::error::@verdikta/common's FORGE_FUZZ_SEED is $seed; this workflow ran the suite with $FORGE_FUZZ_SEED"; exit 1; fi
           echo "the runner's seed: $seed"
 
-      - name: Every check fails on a seeded difference, the bytecode comparison on another optimizer run count too
+      - name: The vendored-files, interface, import and bytecode checks each fail on their seeded differences
         run: bash stake-attestation/onchain/foundry/ci/seeded-failures.sh --rebuild
 
-      - name: The listing draft names an ancestor of the head, and a listing of either runs the same files
+      - name: The listing draft names an ancestor of the head, with the head's foundry.toml and source, library, test and script folders
         # The dry run builds the draft's baseCommit, not the head, so it says something about the head only while
         # the two run the same files. A change to one of them needs a new baseCommit: push it, then name it.
         run: |
@@ -125,5 +127,6 @@ jobs:
           # A commit's own id, not another object's (an annotated tag's).
           if [ "$(git cat-file -t "$commit")" != commit ]; then echo "::error::baseCommit $commit is not a commit"; exit 1; fi
           if ! git merge-base --is-ancestor "$commit" HEAD; then echo "::error::baseCommit $commit is not an ancestor of the head"; exit 1; fi
-          # Everything forge reads at the root: foundry.toml and its src, libs, test and script folders.
-          git diff --exit-code --stat "$commit" HEAD -- foundry.toml stake-attestation/onchain/contracts stake-attestation/onchain/foundry/lib stake-attestation/onchain/foundry/test stake-attestation/onchain/foundry/script
+          # What is compared: foundry.toml; a root remappings.txt and .env, which forge reads besides it (neither
+          # exists); and foundry.toml's src, libs, test and script folders.
+          git diff --exit-code --stat "$commit" HEAD -- foundry.toml remappings.txt .env stake-attestation/onchain/contracts stake-attestation/onchain/foundry/lib stake-attestation/onchain/foundry/test stake-attestation/onchain/foundry/script

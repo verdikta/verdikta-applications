@@ -11,6 +11,8 @@ on:
       - '.github/workflows/stake-attestation-builder-sign.yml'
       - '.github/workflows/stake-attestation-foundry.yml'
       - 'foundry.toml'
+      - 'remappings.txt'
+      - '.env'
       - '.gitattributes'
       - '.verdikta/**'
   workflow_dispatch:

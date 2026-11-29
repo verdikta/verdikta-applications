@@ -7,8 +7,11 @@
 //
 //   1. No file under stake-attestation/onchain/foundry/test imports, directly or through any chain of imports,
 //      a file under stake-attestation/onchain/contracts other than contracts/interfaces/. Every import is
-//      resolved as forge resolves it (a relative path, or a path under an include path of foundry.toml) and
-//      must exist under the test folder, the vendored libraries or contracts/interfaces/.
+//      resolved as a relative path (./ or ../) or under an include path of foundry.toml, and must exist under
+//      the test folder, the vendored libraries or contracts/interfaces/, where its real path is: a symbolic link
+//      is judged by what it leads to, and one under the test folder is refused. No file read has a line end
+//      other than LF: solc ends a line, and a // comment with it, at CR, VT, FF, NEL, LS and PS as well, and
+//      what follows on that line is code.
 //   2. In the text of those files (the test folder and the probe, not the vendored libraries) three kinds of
 //      spelling are refused:
 //      - the cheatcode contract reached other than as `vm.<name>(` with a name on VM_ALLOWED (pranks, time,
@@ -130,11 +133,13 @@ function imports(text) {
   return out;
 }
 
-function sources(dir) {
+/** The .sol files under dir. A symbolic link is never followed: it goes to `links`. */
+function sources(dir, links) {
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, entry.name);
-    if (entry.isDirectory()) out.push(...sources(p));
+    if (entry.isSymbolicLink()) links.push(p);
+    else if (entry.isDirectory()) out.push(...sources(p, links));
     else if (entry.name.endsWith('.sol')) out.push(p);
   }
   return out.sort();
@@ -143,7 +148,11 @@ function sources(dir) {
 function main() {
   const includes = includePaths();
   const problems = [];
-  const tests = [...sources(TEST), ...EXTRA.keys()];
+  // No link under the test folder; the folder and the probe's are not under one (ROOT is a real path); and no
+  // file walked beside them is one.
+  const links = [...[TEST, PROBES].filter((f) => fs.realpathSync(f) !== path.resolve(f)), ...[...EXTRA.values()].filter((f) => fs.lstatSync(f).isSymbolicLink())];
+  const tests = [...sources(TEST, links), ...EXTRA.keys()];
+  for (const link of links) problems.push(`${shown(path.resolve(link))} is a symbolic link, or under one: this check reads a test where it is written`);
   for (const [as, from] of EXTRA) if (fs.existsSync(as)) problems.push(`${shown(as)} would stand in place of ${shown(from)}: a test file may not have the probe's name`);
   const seen = new Map(); // file -> the chain of imports that reached it
   const queue = tests.map((file) => [file, [file]]);
@@ -151,11 +160,17 @@ function main() {
     const [file, chain] = queue.shift();
     if (seen.has(file)) continue;
     seen.set(file, chain);
-    const text = withoutComments(fs.readFileSync(EXTRA.get(file) || file, 'utf8'));
+    const raw = fs.readFileSync(EXTRA.get(file) || file, 'utf8');
+    // solc ends a line, and with it a // comment, at CR, VT, FF, NEL, LS and PS as at LF, and takes a backslash
+    // before CR LF as one escape. This check reads lines that end at LF, so a file has none of the others.
+    if (/[\v\f\r\u0085\u2028\u2029]/.test(raw)) problems.push(`${shown(file)} has a line end that is not LF (CR, VT, FF, NEL, LS or PS): solc ends a comment there, and this check does not`);
+    const text = withoutComments(raw);
     if (file.startsWith(TEST)) for (const what of stateWrites(text)) problems.push(`${shown(file)} has a spelling this check refuses: ${what}`);
     for (const spec of imports(text)) {
       if (spec === null) { problems.push(`an import this check cannot read, in ${shown(file)}`); continue; }
-      const target = spec.startsWith('.') ? path.resolve(path.dirname(file), spec) : includes.map((dir) => path.join(dir, spec)).find((f) => fs.existsSync(f)) || null;
+      const named = /^\.\.?\//.test(spec) ? path.resolve(path.dirname(file), spec) : includes.map((dir) => path.join(dir, spec)).find((f) => fs.existsSync(f)) || null;
+      // A file is where its real path says: a link in an allowed folder is judged by what it leads to.
+      const target = named && fs.existsSync(named) ? fs.realpathSync(named) : named;
       const via = [...chain, target || spec].map((f) => (path.isAbsolute(f) ? shown(f) : f)).join(' -> ');
       if (!target) problems.push(`an import that is neither relative nor under an include path: ${via}`);
       else if (target.startsWith(CONTRACTS) && !target.startsWith(ALLOWED[0])) problems.push(`a contract's source is imported: ${via}`);

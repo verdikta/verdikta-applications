@@ -14,9 +14,9 @@
 //   node stake-attestation/onchain/foundry/ci/interfaces.js --write   write the four files
 //
 // Run after `forge build` at the root; the check also needs `npx hardhat compile` in stake-attestation/onchain.
-// It fails (exit 1) when a file is not, byte for byte, what this script makes, or when a compiled interface's
-// ABI differs from its contract's, in forge's artifact or in Hardhat's, in a function, an event or an error:
-// names, types, struct fields and their order, indexed, mutability.
+// It fails (exit 1) when a file is not, byte for byte, what this script makes, when the folder holds anything
+// else, or when a compiled interface's ABI differs from its contract's, in forge's artifact or in Hardhat's, in
+// a function, an event or an error: names, types, struct fields and their order, indexed, mutability.
 // Options: --forge-out <dir>, --hardhat <artifacts dir>, --dir <interfaces dir> (the seeded-failure steps use them).
 'use strict';
 
@@ -171,11 +171,14 @@ function compare(problems, what, mine, theirs, against) {
 
 function check(o) {
   const problems = [];
-  for (const [file, text] of made(o)) {
+  const files = [...made(o)];
+  for (const [file, text] of files) {
     const at = path.join(o.dir, file);
     if (!fs.existsSync(at)) problems.push(`${file} is missing`);
     else if (fs.readFileSync(at, 'utf8') !== text) problems.push(`${file} is not what this script makes: run it with --write, or undo the edit`);
   }
+  // Nothing else in the folder, a subfolder included: an interface written by hand is held to no ABI.
+  for (const entry of fs.readdirSync(o.dir)) if (!files.some(([file]) => file === entry)) problems.push(`${entry} is in the interfaces folder and this script does not make it`);
   for (const i of INTERFACES) {
     const mine = surface(forgeAbi(o, i.name));
     compare(problems, `${i.name}.sol`, mine, surface(forgeAbi(o, i.contract)), `${i.contract}'s ABI (forge)`);

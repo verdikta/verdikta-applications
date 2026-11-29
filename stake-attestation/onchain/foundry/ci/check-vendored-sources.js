@@ -2,9 +2,11 @@
 // Are the vendored files byte for byte what vendored.json says they came from? (issue #252; after
 // verdikta-arbiter's arbiter-operator/foundry.)
 //
-// Offline, as VendoredFiles.t.sol checks it: every file under stake-attestation/onchain/foundry/lib is listed
-// in vendored.json with its SHA-256, and nothing else is there; and each npm source is the version, tarball and
-// integrity stake-attestation/onchain/package-lock.json locks, so Hardhat and Foundry read one release.
+// Offline: every file under stake-attestation/onchain/foundry/lib is listed in vendored.json with its SHA-256,
+// and nothing else is there (VendoredFiles.t.sol checks that much too); each source is one this script names,
+// and each file is listed under its folder's source with the `from` its path gives; and each npm source is the
+// version, tarball and integrity stake-attestation/onchain/package-lock.json locks, so Hardhat and Foundry read
+// one release.
 // With --installed, after `npm ci` there: each file of an npm source is the file Hardhat reads from node_modules.
 // With --upstream, against each source:
 //   - an npm source: the registry's integrity for that version is the one recorded, the tarball downloaded
@@ -30,6 +32,23 @@ const MANIFEST = 'vendored.json';
 const argv = process.argv.slice(2);
 const valueOf = (name) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : null);
 const LIB = valueOf('--lib') ? path.resolve(valueOf('--lib')) : path.join(ONCHAIN, 'foundry/lib');
+
+// What vendored.json may not choose. Each source is one named here; a vendored path's folder names its source
+// and the file there (`from`): never another source, and never a path that climbs out of the package.
+const SOURCES = {
+  openzeppelin: { kind: 'npm', package: '@openzeppelin/contracts' },
+  'openzeppelin-license': { kind: 'git', repository: 'https://github.com/OpenZeppelin/openzeppelin-contracts' },
+  'forge-std': { kind: 'git', repository: 'https://github.com/foundry-rs/forge-std' },
+};
+const FOLDERS = { '@openzeppelin/contracts/': ['openzeppelin', 'package/'], 'forge-std/': ['forge-std', 'src/'] };
+const LICENSES = { '@openzeppelin/contracts/LICENSE': ['openzeppelin-license', 'LICENSE'], 'forge-std/LICENSE-MIT': ['forge-std', 'LICENSE-MIT'], 'forge-std/LICENSE-APACHE': ['forge-std', 'LICENSE-APACHE'] };
+/** [source, from] of a vendored path, or null for a path under no vendored folder. */
+function origin(file) {
+  const folder = Object.keys(FOLDERS).find((f) => file.startsWith(f));
+  return LICENSES[file] || (folder ? [FOLDERS[folder][0], FOLDERS[folder][1] + file.slice(folder.length)] : null);
+}
+/** dir/rel, or null when rel leaves dir. */
+const inside = (dir, rel) => (path.resolve(dir, rel).startsWith(path.resolve(dir) + path.sep) ? path.resolve(dir, rel) : null);
 
 const problems = [];
 const sha256 = (bytes) => '0x' + crypto.createHash('sha256').update(bytes).digest('hex');
@@ -57,6 +76,13 @@ function offline(manifest) {
     const got = sha256(fs.readFileSync(path.join(LIB, f.path)));
     if (got !== f.sha256) problems.push(`${f.path}: sha256 ${got}, vendored.json has ${f.sha256}`);
     if (!manifest.sources.some((s) => s.id === f.source)) problems.push(`${f.path}: unknown source ${f.source}`);
+    const from = origin(f.path);
+    if (!from || f.source !== from[0] || f.from !== from[1]) problems.push(`${f.path}: source ${f.source}, from ${f.from}; a file there comes from ${from ? `${from[0]}, ${from[1]}` : 'no source this script names'}`);
+  }
+  const ids = manifest.sources.map((s) => s.id);
+  if (new Set(ids).size !== ids.length) problems.push('vendored.json names a source twice');
+  for (const s of manifest.sources) {
+    if (!SOURCES[s.id] || Object.entries(SOURCES[s.id]).some(([key, value]) => s[key] !== value)) problems.push(`${s.id}: not a source this script names (${JSON.stringify(SOURCES[s.id] || null)})`);
   }
   for (const p of present) problems.push(`${p} is vendored but not listed in vendored.json`);
   // The release Hardhat installs: package-lock.json's.
@@ -85,8 +111,8 @@ function installed(manifest) {
     if (version !== source.version) { problems.push(`${source.id}: ${source.package} ${version} is installed, vendored.json has ${source.version}`); continue; }
     const files = manifest.files.filter((f) => f.source === source.id);
     for (const f of files) {
-      const entry = path.join(dir, f.from.replace(/^package\//, ''));
-      if (!fs.existsSync(entry)) problems.push(`${f.path}: ${f.from} is not in the installed ${source.package}`);
+      const entry = inside(dir, f.from.replace(/^package\//, ''));
+      if (!entry || !fs.existsSync(entry)) problems.push(`${f.path}: ${f.from} is not in the installed ${source.package}`);
       else compare(f, fs.readFileSync(entry), `the installed ${source.package}@${version}`);
     }
     console.log(`${source.id}: ${files.length} files against node_modules/${source.package} ${version}`);
@@ -111,8 +137,8 @@ async function npmSource(source, files, tmp) {
   fs.mkdirSync(path.join(dir, 'x'));
   execFileSync('tar', ['-xzf', path.join(dir, 'package.tgz'), '-C', path.join(dir, 'x')]);
   for (const f of files) {
-    const entry = path.join(dir, 'x', f.from);
-    if (!fs.existsSync(entry)) problems.push(`${f.path}: ${f.from} is not in ${source.tarball}`);
+    const entry = inside(path.join(dir, 'x'), f.from);
+    if (!entry || !fs.existsSync(entry)) problems.push(`${f.path}: ${f.from} is not in ${source.tarball}`);
     else compare(f, fs.readFileSync(entry), `${f.from} in ${source.package}@${source.version}`);
   }
   console.log(`${source.id}: ${source.package}@${source.version}, ${files.length} files`);

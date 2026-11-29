@@ -1,9 +1,10 @@
 // The contracts' Foundry build (node P48) puts three files outside stake-attestation/: foundry.toml at the root,
 // where a stake listing runs forge, its workflow, and rules in .gitattributes. This holds each to what it may
-// say: the build reaches nothing but its own folders, the rules name its paths only, and the workflow reads no
-// secret, pins what it runs, grants nothing and calls no other workflow.
+// say: every folder foundry.toml names is the build's own and nothing at the root adds to it, the rules name its
+// paths only, and the workflow reads no secret, pins what it runs, grants nothing and calls no other workflow.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -33,11 +34,12 @@ function toml(text) {
   return out;
 }
 
-test('foundry.toml builds the stake-attestation contracts and reaches nothing else', () => {
+test('foundry.toml names the stake-attestation contracts and folders under them, and no file at the root adds to it', () => {
   const config = toml(read('foundry.toml'));
   assert.deepEqual(Object.keys(config).sort(), ['lint', 'profile.default'], 'one profile, and the linter switch');
   const p = config['profile.default'];
-  // Every folder forge reads or writes is under the app's onchain folder.
+  // Every folder it names is under the app's onchain folder. (Not named: forge's file of failed tests, whose
+  // default is cache/test-failures at the root; README, "The Foundry build".)
   assert.equal(p.src, `"${ONCHAIN}/contracts"`);
   for (const key of ['test', 'script', 'out', 'cache_path']) assert.match(p[key], new RegExp(`^"${ONCHAIN}/foundry/[a-z]+"$`), key);
   // forge compiles what is in its script folder too. Nothing is: the timing check and the listing draft's step
@@ -45,10 +47,15 @@ test('foundry.toml builds the stake-attestation contracts and reaches nothing el
   const scripts = path.join(REPO_ROOT, JSON.parse(p.script));
   assert.deepEqual(fs.existsSync(scripts) ? fs.readdirSync(scripts, { recursive: true }).filter((f) => fs.statSync(path.join(scripts, String(f))).isFile()) : [], [], 'the script folder holds files (forge reads .sol and .yul there)');
   assert.equal(p.libs, `["${ONCHAIN}/foundry/lib"]`);
-  // No remapping, found or written: forge keeps remappings in its cache as absolute paths, and a listing is built
-  // in one folder and run in another. The vendored files are found through the one include path.
+  // No remapping: forge keeps remappings in its cache as absolute paths, and a listing is built in one folder
+  // and run in another. None in foundry.toml, none detected, and no remappings.txt at the root, which forge
+  // reads besides foundry.toml whatever those two say. Nor a tracked .env there: forge loads it, and a FOUNDRY_
+  // variable in it changes the build (both seen with `forge config --json`, forge 1.6.0). The vendored files
+  // are found through the one include path.
   assert.equal(p.auto_detect_remappings, 'false');
   assert.equal(p.remappings, '[]');
+  assert.equal(fs.existsSync(path.join(REPO_ROOT, 'remappings.txt')), false, 'a remappings.txt at the root');
+  assert.equal(execFileSync('git', ['-C', REPO_ROOT, 'ls-files', '--', 'remappings.txt', '.env'], { encoding: 'utf8' }), '', 'a tracked remappings.txt or .env at the root');
   assert.equal(p.include_paths, `["${ONCHAIN}/foundry/lib"]`);
   assert.equal(p.auto_detect_solc, 'false');
   // No FFI, no RPC endpoint, and one file permission: reading the vendored files, for the hash test.
@@ -96,7 +103,10 @@ test('the Foundry workflow reads no secret, pins what it runs, grants nothing an
   assert.deepEqual(wf.permissions, { contents: 'read' });
   assert.deepEqual([...wf.on.pull_request.branches].sort(), ['claude/stake-attestation', 'main']);
   assert.ok('workflow_dispatch' in wf.on);
-  for (const required of ['foundry.toml', `${ONCHAIN}/**`, '.github/workflows/stake-attestation-foundry.yml']) assert.ok(wf.on.pull_request.paths.includes(required), required);
+  for (const required of ['foundry.toml', 'remappings.txt', '.env', `${ONCHAIN}/**`, '.github/workflows/stake-attestation-foundry.yml']) assert.ok(wf.on.pull_request.paths.includes(required), required);
+  // The step that ties the draft to the head compares each of them.
+  const draft = wf.jobs.foundry.steps.find((s) => /listing draft/.test(s.name ?? ''));
+  assert.match(draft.run, new RegExp(`git diff --exit-code --stat "\\$commit" HEAD -- foundry\\.toml remappings\\.txt \\.env ${ONCHAIN}/contracts ${ONCHAIN}/foundry/lib ${ONCHAIN}/foundry/test ${ONCHAIN}/foundry/script\n?$`));
   for (const [name, job] of Object.entries(wf.jobs)) {
     // The reusable builder workflow has one caller in this repository, the seed listing's dry run (owner gate G1).
     assert.equal(job.permissions, undefined, name);

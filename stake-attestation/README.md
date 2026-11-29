@@ -355,7 +355,9 @@ forge build && forge test     # at the repository root; forge v1.8.5 is the rele
   (`onchain/solidity.settings.cjs`): solc 0.8.23, optimizer on with 200 runs, viaIR, and EVM `paris`, which
   Hardhat picks for this solc and records in its build info. The vendored files are found through one include
   path, `foundry/lib`, and no remapping (below, "Built in one folder, run in another"); no FFI, no RPC
-  endpoint, and one file permission: reading `foundry/lib`, for the hash test. forge's linter is off for
+  endpoint, and one file permission: reading `foundry/lib`, for the hash test. One path is forge's default and
+  not under that folder: its file of failed tests, `cache/test-failures` at the root, which forge 1.6.0 writes
+  after a failing run only when a `cache/` folder is already there (the root has none). forge's linter is off for
   builds (it prints style advice on the contracts into every build log), and so is its preprocessing of
   sources (`dynamic_test_linking = false`): with it, forge v1.8.5 discards its whole cache when a source file
   is added or removed, so one new test file compiled every contract again.
@@ -447,18 +449,23 @@ the claim and the record read back); CI builds and runs it as a claim's file.
 |---|---|
 | `forge build` and `forge test` at the root, before any `npm ci` | the committed files alone do not build, or a test fails |
 | `time-builds.js`, in a network namespace with no interface | the head commit's files do not build offline; the built tree, moved to another folder, writes an artifact again; a proof's build there writes again an artifact that was there; the test files do not declare the tests the script counts for each; on one of three runs with the runner's fuzz seed, a declared test does not run or does not pass |
-| `check-vendored-sources.js --upstream`, `--installed` | a vendored file is not its recorded bytes, its upstream's bytes, or the file Hardhat reads from `node_modules`; a git source's tag is not a tag upstream, or names another commit; `vendored.json` and `package-lock.json` name different releases |
+| `check-vendored-sources.js --upstream`, `--installed` | a vendored file is not its recorded bytes, the bytes of the file its path names in its folder's source, or the file Hardhat reads from `node_modules`; `vendored.json` lists a file under another source or `from` than its folder gives, or names a source the script does not; a git source's tag is not a tag upstream, or names another commit; `vendored.json` and `package-lock.json` name different releases |
 | `compare-bytecode.js` | Hardhat's and forge's runtime code differ for StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens, EvaluationWallet or MockVerdiktaAggregator, outside each build's own immutable and link references (whose positions must agree) and solc's metadata trailer; forge built with other settings than `solidity.settings.cjs` and Hardhat's build info name, or from other sources |
-| `interfaces.js` | an interface is not made from its ABI, or differs from it |
-| `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file; or its text has a spelling the check refuses: a call that etches code, writes storage or mocks a call, a cheatcode that is not on the check's list, the cheatcode contract reached in any way but `vm.<a listed name>(` |
-| `seeded-failures.sh --rebuild` | a check passes on a seeded difference, or fails it for another reason than the seed's: a byte of a vendored file, a release name that upstream has as a branch only, a function of an interface, a forbidden import, a token's storage written, the cheatcode contract by another name, a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings) |
-| the listing draft's step | the draft's `baseCommit` is not a full commit id and an ancestor of the head, or `foundry.toml`, the contracts, `foundry/lib`, `foundry/test` or `foundry/script` differ between the two |
+| `interfaces.js` | an interface is not made from its ABI, or differs from it; the interfaces folder holds anything the script does not make |
+| `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file, each file taken where its real path is; a file it reads has a line end other than LF; there is a symbolic link under the test folder; or a test's text has a spelling the check refuses: a call that etches code, writes storage or mocks a call, a cheatcode that is not on the check's list, the cheatcode contract reached in any way but `vm.<a listed name>(` |
+| `seeded-failures.sh --rebuild` | one of four checks passes on a seeded difference, or fails it for another reason than the seed's. `check-vendored-sources.js`: a byte of a vendored file, with its hash recorded or not, a `from` that climbs out of the package, a file under another source, a release name that upstream has as a branch only. `interfaces.js`: a function gone from an interface or from an ABI, a file it does not make. `check-test-imports.js`: a forbidden import, a token's storage written, the cheatcode contract by another name, a carriage return that ends a comment, a symbolic link. `compare-bytecode.js`: a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings). Not seeded: `time-builds.js`, the npm source of `--upstream`, the draft's step, the fuzz-seed step and `foundry.test.js` |
+| the listing draft's step | the draft's `baseCommit` is not a full commit id and an ancestor of the head, or `foundry.toml`, a root `remappings.txt` or `.env`, the contracts, `foundry/lib`, `foundry/test` or `foundry/script` differ between the two |
 
-`shared/test/repo/foundry.test.js`, in the main workflow, holds `foundry.toml` to Hardhat's settings file, to
-its own folders, an empty script folder, no remapping, no FFI and the one permission; the `.gitattributes`
-rules to this build's paths; and the workflow to no secret, pinned actions, `contents: read` and no call of
-another workflow. The import rule is held by walking the imports, not by a clock: the times are printed, never
-judged.
+`shared/test/repo/foundry.test.js`, in the main workflow, holds `foundry.toml` to Hardhat's settings file, the
+folders it names to the app's own, an empty script folder, no remapping (none in it, none detected, and no
+`remappings.txt` at the root, which forge reads besides it), no tracked `.env` at the root (forge loads one, and
+a `FOUNDRY_` variable there changes the build), no FFI and the one permission; the `.gitattributes` rules to
+this build's paths; and the workflow to no secret, pinned actions, `contents: read` and no call of another
+workflow.
+
+`time-builds.js` judges which artifacts a build writes and which tests run, and prints the times. It does not
+show what solc compiled: forge writes no artifact again for an unchanged file that a new file imports, though
+solc compiles it. The import rule is held by `check-test-imports.js`, which walks the imports.
 
 `check-test-imports.js` reads spellings, in this repository's own test files and the probe. It is not a
 statement of what a test can do: it does not follow an address that is computed, assembly or a low-level call,
@@ -493,8 +500,11 @@ file needs it vendored: the comparison fails on a source forge did not compile.
 
 The draft is not the listing: a listing is made through the site, by the maker
 `.verdikta/stake-control.json` names. It is what a dry run of the reusable builder workflow reads, and CI holds
-its `baseCommit` to an ancestor of the head that runs the same files. The dry run is the seed listing's job in
-`stake-attestation.yml`, dispatched with this draft, so the builder workflow keeps one caller:
+its `baseCommit` to an ancestor of the head with the same `foundry.toml` and source, library, test and script
+folders. The commit must stay an ancestor, so a pull request that carries the draft is merged with a merge
+commit: after a squash or a rebase that step fails until the draft names a commit of the target branch. The
+dry run is the seed listing's job in `stake-attestation.yml`, dispatched with this draft, so the builder
+workflow keeps one caller:
 
 ```bash
 gh workflow run stake-attestation.yml --ref <branch> \

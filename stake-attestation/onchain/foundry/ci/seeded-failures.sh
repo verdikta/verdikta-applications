@@ -1,9 +1,13 @@
 #!/usr/bin/env bash
-# Each check of the Foundry build, shown failing on one seeded difference (issue #252).
+# Four checks of the Foundry build, each shown failing on seeded differences (issue #252):
+# check-vendored-sources.js (offline, --installed, and a git source of --upstream), interfaces.js,
+# check-test-imports.js and compare-bytecode.js. Not seeded: time-builds.js, the npm source of --upstream, the
+# workflow's draft and fuzz-seed steps, and shared/test/repo/foundry.test.js.
 #
 # A check that cannot fail holds nothing. Every seed here is made in a temporary copy, which the check is
 # pointed at; nothing in the checkout changes. The script fails unless each check exits with the code its seed
-# should give. The checks themselves must pass on the checkout first: CI runs each as a step before this one.
+# should give, and prints the line that names it. The checks themselves must pass on the checkout first: CI
+# runs each as a step before this one.
 #
 #   bash stake-attestation/onchain/foundry/ci/seeded-failures.sh [--rebuild]
 #
@@ -186,4 +190,4 @@ if [ "${1:-}" = "--rebuild" ]; then
   if [ "$(grep -c '^PROBLEM: [A-Za-z]*: forge.s optimizer is {"enabled":true,"runs":201}$' "$tmp/output.txt")" != 6 ]; then cat "$tmp/output.txt"; echo "FAIL: the 201-run build's problems are not the six optimizer settings"; exit 1; fi
 fi
 
-echo "OK: every check fails on its seeded difference"
+echo "OK: each seeded difference fails its check, with its own line"

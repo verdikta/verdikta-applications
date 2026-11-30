@@ -104,19 +104,21 @@ test('.gitattributes: the rules this build adds name its own paths, and none is 
   }
 });
 
-test('seeded-failures.sh removes nothing when mktemp fails: it stops before its cleanup exists', () => {
-  // The script removes its temporary folder when it exits. With a mktemp that fails and prints nothing, it must
-  // stop there, and never take another folder (the working directory, say) for its own.
+test('seeded-failures.sh removes nothing but a folder mktemp just made: it stops before its cleanup exists', () => {
+  // The script removes its temporary folder when it exits. With a mktemp that fails, that prints nothing, or
+  // that prints a folder already in use, it must stop before the trap, and never take a folder for its own.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-seeded-'));
   try {
-    fs.mkdirSync(path.join(dir, 'bin'));
-    fs.writeFileSync(path.join(dir, 'bin', 'mktemp'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-    fs.mkdirSync(path.join(dir, 'work'));
-    fs.writeFileSync(path.join(dir, 'work', 'sentinel'), 'kept\n');
-    const r = spawnSync('bash', [path.join(REPO_ROOT, ONCHAIN, 'foundry/ci/seeded-failures.sh')], { cwd: path.join(dir, 'work'), encoding: 'utf8', env: { ...process.env, PATH: `${path.join(dir, 'bin')}${path.delimiter}${process.env.PATH}` } });
-    assert.notEqual(r.status, 0, r.stdout + r.stderr);
-    assert.equal(fs.existsSync(path.join(dir, 'work', 'sentinel')), true, 'the working directory was removed');
-    assert.doesNotMatch(r.stdout, /^ok /m, 'a seed ran without a temporary folder');
+    for (const name of ['bin', 'work', 'other']) fs.mkdirSync(path.join(dir, name));
+    const sentinels = ['work', 'other'].map((name) => path.join(dir, name, 'sentinel'));
+    for (const stub of ['exit 1', 'exit 0', `echo '${path.join(dir, 'other')}'`]) {
+      for (const file of sentinels) fs.writeFileSync(file, 'kept\n');
+      fs.writeFileSync(path.join(dir, 'bin', 'mktemp'), `#!/bin/sh\n${stub}\n`, { mode: 0o755 });
+      const r = spawnSync('bash', [path.join(REPO_ROOT, ONCHAIN, 'foundry/ci/seeded-failures.sh')], { cwd: path.join(dir, 'work'), encoding: 'utf8', env: { ...process.env, PATH: `${path.join(dir, 'bin')}${path.delimiter}${process.env.PATH}` } });
+      assert.notEqual(r.status, 0, `mktemp: ${stub}\n${r.stdout}${r.stderr}`);
+      for (const file of sentinels) assert.equal(fs.existsSync(file), true, `mktemp: ${stub}: ${file} was removed`);
+      assert.doesNotMatch(r.stdout, /^ok /m, `mktemp: ${stub}: a seed ran without a temporary folder of the script's own`);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

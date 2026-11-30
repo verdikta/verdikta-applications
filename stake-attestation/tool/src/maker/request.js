@@ -250,9 +250,10 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     } catch (err) {
       // a run that only follows a build it has sent is still following it when its time runs out here
       if (err.expired && req?.stage === 'sent') return result(last, { pending: true });
-      // and a listing that is ready and saved is ready still, whatever kept the site from being asked: what the
-      // folder holds is said, with the scan unread for the next run
-      if (req?.stage === 'ready') return done();
+      // And a listing that is ready and saved is ready still when the site cannot be asked, for its time or the
+      // run's: what the folder holds is said, with the scan unread for the next run. A site that answers for
+      // another chain or contract is a wrong setting, and is said as at any other stage.
+      if (req?.stage === 'ready' && err.code === 'SITE_UNAVAILABLE') return done();
       throw err;
     }
 

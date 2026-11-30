@@ -423,6 +423,10 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   Object.assign(api, { statusDelayMs: 0, limited: '/api/status' });
   const off = await makerOf(w, api, { signer: alone }).request({ listingDir: d6, acknowledge: true });
   assert.deepEqual([off.status, off.scan, off.listingCid, alone.signed.messages.length], ['ready', 'unread', readState(d6, 'list.json').listingCid, 1]);
+  // but a site that answers for another chain is a wrong setting, not an outage: that is said, as at any other stage
+  Object.assign(api, { limited: null, status: { chainId: 84532, contract: w.address } });
+  await assert.rejects(makerOf(w, api, { signer: alone }).request({ listingDir: d6, acknowledge: true }), (e) => e.code === 'SITE_MISMATCH');
+  assert.deepEqual([alone.signed.messages.length, readState(d6).request.scan], [1, 'unread']);
   // Known issue ids in an order list() would refuse are named, though the same ids: the report reads them as answered.
   api.reset();
   // (the hash here has its digits in capitals, which the site's record routes take: it is the same hash)

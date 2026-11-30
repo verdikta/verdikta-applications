@@ -1817,8 +1817,9 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
   3. The signed request is saved, then sent, and its id saved as soon as the site answers. `--wait` follows the build for
      up to `--max-wait-ms` (15 minutes at most, the whole run's time, the chain's first answers included: every call to
      the site has what is left of it, and a look whose wait does not fit is not started); a build not over is exit 4,
-     and a run again goes on from the saved id. A wait that runs out once the listing is ready, or a status
-     check that fails on a later run, leaves it ready and the scan unread for the next run. The wait is for the build: the request itself, once started, has its own time and is not cut
+     and a run again goes on from the saved id. A wait that runs out once the listing is ready, or a site
+     that cannot be reached or is limiting requests at a later run's status check, leaves it ready and the scan unread
+     for the next run; a site that answers for another chain or contract is `SITE_MISMATCH` there as anywhere. The wait is for the build: the request itself, once started, has its own time and is not cut
      by it. A run that got no usable answer sends the same bytes with the same sign-in, which the site takes once. If
      the site then refuses them, with a spent sign-in (`REQUEST_NOT_TAKEN`) or any other no, it may have taken the
      request the first time, and the tool cannot know: the folder keeps a mark, saved before anything of that request

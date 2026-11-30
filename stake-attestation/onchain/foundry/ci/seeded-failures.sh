@@ -20,11 +20,12 @@ here="$(cd "$(dirname "$0")" && pwd)"
 onchain="$(cd "$here/../.." && pwd)"
 root="$(cd "$onchain/../.." && pwd)"
 # The temporary folder, removed on exit. mktemp alone on its line: if it fails the script stops here, before
-# the trap exists. Then its real path (check-test-imports.js reads no --with file through a link), and only a
-# folder that is neither the working directory nor the repository is ever registered for removal.
+# the trap exists. Then its real path (check-test-imports.js reads no --with file through a link). A folder is
+# registered for removal only if it is a folder, is empty at that moment, as one mktemp just made is, and is
+# neither the working directory nor the repository.
 tmp="$(mktemp -d)"
 tmp="$(cd "$tmp" && pwd -P)"
-if [ -z "$tmp" ] || [ ! -d "$tmp" ] || [ "$tmp" = "$(pwd -P)" ] || [ "$tmp" = "$(cd "$root" && pwd -P)" ]; then echo "FAIL: no temporary folder of this script's own ($tmp)"; exit 1; fi
+if [ -z "$tmp" ] || [ ! -d "$tmp" ] || [ -n "$(ls -A "$tmp" 2>&1)" ] || [ "$tmp" = "$(pwd -P)" ] || [ "$tmp" = "$(cd "$root" && pwd -P)" ]; then echo "FAIL: no temporary folder of this script's own ($tmp)"; exit 1; fi
 trap 'rm -rf "$tmp"' EXIT
 
 expect() { # expect EXIT REASON WHAT COMMAND...: the command must exit EXIT and print a line matching REASON

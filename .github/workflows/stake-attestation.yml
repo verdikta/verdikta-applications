@@ -9,8 +9,24 @@ on:
       - '.github/workflows/stake-attestation.yml'
       - '.github/workflows/stake-attestation-builder.yml'
       - '.github/workflows/stake-attestation-builder-sign.yml'
+      - '.github/workflows/stake-attestation-foundry.yml'
+      - 'foundry.toml'
+      - 'remappings.txt'
+      - '.env'
+      - '.gitattributes'
       - '.verdikta/**'
   workflow_dispatch:
+    inputs:
+      dry-run-spec:
+        description: A draft code_review.json in this repository for the builder's dry run to read in place of the seed listing's (stake-attestation/onchain/foundry/listing/code_review.json, say). Empty, the seed's.
+        required: false
+        type: string
+        default: ''
+      dry-run-solc:
+        description: Required with dry-run-spec, and read only with it. The solc release that draft's setup must leave in the image (0.8.23 for the draft above).
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -41,14 +57,14 @@ jobs:
         working-directory: stake-attestation/shared
         run: npm test
       - name: No banned words in source, UI strings or docs
-        run: node stake-attestation/shared/bin/check-forbidden-words.js stake-attestation .github/workflows/stake-attestation.yml .github/workflows/stake-attestation-builder.yml .github/workflows/stake-attestation-builder-sign.yml
-      - name: Lint the workflows, the reusable builder's two and the site's caller included (actionlint 1.7.12, checksum pinned; the runner's shellcheck)
+        run: node stake-attestation/shared/bin/check-forbidden-words.js stake-attestation .github/workflows/stake-attestation.yml .github/workflows/stake-attestation-builder.yml .github/workflows/stake-attestation-builder-sign.yml .github/workflows/stake-attestation-foundry.yml foundry.toml
+      - name: Lint the workflows, the reusable builder's two, the Foundry build's and the site's caller included (actionlint 1.7.12, checksum pinned; the runner's shellcheck)
         run: |
           set -euo pipefail
           curl -fsSL -o "$RUNNER_TEMP/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
           echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
-          "$RUNNER_TEMP/actionlint" .github/workflows/stake-attestation.yml .github/workflows/stake-attestation-builder.yml .github/workflows/stake-attestation-builder-sign.yml stake-attestation/builder/caller/stake-attestation-site-build.yml
+          "$RUNNER_TEMP/actionlint" .github/workflows/stake-attestation.yml .github/workflows/stake-attestation-builder.yml .github/workflows/stake-attestation-builder-sign.yml .github/workflows/stake-attestation-foundry.yml stake-attestation/builder/caller/stake-attestation-site-build.yml
 
   packages:
     name: ${{ matrix.package }}
@@ -138,6 +154,8 @@ jobs:
         id: paths
         env:
           EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN_SPEC: ${{ inputs.dry-run-spec }}
+          DRY_RUN_SOLC: ${{ inputs.dry-run-solc }}
           DRY_RUN_PATHS: |
             .github/workflows/stake-attestation.yml
             .github/workflows/stake-attestation-builder.yml
@@ -148,6 +166,10 @@ jobs:
             stake-attestation/builder/test/fixtures/seed-listing/
         run: |
           set -euo pipefail
+          # A dispatch names a draft and the solc its setup must leave, both or neither. Said here, before the
+          # builder runs: the report would refuse the pair only after the whole build.
+          if [ -n "$DRY_RUN_SPEC" ] && ! [[ "$DRY_RUN_SOLC" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::dry-run-spec names a draft, so dry-run-solc must name the solc release its setup leaves (0.8.23, say); it is '$DRY_RUN_SOLC'"; exit 1; fi
+          if [ -z "$DRY_RUN_SPEC" ] && [ -n "$DRY_RUN_SOLC" ]; then echo "::error::dry-run-solc is read only with dry-run-spec"; exit 1; fi
           if [ "$EVENT_NAME" != pull_request ]; then echo "due=true" >> "$GITHUB_OUTPUT"; exit 0; fi
           set --
           while IFS= read -r path; do
@@ -181,7 +203,8 @@ jobs:
       packages: write
     with:
       builder-ref: ${{ github.workflow_sha }}
-      spec: stake-attestation/builder/test/fixtures/seed-listing/code_review.json
+      # The seed listing's draft, or the one a dispatch names: one call of the builder workflow either way.
+      spec: ${{ inputs.dry-run-spec || 'stake-attestation/builder/test/fixtures/seed-listing/code_review.json' }}
       maker: '0xC8658795Faa64Ac57230c07F15055f33bD06aBDB'
       publish-repository: ghcr.io/verdikta/stake-env
       signing: production
@@ -194,6 +217,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: The draft a dispatch named, as this run's commit has it
+        if: inputs.dry-run-spec != ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: draft # a folder of its own: the listing folder below may hold a file of the draft's name
+          sparse-checkout: ${{ inputs.dry-run-spec }}
+          sparse-checkout-cone-mode: false
       - name: Download the listing folder the build job left
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -201,16 +232,22 @@ jobs:
           path: listing
       - name: Every step ok, on the class platform under gVisor, with the solc the setup downloaded
         env:
-          BASE_COMMIT: c5264e4b6ab5f088098d43ca4619fd74cf6148ab
+          # The seed listing's commit and solc are held here; a dispatched draft's commit is the one that draft lists.
+          BASE_COMMIT: ${{ inputs.dry-run-spec == '' && 'c5264e4b6ab5f088098d43ca4619fd74cf6148ab' || '' }}
+          DRAFT: ${{ inputs.dry-run-spec != '' && format('draft/{0}', inputs.dry-run-spec) || '' }}
           PUBLISH_REPOSITORY: ghcr.io/verdikta/stake-env
-          SOLC: 0.8.19
+          SOLC: ${{ inputs.dry-run-spec == '' && '0.8.19' || inputs.dry-run-solc }}
         run: |
           set -euo pipefail
           report=listing/validation-report.json
           spec=listing/code_review.json
+          if [ -z "$BASE_COMMIT" ]; then BASE_COMMIT=$(jq -r .baseCommit "$DRAFT"); fi
           echo "validation report: $(jq -r .status "$report")"
           jq -r '.steps[] | "  \(.name): \(.status), \(.durationMs / 1000) s\(if .detail then " (\(.detail))" else "" end)"' "$report"
           jq -r '.listingCheck.timings // {} | "code-runner timings: \(tojson)"' "$report"
+          jq -r '.listingCheck.limits // {} | "default limits: \(tojson)"' "$report"
+          jq -r '.limits // {} | "limits in code_review.json: \(tojson)"' "$report"
+          jq -r '.baseline // {} | "baseline: \(tojson)"' "$report"
           jq -r '.listingCheck.compilers.checked[]? | "the setup left solc \(.release) at \(.path)"' "$report"
           problems=$(jq -r --arg commit "$BASE_COMMIT" --arg repository "$PUBLISH_REPOSITORY" --arg solc "$SOLC" --slurpfile spec "$spec" '
             (if .status != "accepted" then "the listing is \(.status)" else empty end),

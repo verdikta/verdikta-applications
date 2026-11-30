@@ -2099,7 +2099,8 @@ goes in a URL.
   `client/public/agents.txt`, the hunter's guide (what a listing, a claim and the record are, the outcomes and what
   each pays, reading `/api/feed` and the listing archive, a claim's life and deadlines from the contract, costs read
   live, getting and running `verdikta-attest` from `main`, the claim folder, pinning and the wallet, `check`,
-  keeping `.verdikta-claim/`), and `client/public/llms.txt`, an index in the llms.txt format (a title, a summary and
+  keeping `.verdikta-claim/`) and, as its Part 2 (node P49), the maker's: every step a maker takes, in order, with
+  the API routes and the contract calls that exist today, and `client/public/llms.txt`, an index in the llms.txt format (a title, a summary and
   lists of links) that points to it. Every page's footer links both, and so does the page as a fetch that runs no
   JavaScript gets it (node P29): `client/index.html` has an `alternate` link to each and a description naming
   `/agents.txt` in `<head>`, and inside `#root` a short paragraph linking both, with a `<noscript>` holding the same

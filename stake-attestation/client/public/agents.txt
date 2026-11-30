@@ -1168,11 +1168,12 @@ M17. Close and withdraw. `close(listingId)`, value 0, ends the listing and retur
     `revealDeadline` there, 0 until the claim heads the queue; RoundFailed, from
     `retriggerDeadline(claimId)` (section 3, steps 3, 5 and 6). Its bond is then yours, or the
     hunter's again when the aggregator refused every request. A Judged claim is settled, never
-    expired, from `settleableAt(claimId)`: after a hunter's appeal that ended with no verdict
-    it is the end of the appeal's one re-trigger, the time `retriggerDeadline(claimId)` gives
-    too. The keeper sends an expiry only where `keeper.expire` is true in GET /api/status.
-    Where `keeper.enabled` is false the site sends no `finalize(claimId)`, value 0, once a
-    round is over, and no `settle(claimId)` (M14): send them yourself.
+    expired, from `settleableAt(claimId)`: after a hunter's appeal that ended with no verdict,
+    while its one re-trigger is unused, that is the end of the re-trigger's window, the time
+    `retriggerDeadline(claimId)` gives too. The keeper sends an expiry only where
+    `keeper.expire` is true in GET /api/status. Where `keeper.enabled` is false the site sends
+    no `finalize(claimId)`, value 0, once a round is over, and no `settle(claimId)` (M14):
+    send them yourself.
     The contract pays your wallet directly. A payment it could not push waits in
     `withdrawable(address)`, with a `PaymentDeferred` event in the receipt; so does, with no
     such event, a confirmation's unspent fee that comes back once the listing has closed. Read

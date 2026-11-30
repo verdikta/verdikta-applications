@@ -41,7 +41,7 @@ const text = (v) => (typeof v === 'string' ? v : '');
 /** A value as JSON with every object's keys in order: two saved values are the same when this text is. */
 /**
  * Whether a ready view is a whole answer, and this wallet's: every argument list() takes (the contract's own encoding
- * of the call says so), both archive CIDs, the artifact hash and the accepted report. Only such a one is saved.
+ * of the call says so), both archive CIDs, the artifact hash and the accepted report for them. Only such a one is saved.
  */
 /**
  * The contract's artifactHashOf (StakeAttestation.sol), which is pure: keccak256(abi.encode(uint8 kind, repo,
@@ -61,8 +61,12 @@ function whole(ctx, view, maker) {
   } catch {
     return false;
   }
-  return isCidShaped(view.list.listingCid) && isCidShaped(view.list.disputeCid)
-    && view.validationReport?.status === 'accepted' && text(view.maker).toLowerCase() === maker.toLowerCase();
+  // the accepted report is this wallet's, for the repository and the commit of those arguments, as the site holds its own
+  const { artifact } = view.list.params;
+  const report = view.validationReport;
+  const mine = (address) => text(address).toLowerCase() === maker.toLowerCase();
+  return isCidShaped(view.list.listingCid) && isCidShaped(view.list.disputeCid) && mine(view.maker)
+    && report?.status === 'accepted' && mine(report.control?.maker) && report.control.repo === artifact.repo && report.control.commit === artifact.baseCommit;
 }
 
 /**
@@ -246,8 +250,9 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     } catch (err) {
       // a run that only follows a build it has sent is still following it when its time runs out here
       if (err.expired && req?.stage === 'sent') return result(last, { pending: true });
-      // and a listing that is ready and saved is ready still, its scan unread for the next run
-      if (err.expired && req?.stage === 'ready') return done();
+      // and a listing that is ready and saved is ready still, whatever kept the site from being asked: what the
+      // folder holds is said, with the scan unread for the next run
+      if (req?.stage === 'ready') return done();
       throw err;
     }
 

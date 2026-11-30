@@ -9,7 +9,7 @@
 // a 400, at the challenge or with `invalidAt: 'submit'` at the request), `outcome` (ready, refused or error),
 // `pending` (how many reads say building first), `scanStatus`, `tamper` (a function over a challenge before it is
 // answered), `alterView` and `alterScan` (one over a listing's view, or its scan, as it is read), `submitAnswer` (what a
-// request with a good sign-in is answered, in the place of a job), `submitDelayMs` (how long a request's answer takes), `submitFirst` (what any request is answered, before its sign-in is read), `notFound` (the error of a 404), `limited` (the web server in front answers a request 429 with a page of its own, and passes nothing on), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
+// request with a good sign-in is answered, in the place of a job), `submitDelayMs` (how long a request's answer takes), `submitFirst` (what any request is answered, before its sign-in is read), `notFound` (the error of a 404), `limited` (a route the web server in front answers 429 with a page of its own, passing nothing on), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
 // and answered 202 with no id), and `viewDelayMs`, `statusDelayMs` and `scanDelayMs` (how long a read of a listing,
 // of the status, or a scan's challenge takes to answer).
 import crypto from 'node:crypto';
@@ -28,7 +28,7 @@ const LIMITS = { cpus: 2, memoryMb: 4096, buildSeconds: 13, testSeconds: 5, runS
 export async function startListingApi(w) {
   const api = { calls: [], listings: new Map(), challenges: new Map(), accepted: 0 };
   api.reset = () => Object.assign(api, {
-    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, submitAnswer: null, submitFirst: null, limited: false, submitDelayMs: 0, notFound: 'LISTING_NOT_FOUND', dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
+    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, submitAnswer: null, submitFirst: null, limited: null, submitDelayMs: 0, notFound: 'LISTING_NOT_FOUND', dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
   });
   api.reset();
 
@@ -70,7 +70,7 @@ export async function startListingApi(w) {
       ...out,
       artifactHash: ethers.keccak256(Number(a.kind) === 1 ? coder.encode(['uint8', 'string', 'string', 'uint64', 'address'], [1, a.repo, a.baseCommit, a.chainId, a.addr]) : coder.encode(['uint8', 'string', 'string'], [0, a.repo, a.baseCommit])),
       scan: api.scanStatus === 'done' ? { status: 'done', finishedAt: job.at } : { status: api.scanStatus },
-      validationReport: { kind: 'verdikta-listing-validation', status: 'accepted', steps: [{ name: 'spec', status: 'ok' }, { name: 'build', status: 'ok' }] },
+      validationReport: { kind: 'verdikta-listing-validation', status: 'accepted', control: { maker: job.body.maker, repo: spec.repo, commit: spec.baseCommit }, steps: [{ name: 'spec', status: 'ok' }, { name: 'build', status: 'ok' }] },
       archives: { listing: { cid: cids.listing }, dispute: { cid: cids.dispute } },
       list: plain({ params, listingCid: cids.listing, disputeCid: cids.dispute, knownIssueIds }),
       trust: 'dev',
@@ -131,7 +131,7 @@ export async function startListingApi(w) {
       const body = text ? JSON.parse(text) : null;
       const route = new URL(req.url, 'http://x').pathname;
       api.calls.push({ method: req.method, route, body });
-      if (api.limited && req.method === 'POST' && route === '/api/listings') {
+      if (api.limited === route) {
         res.writeHead(429, { 'content-type': 'text/html' });
         return res.end('<html><head><title>429 Too Many Requests</title></head><body><center><h1>429 Too Many Requests</h1></center></body></html>');
       }

@@ -1817,8 +1817,8 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
   3. The signed request is saved, then sent, and its id saved as soon as the site answers. `--wait` follows the build for
      up to `--max-wait-ms` (15 minutes at most, the whole run's time, the chain's first answers included: every call to
      the site has what is left of it, and a look whose wait does not fit is not started); a build not over is exit 4,
-     and a run again goes on from the saved id. A wait that runs out once the listing is ready, at the status
-     check of a later run too, leaves it ready and the scan unread for the next run. The wait is for the build: the request itself, once started, has its own time and is not cut
+     and a run again goes on from the saved id. A wait that runs out once the listing is ready, or a status
+     check that fails on a later run, leaves it ready and the scan unread for the next run. The wait is for the build: the request itself, once started, has its own time and is not cut
      by it. A run that got no usable answer sends the same bytes with the same sign-in, which the site takes once. If
      the site then refuses them, with a spent sign-in (`REQUEST_NOT_TAKEN`) or any other no, it may have taken the
      request the first time, and the tool cannot know: the folder keeps a mark, saved before anything of that request
@@ -1834,7 +1834,8 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      400 too: what the site takes for a valid draft is its setting and can change, so the issues are said and the mark
      stays. A request is counted as tried just before it is sent. The time given is looked at once
      that note is saved: if it has run out, nothing is sent and the note is taken back. A 429 that is the web server's own page, not the site's JSON, is a no like
-     the site's own. Any other answer with no id, a 5xx among them, is said with the site's code,
+     the site's own for a request, and at the status it is the site limiting requests (`SITE_UNAVAILABLE`), not a
+     site of another chain. Any other answer with no id, a 5xx among them, is said with the site's code,
      if it gave one, and so is a refused sign-in. A request, or its scan, at its challenge or its answer, is taken as
      forgotten by the site only on a 404 that says `LISTING_NOT_FOUND`.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
@@ -1842,7 +1843,7 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      `list()` takes, every one, by the contract's own encoding of the call; both archive CIDs, in a CID's form; the
      artifact hash, which must be the contract's `artifactHashOf` of the artifact those arguments name, written as
      the site's record routes take a hash; the accepted
-     report; this wallet as its maker) and only if it names this request's id; any other leaves the request as it was. The scan is
+     report, for this wallet and for the repository and commit of those arguments; this wallet as its maker) and only if it names this request's id; any other leaves the request as it was. The scan is
      saved, with its request's id, only if it is this request's, is over (`done` or `error`) and is a document with
      its outcome and findings, or the error, with its code, that says why there is none. It ran only if the site says
      `done` and its document says `ok`: any other is said as failed (`scanStatus`, `scanError`), never as one that

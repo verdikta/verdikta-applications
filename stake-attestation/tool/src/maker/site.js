@@ -93,6 +93,7 @@ export async function siteCall(ctx, name, { id, body, timeoutMs = CALL_TIMEOUT_M
 /** Refuses a site that does not serve this tool's chain and contract. Called before anything is signed. */
 export async function holdSiteToChain(ctx, { timeoutMs } = {}) {
   const { status, json } = await siteCall(ctx, 'status', { timeoutMs });
+  if (status === 429) throw fail('SITE_UNAVAILABLE', 'It answered 429: it is limiting requests. Nothing was signed or sent.');
   // a chain id as one is written: a number, or its decimal digits in a string; an array or a padded string only reads like one
   const id = json.chainId;
   const chain = status === 200 && ((Number.isSafeInteger(id) && id >= 0) || (typeof id === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(id))) ? BigInt(id) : null;

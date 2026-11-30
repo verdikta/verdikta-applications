@@ -164,6 +164,10 @@ test('a site whose status names another contract, another chain or no deployment
     assert.deepEqual(routes(), ['GET /api/status']);
     assert.deepEqual(signer.signed.messages, []);
   }
+  // the web server's own 429 at the status is the site limiting requests, not a site of another chain
+  api.reset();
+  api.limited = '/api/status';
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('429'));
 });
 
 test('a challenge whose text is not the one the tool builds from its own fields is never signed', async () => {
@@ -284,7 +288,10 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   // names another wallet as its maker: nothing is saved, the request stays as sent
   const noOracle = (v) => ({ ...v, list: { ...v.list, params: { ...v.list.params, oracle: undefined } } }); // an argument list() takes, and the draft does not name
   const notCid = (v) => ({ ...v, list: { ...v.list, listingCid: `${v.list.listingCid.slice(0, 50)}/../x` } }); // list() takes any string; the contract and the page take a CID's form
-  for (const short of [(v) => ({ ...v, list: { ...v.list, disputeCid: '' } }), notCid, (v) => ({ ...v, validationReport: null }), (v) => ({ ...v, artifactHash: null }), noOracle, (v) => ({ ...v, maker: `0x${'11'.repeat(20)}` }), (v) => ({ ...v, artifactHash: `0x${'ab'.repeat(32)}` }), (v) => ({ ...v, artifactHash: v.artifactHash.replace('0x', '0X') })]) {
+  // the accepted report is one for this wallet, and for the repository and the commit of the arguments: not any report
+  const reportFor = (over) => (v) => ({ ...v, validationReport: { ...v.validationReport, control: { ...v.validationReport.control, ...over } } });
+  const otherReports = [reportFor({ maker: `0x${'11'.repeat(20)}` }), reportFor({ repo: 'https://github.com/acme/other' }), reportFor({ commit: 'f'.repeat(40) })];
+  for (const short of [...otherReports, (v) => ({ ...v, list: { ...v.list, disputeCid: '' } }), notCid, (v) => ({ ...v, validationReport: null }), (v) => ({ ...v, artifactHash: null }), noOracle, (v) => ({ ...v, maker: `0x${'11'.repeat(20)}` }), (v) => ({ ...v, artifactHash: `0x${'ab'.repeat(32)}` }), (v) => ({ ...v, artifactHash: v.artifactHash.replace('0x', '0X') })]) {
     api.alterView = short;
     await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('the artifact hash or the accepted report'));
   }
@@ -412,6 +419,10 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   api.statusDelayMs = 4000;
   const still = await makerOf(w, api, { signer: alone }).request({ listingDir: d6, acknowledge: true, wait: true, maxWaitMs: 400 });
   assert.deepEqual([still.status, still.scan, alone.signed.messages.length], ['ready', 'unread', 1]);
+  // and when the site cannot be asked at all: what the folder holds is said, with the scan still to be read
+  Object.assign(api, { statusDelayMs: 0, limited: '/api/status' });
+  const off = await makerOf(w, api, { signer: alone }).request({ listingDir: d6, acknowledge: true });
+  assert.deepEqual([off.status, off.scan, off.listingCid, alone.signed.messages.length], ['ready', 'unread', readState(d6, 'list.json').listingCid, 1]);
   // Known issue ids in an order list() would refuse are named, though the same ids: the report reads them as answered.
   api.reset();
   // (the hash here has its digits in capitals, which the site's record routes take: it is the same hash)
@@ -603,9 +614,9 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   // The web server in front of the site limits requests with a page of its own, not JSON: its 429 is a no like the
   // site's own. A first try leaves nothing, so a changed draft may ask; a request tried before keeps its mark.
   for (const [d, after] of [[await makeListingDir(w), undefined], [await lostAnswer(), 'unanswered']]) {
-    api.limited = true;
+    api.limited = '/api/listings';
     await assert.rejects(run(d), (e) => e.code === 'SITE_REFUSED' && e.message.includes('HTTP 429') && e.message.includes('--send-again') === Boolean(after));
-    api.limited = false;
+    api.limited = null;
     assert.equal(fs.existsSync(stateFile(d)) ? readState(d).request.stage : undefined, after);
     if (after) await unanswered(d);
     else assert.deepEqual(saved(d), [KEY_FILE]);

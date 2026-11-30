@@ -2378,7 +2378,7 @@ test('node P49: a seeded wrong fact in the maker\'s part fails: a route, an argu
     ['a stored state read as Revealable', (t) => unsaid(t, 'api'), (t) => t.replace('still reads Committed, and only the view', 'reads Revealable, as does the view')],
     // the owner's decision on a file with more than one recipient
     ['a file with two recipients flagged', (t) => unsaid(t, 'key'), (t) => t.replace('and you do not flag it', 'and you flag it')],
-    ['a second recipient taken to read nothing', (t) => unsaid(t, 'key'), (t) => t.replace('the holder of another key can read the proof now', 'no other key can read the proof')],
+    ['a second recipient taken to read nothing', (t) => unsaid(t, 'key'), (t) => t.replace('can read the proof now, so take it', 'cannot read the proof, so take it')],
     ['the count read with no bound', (t) => unsaid(t, 'key'), (t) => t.replace('head -c 4096 ciphertext.age | env', 'cat ciphertext.age | env')],
   ];
   for (const [what, check, change] of seeds) {

@@ -768,10 +768,10 @@ Each step ends with a line "Tool:" that says so; a step that gets a command will
   nor before `withdraw()`, which only pays you what the contract already owes you.
 
 Nothing wakes a maker. The site sends no message and the contract calls nobody. Each of the
-three claim windows below starts when a hunter or the keeper acts, and ends whether or not you
-looked; its length is the listing's own, in seconds, in `getListing(listingId)` and in the
-feed's `windows`. The paid period and a Depleted listing come after them, each with what
-starts it. Every time is the chain's.
+three claim windows below starts with a hunter's disclosure or the finalize of a valid verdict,
+whoever sends it, and ends whether or not you looked; its length is the listing's own, in
+seconds, in `getListing(listingId)` and in the feed's `windows`. The paid period and a Depleted
+listing come after them, each with what starts it. Every time is the chain's.
 
 - `disclosureGrace`, from a claim's disclosure: while it runs you may flag a disclosure that does
   not decrypt or match (M11).
@@ -1012,7 +1012,7 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
       prints (section 13) is `disclosureKey` in `getListing(listingId)`. If not, the mistake is
       yours, not the hunter's: find the right key, and flag nothing.
     - Fetch the ciphertext, bounded as the site's page bounds it, to a minute and 64 mebibytes:
-          curl -sSL --max-time 60 -w '%{stderr}%{http_code} %{exitcode}\n' "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" | head -c 67108865 > ciphertext.age || echo "local error" >&2
+          curl -sSL --max-time 60 -w '%{stderr}%{http_code} %{exitcode}\n' "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" | { head -c 67108865 > ciphertext.age || echo "local error" >&2; }
       It follows redirects, as the page does, and prints the final answer's status and curl's
       own exit code (curl 7.75.0 or later), and "local error" when the file could not be
       written. A local error is yours, here and at each command below (a full disk, a file you
@@ -1024,10 +1024,12 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
       gateway the same way, any public one you choose, before you call it undelivered. A
       file over the cap is undelivered, whatever the gateway. Bytes delivered with another
       sha256 are a bad disclosure as they are: ask no other gateway.
-    - Decrypt it, when it is a binary age file: its first line (`head -n 1 ciphertext.age`) is
-      exactly age-encryption.org/v1. The site's check reads no other form, so an armored file,
-      one that begins -----BEGIN AGE ENCRYPTED FILE----- and that stock age would still
-      decrypt, is a bad disclosure. Then: `age -d -i disclosure.key -o archive.zip ciphertext.age`.
+    - Decrypt it, when it is a binary age file: its first 22 bytes are the line
+      age-encryption.org/v1 and a line feed. This prints "binary" for one, and reads no more:
+          [ "$(head -c 22 ciphertext.age | od -An -tx1)" = "$(printf 'age-encryption.org/v1\n' | od -An -tx1)" ] && echo binary
+      The site's check reads no other form, so an armored file, one that begins
+      -----BEGIN AGE ENCRYPTED FILE----- and that stock age would still decrypt, is a bad
+      disclosure. Then: `age -d -i disclosure.key -o archive.zip ciphertext.age`.
       The sha256 of archive.zip is `archiveHash`.
     - Both hashes match: the disclosure is good. The archive holds finding.json, report.md,
       poc.patch and perhaps fix.patch (section 6). It is a stranger's, and its hash was the

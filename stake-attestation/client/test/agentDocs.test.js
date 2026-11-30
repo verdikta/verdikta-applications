@@ -1937,7 +1937,7 @@ test('node P49: the maker\'s part gives every step in order, from the wallet nam
   for (const label of labels.slice(1)) assert.ok(new RegExp(`\\b${label}\\b`).test(said(agents(), 'M4')), `M4 names the message's ${label}`);
   // M10: the fetch's two bounds are the page's, as curl takes them and as the sentence says them
   assert.equal(maxCiphertextBytes(), 64 * 1024 * 1024);
-  assert.ok(said(agents(), 'M10').includes(`to a minute and 64 mebibytes: curl -sSL --max-time ${gatewaySeconds()} -w `) && said(agents(), 'M10').includes(` | head -c ${maxCiphertextBytes() + 1} > ciphertext.age || echo "local error" >&2; } It follows`) && said(agents(), 'M10').includes(`a file of at most ${maxCiphertextBytes()} bytes`));
+  assert.ok(said(agents(), 'M10').includes(`to a minute and 64 mebibytes: curl -sSL --max-time ${gatewaySeconds()} -w `) && said(agents(), 'M10').includes(` | { head -c ${maxCiphertextBytes() + 1} > ciphertext.age || echo "local error" >&2; } It follows`) && said(agents(), 'M10').includes(`a file of at most ${maxCiphertextBytes()} bytes`));
   assert.equal(gatewaySeconds(), 60, 'a minute');
   // M3 and M1: the links lead to files that exist, and the proof file is the shared rule's
   assert.ok(fs.existsSync(path.join(APP, 'docs', 'control-proof.md')) && said(agents(), 'M1').includes(`https://github.com/${APPS_REPO}/blob/${TOOL_REF}/stake-attestation/docs/control-proof.md`));
@@ -2342,7 +2342,7 @@ test('node P49: a seeded wrong fact in the maker\'s part fails: a route, an argu
     // round 11
     ['the header read with no bound', (t) => unsaid(t, 'key'), (t) => t.replace('"$(head -c 22 ciphertext.age | od', '"$(head -n 1 ciphertext.age | od')],
     ['a transfer\'s failure called a local error', (t) => unsaid(t, 'key'), (t) => t.replace('| { head -c 67108865 > ciphertext.age || echo "local error" >&2; }', '| head -c 67108865 > ciphertext.age || echo "local error" >&2')],
-    ['a dispute window only the keeper starts', (t) => unsaid(t, 'when'), (t) => t.replace('verdict, whoever sends it, and', 'verdict, when the keeper sends it, and')],
+    ['a dispute window only the keeper starts', (t) => unsaid(t, 'when'), (t) => t.replace('whoever sends it, and ends whether', 'when the keeper sends it, and ends whether')],
   ];
   for (const [what, check, change] of seeds) {
     const changed = change(text);

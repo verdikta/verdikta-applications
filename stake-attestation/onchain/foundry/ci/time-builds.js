@@ -48,8 +48,10 @@ const PROBE = 'ProofProbe.t.sol';
 const SUITE = { 'Claim.t.sol': 4, 'ClaimFails.t.sol': 3, 'CloseWithdraw.t.sol': 3, 'Deployment.t.sol': 4, 'Hold.t.sol': 3, 'Listing.t.sol': 2, 'Record.t.sol': 3, 'VendoredFiles.t.sol': 2, [PROBE]: 1 };
 const FIXED = 'stake-attestation/onchain/contracts/StakeAttestation.sol';
 
+// A string literal or a comment of Solidity source, as check-test-imports.js reads them: a signature in either is no test.
+const NOT_CODE = /"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g;
 /** The tests a Solidity file declares: `function test...()` with no parameter (one with a parameter is a fuzz test). */
-const declaredIn = (text) => [...text.matchAll(/\bfunction\s+(test\w*)\s*\(\s*\)/g)].map((m) => m[1]);
+const declaredIn = (text) => [...text.replace(NOT_CODE, ' ').matchAll(/\bfunction\s+(test\w*)\s*\(\s*\)/g)].map((m) => m[1]);
 
 function options(argv) {
   if (argv.length && (argv.length !== 2 || argv[0] !== '--fuzz-seed')) throw new Error(`usage: time-builds.js [--fuzz-seed <seed>] (got ${argv.join(' ')})`);

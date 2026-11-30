@@ -99,6 +99,9 @@ function offline(manifest) {
     else if (lock.version !== s.version || lock.resolved !== s.tarball || lock.integrity !== s.integrity) {
       problems.push(`${s.id}: package-lock.json locks ${s.package} ${lock.version} (${lock.resolved}, ${lock.integrity}); vendored.json has ${s.version} (${s.tarball}, ${s.integrity})`);
     }
+    // The licence vendored beside the package is that release's: its source's tag is v and the locked version.
+    const notice = manifest.sources.find((x) => x.id === `${s.id}-license`);
+    if (lock && notice && notice.tag !== `v${lock.version}`) problems.push(`${notice.id}: tag ${notice.tag}, and package-lock.json locks ${s.package} ${lock.version}, whose licence is at v${lock.version}`);
   }
 }
 

@@ -34,6 +34,7 @@ import {
 } from '../utils/statusDisplay';
 import { StatusIcon } from '../components/StatusIcon';
 import { formatUsd, fetchEthUsdPrice } from '../utils/usd';
+import { CREATOR_TRUST, requiresCreatorTrust } from '../../../shared/creatorTrust.js';
 import './Home.css';
 
 // ============================================================================
@@ -522,6 +523,9 @@ function Home({ walletState }) {
             <p>
               The escrow contract has no function to cancel or edit a bounty. Payout, criteria,
               jury, pass threshold and deadline are set once, at creation.
+              One kind of bounty is the exception: an open bounty with a creator approval window can be
+              ended by its creator, so it is marked "Trust required" and should be taken only from a
+              creator you trust.
             </p>
           </div>
           <div className="feature">
@@ -530,7 +534,8 @@ function Home({ walletState }) {
             <p>
               Work is graded against the published rubric by a jury of AI models on the Verdikta
               arbiter network. The creator cannot reject work; where a bounty has an approval
-              window, they can only approve early.
+              window, they can only approve early (on an open bounty that includes a submission of
+              their own: see "Trust required").
             </p>
           </div>
           <div className="feature">
@@ -741,6 +746,11 @@ function JobCard({ job, ethPrice, registryClassIds }) {
             {job.targetHunter && (
               <span className="badge badge-targeted" title={`Targeted to ${job.targetHunter}`}>
                 Targeted
+              </span>
+            )}
+            {requiresCreatorTrust(job) && (
+              <span className="badge badge-custom-class" title={CREATOR_TRUST.hunter}>
+                Trust required
               </span>
             )}
             {registryClassIds && job.classId != null && !registryClassIds.has(Number(job.classId)) && (

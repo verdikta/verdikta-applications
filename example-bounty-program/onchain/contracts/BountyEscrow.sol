@@ -222,7 +222,9 @@ contract BountyEscrow {
     ///      only the target can prepare, so the cap can only ever be self-inflicted. On an
     ///      OPEN windowed bounty anyone can fill it for gas alone and shut other hunters out
     ///      until the deadline — a known, accepted weakness of that unusual configuration;
-    ///      target the bounty or drop the window if it matters. NON-WINDOWED bounties have
+    ///      target the bounty or drop the window if it matters. (The same configuration lets its
+    ///      creator end the bounty by approving a submission of its own: it requires trust in the
+    ///      creator, see creatorApproveSubmission.) NON-WINDOWED bounties have
     ///      NO prepare cap: their scans use the pending list, so junk prepares cost them
     ///      nothing on-chain (off-chain indexers should page with getSubmissionsPage). A full
     ///      windowed bounty only rejects NEW prepares; existing submissions still resolve
@@ -640,6 +642,17 @@ contract BountyEscrow {
     /// @dev Blocked while an earlier submission still holds priority: another hunter's in
     ///      evaluation or in its own open window, or the SAME hunter's in evaluation (their
     ///      live claim to the arbiter rate) — see _hasEarlierUnresolvedSubmission
+    /// @dev AN OPEN BOUNTY WITH A WINDOW REQUIRES TRUST IN THE CREATOR. Anyone may prepare on an open
+    ///      bounty, the creator included, from any address, and this function pays whichever
+    ///      submission the creator approves: approving its own returns the whole escrow to the creator
+    ///      (creatorDeterminationPayment to its other address, the rest as the refund). It can do so
+    ///      while a hunter's later submission is still in its window (that hunter cannot start
+    ///      arbitration yet), or in the block that window ends. Addresses are free, so no ordering
+    ///      rule can tell a creator's submission from a hunter's: this is a property of the
+    ///      configuration, not a bug to patch (owner decision 2026-11-30: kept, and labelled; the
+    ///      website and API mark such a bounty "Requires trust in the creator",
+    ///      shared/creatorTrust.js). A TARGETED windowed bounty has no such path (only the target can
+    ///      prepare), and a bounty without a window has no creator approval at all.
     function creatorApproveSubmission(uint256 bountyId, uint256 submissionId) external nonReentrant {
         (Bounty storage b, Submission storage s) = _load(bountyId, submissionId);
 

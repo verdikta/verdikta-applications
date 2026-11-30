@@ -46,6 +46,7 @@ const { checkWagerCreate, wagerRefusal, isLinkedWagerJob, sameAddress } = requir
 const { verifyWagerPackage } = require('../utils/wagerPackage');
 const { looksLikeMutualWager } = require('../../shared/mutualWager');
 const { CLASS_PRESETS, presetByKey, presetForBounty, usdToWei, toBountyParams } = require('../../shared/classPresets');
+const { CREATOR_TRUST, requiresCreatorTrust, creatorTrustNotice } = require('../../shared/creatorTrust');
 const { SUBMISSION_STATUSES } = require('../utils/aggregatorAbi');
 
 /* ======================
@@ -1200,6 +1201,8 @@ router.post('/create', limitPins, async (req, res) => {
       },
       // Exact createBounty(CreateParams) struct + calldata matching this record.
       onChain: buildCreateBountyTx(job),
+      // An open bounty with an approval window is shown to hunters as needing trust in the creator.
+      ...(requiresCreatorTrust(job) ? { trustNotice: { code: CREATOR_TRUST.code, label: CREATOR_TRUST.label, text: CREATOR_TRUST.creator } } : {}),
       // Registry status, live arbiter coverage, and anything the creator should
       // know before funding (e.g. a class outside the registry).
       classPolicy,
@@ -2230,6 +2233,8 @@ router.post('/:jobId/submit/prepare', async (req, res) => {
       },
       archiveShape: archiveGate.archiveShape,
       ...(archiveGate.warnings.length ? { warnings: archiveGate.warnings } : {}),
+      // open + creator window: the hunter is trusting the creator (shared/creatorTrust.js)
+      ...(requiresCreatorTrust(job) ? { trustNotice: creatorTrustNotice(job) } : {}),
       ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are no longer part of prepareSubmission; the bounty creator set the oracle settings at createBounty.' } : {}),
       // Canonical topic0 + ABI for the event this tx emits — filter the receipt logs
       // on `event.topic0` and decode with `event.abi` rather than deriving either.
@@ -3566,6 +3571,9 @@ router.get('/', async (req, res) => {
         creatorAssessmentWindowSize: job.creatorAssessmentWindowSize || 0,
         creatorDeterminationPayment: job.creatorDeterminationPayment || null,
         arbiterDeterminationPayment: job.arbiterDeterminationPayment || null,
+        // An open bounty with a creator approval window: the escrow does not protect the hunter
+        // (shared/creatorTrust.js). The details response carries the full notice.
+        creatorTrustRequired: requiresCreatorTrust(job),
         contractAddress: job.contractAddress, // Include for debugging
         // On-chain confirmation flags — needed by client to render the
         // "Pending on-chain" badge. `syncedFromBlockchain` is set by the
@@ -4344,6 +4352,8 @@ router.get('/:jobId', async (req, res) => {
         'job.submissions[].narrative', 'job.submissions[].files', 'job.validationStatus']),
       job: {
         ...jobForClient,
+        creatorTrustRequired: requiresCreatorTrust(job),
+        trustNotice: creatorTrustNotice(job),
         rubricContent: rubricContent || null,
         juryNodes: extractedJuryNodes.length > 0 ? extractedJuryNodes : (job.juryNodes || [])
       },
@@ -6012,6 +6022,8 @@ router.post('/:jobId/submit/bundle', limitPins, async (req, res) => {
       hunterCidVerified,
       archiveShape: archiveGate.archiveShape,
       ...(archiveGate.warnings.length ? { warnings: archiveGate.warnings } : {}),
+      // open + creator window: the hunter is trusting the creator (shared/creatorTrust.js)
+      ...(requiresCreatorTrust(job) ? { trustNotice: creatorTrustNotice(job) } : {}),
       oracleSettings: bountyOracle,
       ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are no longer part of prepareSubmission; the bounty creator set the oracle settings at createBounty. They were not forwarded.' } : {}),
       transactions: [
@@ -6090,8 +6102,10 @@ router.post('/:jobId/submit/bundle', limitPins, async (req, res) => {
         ...(job.creatorAssessmentWindowSize > 0 ? [
           `WINDOWED BOUNTY: After step 1, the submission enters PendingCreatorApproval for ${job.creatorAssessmentWindowSize}s. The creator may approve directly. If the window expires, proceed with steps 2-3.`,
           `Poll GET /api/jobs/${jobId}/submissions/:subId/diagnose to check window status before executing step 2.`
-        ] : [])
+        ] : []),
+        ...(requiresCreatorTrust(job) ? [`REQUIRES TRUST IN THE CREATOR: ${CREATOR_TRUST.hunter}`] : [])
       ],
+      ...(requiresCreatorTrust(job) ? { trustNotice: creatorTrustNotice(job) } : {}),
       ...(job.creatorAssessmentWindowSize > 0 ? {
         windowedBounty: {
           note: 'This bounty has a creator approval window. After step 1, the submission enters PendingCreatorApproval status. The creator may approve directly during the window. If the window expires without approval, proceed with steps 2-3 to start (ETH-funded) oracle evaluation.',

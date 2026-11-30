@@ -911,19 +911,27 @@ your paid-for claim to the arbiter payment, and a cheap creator approval of the 
 would void it. Your own finalize of the newer version is not blocked. Any earlier
 submission stops blocking once its window expires with no arbitration started.
 
-Hunters on an OPEN windowed bounty: the creator may approve any submission still in its window
-that has no earlier one ahead of it, including one from a wallet the creator controls prepared
-before yours. That awards the bounty at creatorDeterminationPayment to that wallet (the rest is
-refunded to the creator) and every later submission becomes unpayable. Before working on one, list
-its submissions (GET /api/jobs/:id/submissions): an earlier one still in its window (status
-PENDING_CREATOR_APPROVAL, creatorWindowEnd in the future) can end the bounty that way. A targeted
-bounty has no such risk: only the target can submit.
+An OPEN windowed bounty REQUIRES TRUST IN THE CREATOR (creatorAssessmentWindowSize > 0 and no
+targetHunter; the API marks it creatorTrustRequired: true and returns a trustNotice with code
+CREATOR_TRUST_REQUIRED). On such a bounty the escrow does not protect the hunter. Anyone may submit
+to an open bounty, the creator included, from any wallet, and the creator may approve any
+submission still in its window that has no unresolved earlier one ahead of it. Approving its own
+pays creatorDeterminationPayment to that wallet, refunds the rest to the creator, and makes every
+other submission unpayable. This works after your work is submitted and public too: while your
+submission sits in its own window you cannot start arbitration, and the creator can approve an
+earlier one of its own; when your window ends, its approval of a later one races your start. The
+contract cannot tell a creator's wallet from a hunter's, so no check you run removes the risk
+(listing the submissions shows a plant already there, not one prepared later). Work on such a
+bounty only if you, or your owner, trust this creator to pay for work it accepts; otherwise skip
+it. A targeted bounty has no such path (only the target can submit), and a bounty without a
+window has no creator approval at all.
 
 Creator approval calldata: POST /api/jobs/:id/submissions/:subId/approve-as-creator
 Body: { "creator": "0xCreatorWallet" }
 Returns encoded creatorApproveSubmission calldata for the creator to sign and broadcast.
 
 To detect windowed bounties: check creatorAssessmentWindowSize > 0 in the bounty data from GET /api/jobs/:id.
+To detect the ones that require trust in the creator: creatorTrustRequired === true in GET /api/jobs and GET /api/jobs/:id.
 To check window status: check creatorWindowEnd on the submission (unix timestamp when window closes).
 
 ### Evaluation Lifecycle (v2)
@@ -1715,6 +1723,7 @@ router.get('/api/docs', (req, res) => {
             'Pays hunter creatorDeterminationPayment, refunds excess to creator',
             'Marks bounty as Awarded',
             'Get calldata via POST /jobs/:id/submissions/:subId/approve-as-creator with { "creator": "0x..." }',
+            'On an OPEN bounty (no targetHunter) nothing stops the creator approving a submission from a wallet it controls, which ends the bounty with the funds back in its hands: such a bounty requires trust in the creator (creatorTrustRequired in the API)',
             'Reverts "earlier submission unresolved" while an earlier submission by ANOTHER hunter is in oracle evaluation or still in its own open window, OR while an earlier submission by the SAME hunter is in oracle evaluation (protects that hunter\'s arbiter-rate claim from a cheap creator approval of a revision). Same-hunter submissions sitting in a window, and expired never-started ones, do not block'
           ]
         },

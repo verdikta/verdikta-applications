@@ -23,6 +23,7 @@ import { apiService } from '../services/api';
 import { getContractService } from '../services/contractService';
 import { fmtEth, jobDecision, MAX_ROUNDS } from '../utils/roundDisplay';
 import { config, currentNetwork } from '../config';
+import { CREATOR_TRUST, requiresCreatorTrust } from '../../../shared/creatorTrust.js';
 import {
   BountyStatus,
   getBountyStatusLabel,
@@ -717,6 +718,13 @@ function SubmitWork({ walletState }) {
       {error && (
         <div className="alert alert-error">
           <p>{error}</p>
+        </div>
+      )}
+
+      {requiresCreatorTrust(job) && (
+        <div className="alert creator-trust-notice" role="note" style={{ backgroundColor: '#fffbeb', border: '1px solid #d97706', borderRadius: 8, padding: '0.75rem 1rem', marginBottom: '1rem', color: '#78350f', fontSize: '0.9rem' }}>
+          <h3 style={{ marginTop: 0 }}>{CREATOR_TRUST.label}</h3>
+          <p style={{ marginBottom: 0 }}>{CREATOR_TRUST.hunter}</p>
         </div>
       )}
 

@@ -1,5 +1,6 @@
 import { rubricWeights } from '../utils/rubricWeights';
 import { validateBountyWindows } from '../utils/bountyWindows';
+import { CREATOR_TRUST } from '../../../shared/creatorTrust.js';
 import { effectiveBountyAmountEth } from '../utils/effectiveBountyAmount';
 import { pastedJsonText } from '../utils/pastedJson';
 import { DEFAULT_SUBMISSION_WINDOW_HOURS, campaignFromSearch, campaignEligibility } from '../utils/campaignCreate';
@@ -1526,6 +1527,11 @@ function CreateBounty({ walletState }) {
 
               {formData.enableApprovalWindow && (
                 <div className="feature-card-body">
+                  {!formData.targetHunter && (
+                    <div className="creator-trust-notice" role="note" style={{ backgroundColor: '#fffbeb', border: '1px solid #d97706', borderRadius: 8, padding: '0.75rem 1rem', marginBottom: '1rem', color: '#78350f', fontSize: '0.9rem' }}>
+                      <strong>{CREATOR_TRUST.label}.</strong> {CREATOR_TRUST.creator}
+                    </div>
+                  )}
                   <div className="form-row">
                     <div className="form-group">
                       <label htmlFor="creatorPaymentEth">

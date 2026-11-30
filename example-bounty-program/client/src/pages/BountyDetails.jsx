@@ -49,6 +49,7 @@ import JustificationDisplay from '../components/JustificationDisplay';
 import RoundPanel from '../components/RoundPanel';
 import { ROUND_ACTION_LABELS, fmtEth } from '../utils/roundDisplay';
 import { formatUsd, fetchEthUsdPrice } from '../utils/usd';
+import { CREATOR_TRUST, requiresCreatorTrust } from '../../../shared/creatorTrust.js';
 import './BountyDetails.css';
 
 // ============================================================================
@@ -2304,6 +2305,12 @@ function BountyDetails({ walletState }) {
           <h1>{job?.title || `Job #${bountyId}`}</h1>
           <span {...getBountyBadgeProps(status)}>{getBountyStatusLabel(status)}</span>
           {job?.targetHunter && <span className="badge-targeted">Targeted</span>}
+          {requiresCreatorTrust(job) && (
+            <span className="badge-windowed" title={CREATOR_TRUST.hunter} style={{ backgroundColor: '#fef3c7', color: '#92400e', borderColor: '#d97706' }}>
+              <AlertTriangle size={12} style={{ verticalAlign: 'middle', marginRight: '2px' }} />
+              Trust required
+            </span>
+          )}
           {job?.creatorAssessmentWindowSize > 0 && (
             <span
               className="badge-windowed"
@@ -2390,9 +2397,19 @@ function BountyDetails({ walletState }) {
         {isOpen && !effectivelyExpired && !notOnChain && (job?.onChain || job?.syncedFromBlockchain) && (
           <p className="locked-terms-note">
             <Lock size={14} className="inline-icon" />{' '}
-            <strong>Locked on-chain:</strong> the escrow contract has no way to change these terms or
-            return the funds to the creator before the deadline.
-            {job?.creatorAssessmentWindowSize > 0 && ' The creator may approve a submission early; they cannot reject one.'}
+            {requiresCreatorTrust(job) ? (
+              <>
+                <strong>Terms locked on-chain, payment not guaranteed:</strong> the escrow contract cannot
+                change these terms, but on an open bounty with an approval window the creator can end the
+                bounty and get the funds back (see the notice below).
+              </>
+            ) : (
+              <>
+                <strong>Locked on-chain:</strong> the escrow contract has no way to change these terms or
+                return the funds to the creator before the deadline.
+                {job?.creatorAssessmentWindowSize > 0 && ' The creator may approve a submission early; they cannot reject one.'}
+              </>
+            )}
             {' '}<Link to="/#guarantees">How this is enforced</Link>
           </p>
         )}
@@ -2412,6 +2429,19 @@ function BountyDetails({ walletState }) {
                 </a> can submit work.
               </p>
             )}
+          </div>
+        </section>
+      )}
+
+      {/* Open + creator window: the hunter is trusting the creator (shared/creatorTrust.js) */}
+      {requiresCreatorTrust(job) && (
+        <section className="creator-trust-notice" role="note" style={{ backgroundColor: '#fffbeb', border: '1px solid #d97706', borderRadius: 8, padding: '0.75rem 1rem', marginBottom: '1rem', color: '#78350f', fontSize: '0.9rem' }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
+            <AlertTriangle size={18} style={{ color: '#b45309', marginTop: 2, flexShrink: 0 }} />
+            <div style={{ flex: 1 }}>
+              <p style={{ margin: 0, fontWeight: 600 }}>{CREATOR_TRUST.label}</p>
+              <p style={{ margin: '0.35rem 0 0 0' }}>{CREATOR_TRUST.hunter}</p>
+            </div>
           </div>
         </section>
       )}

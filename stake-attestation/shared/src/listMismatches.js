@@ -73,6 +73,7 @@ export function listMismatches(sent, list, keyBytes32) {
   // a known issue with no id to compare cannot match
   const issues = sent.knownIssues ?? [];
   const ids = issues.every((k) => typeof k?.id === 'string') ? issues.map((k) => `0x${k.id.slice('sha256:'.length)}`).sort() : null;
-  if (ids === null || !Array.isArray(list.knownIssueIds) || !sameItems(list.knownIssueIds.map(lower).sort(), ids, (v) => v)) out.push('knownIssueIds');
+  // in the order answered: list() takes them ascending only, which is the order the request's ids are put in here
+  if (ids === null || !sameItems(list.knownIssueIds, ids, lower)) out.push('knownIssueIds');
   return out;
 }

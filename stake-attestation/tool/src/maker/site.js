@@ -74,9 +74,13 @@ export async function siteCall(ctx, name, { id, body, timeoutMs = CALL_TIMEOUT_M
         signal: stop.signal,
         ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) } : {}),
       });
-      const json = await res.json();
+      // the body may be no JSON at all: a page of the web server in front of the site, whose status is still its answer
+      const json = await res.json().catch(() => null);
       if (res.status >= 500 && res.status !== 503) throw fail('SITE_UNAVAILABLE', `It answered ${res.status}${codeOf(json?.error, '') && `, ${codeOf(json.error)}`}.`);
-      if (json === null || typeof json !== 'object' || Array.isArray(json)) throw new Error('no JSON object');
+      const object = json !== null && typeof json === 'object' && !Array.isArray(json);
+      // a 429 that is not the site's own JSON is that web server's limit on requests: it passed nothing on
+      if (!object && res.status === 429) throw Object.assign(fail('SITE_REFUSED', 'HTTP 429 from the web server in front of the site: it is limiting requests and passed this one on to nothing, so nothing was taken. Run the same command again later.'), { limited: true });
+      if (!object) throw fail('SITE_UNAVAILABLE', `It answered ${res.status} with no JSON object.`);
       return { status: res.status, json };
     })(), Math.min(CALL_TIMEOUT_MS, timeoutMs), () => Object.assign(fail('SITE_UNAVAILABLE', 'It took too long.'), { timedOut: true }));
   } catch (err) {

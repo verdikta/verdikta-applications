@@ -103,6 +103,11 @@ test('a key that does not decode, or arguments with a part missing, match nothin
   ];
   // a known issue of the request with no id to compare is a mismatch, not a failure of the rule
   for (const issues of [[{}], [{ id: 5 }], [null]]) assert.deepEqual(listMismatches({ ...sent(), knownIssues: issues }, list(), keyBytes32), ['knownIssueIds']);
+  // known issue ids are compared in the order answered: list() takes them ascending only, so any other order is a mismatch
+  const two = { ...sent(), knownIssues: [{ id: `sha256:${'5a'.repeat(32)}` }, { id: `sha256:${'11'.repeat(32)}` }] };
+  const ascending = [`0x${'11'.repeat(32)}`, `0x${'5a'.repeat(32)}`];
+  assert.deepEqual(listMismatches(two, { ...list(), knownIssueIds: ascending }, keyBytes32), []);
+  assert.deepEqual(listMismatches(two, { ...list(), knownIssueIds: [...ascending].reverse() }, keyBytes32), ['knownIssueIds']);
   for (const [field, change] of unlike) {
     const l = list();
     change(l);

@@ -19,6 +19,7 @@
 //     request of another draft can replace it or take its files with it.
 //
 // The baseline scan is the maker's alone: the site hands it out for a second sign-in, read-scan, held the same way.
+import { AbiCoder, keccak256 } from 'ethers';
 import { isCidShaped } from '@verdikta/stake-attestation-shared/execution-evidence';
 
 import { within } from '../context.js';
@@ -29,7 +30,6 @@ import { CALL_TIMEOUT_MS, codeOf, holdSiteToChain, signIn, siteCall } from './si
 const LIST_ACTION = 'list-version';
 /** A ready listing's scan in this state was not run and has nothing to read; in any other it has, or is asked again. */
 const NO_SCAN = 'not_run';
-const HASH = /^0x[0-9a-f]{64}$/;
 export const REQUEST_WAIT_MAX_MS = 15 * 60 * 1000;
 const POLL_MS = 5000;
 /** What a request leaves in the folder beside its state: forgotten with it, so no answer outlives its request. */
@@ -42,13 +42,24 @@ const text = (v) => (typeof v === 'string' ? v : '');
  * Whether a ready view is a whole answer, and this wallet's: every argument list() takes (the contract's own encoding
  * of the call says so), both archive CIDs, the artifact hash and the accepted report. Only such a one is saved.
  */
+/**
+ * The contract's artifactHashOf (StakeAttestation.sol), which is pure: keccak256(abi.encode(uint8 kind, repo,
+ * baseCommit)) for a repository, with the chain id (uint64) and the address after them for a deployed contract.
+ */
+export function artifactHashOf(a) {
+  const coder = AbiCoder.defaultAbiCoder();
+  return keccak256(Number(a.kind) === 0 ? coder.encode(['uint8', 'string', 'string'], [0, a.repo, a.baseCommit]) : coder.encode(['uint8', 'string', 'string', 'uint64', 'address'], [a.kind, a.repo, a.baseCommit, a.chainId, a.addr]));
+}
+
 function whole(ctx, view, maker) {
   try {
     ctx.encode('list', [view.list.params, view.list.listingCid, view.list.disputeCid, view.list.knownIssueIds]);
+    // the hash it names is the hash of the artifact those arguments name, as the contract will compute it
+    if (text(view.artifactHash).toLowerCase() !== artifactHashOf(view.list.params.artifact)) return false;
   } catch {
     return false;
   }
-  return isCidShaped(view.list.listingCid) && isCidShaped(view.list.disputeCid) && HASH.test(text(view.artifactHash))
+  return isCidShaped(view.list.listingCid) && isCidShaped(view.list.disputeCid)
     && view.validationReport?.status === 'accepted' && text(view.maker).toLowerCase() === maker.toLowerCase();
 }
 
@@ -165,10 +176,15 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       const said = { scan: req.scan, scanStatus: scan ? (ran ? 'ok' : 'error') : null, scanError: scan && !ran ? codeOf((scan.scan?.error ?? scan.error)?.code, '') || null : null, findings: scan?.scan ? scan.scan.findings.length : null };
       return result('ready', { artifactHash: view.artifactHash, listingCid: list.listingCid, disputeCid: list.disputeCid, listMatches: differs.length === 0, listDiffers: differs, report: text(view.validationReport?.status) || null, ...said });
     };
-    /** A draft the site will not build, by either route: its code and its issues, and nothing left saved. */
-    const invalid = (answer) => {
-      forget();
-      return result('invalid', { code: codeOf(answer.json.error), issues: (Array.isArray(answer.json.issues) ? answer.json.issues : []).map((i) => issue(i)) });
+    /**
+     * A draft the site will not build, by either route: its code and its issues, and nothing left saved. But for the
+     * mark, when a request for the draft was tried before or went unanswered: what the site takes for a valid draft
+     * is its setting and can change, so a no now says nothing of that one.
+     */
+    const invalid = (answer, uncertain) => {
+      if (uncertain) mark();
+      else forget();
+      return result('invalid', { code: codeOf(answer.json.error), issues: (Array.isArray(answer.json.issues) ? answer.json.issues : []).map((i) => issue(i)), ...(uncertain ? { unanswered: true } : {}) });
     };
     // A whole answer in the folder is this request's answer, whatever a stop left the state at: one saved just before
     // the state was is taken from the folder, with nothing asked of a site that may have forgotten the request.
@@ -228,13 +244,15 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     } catch (err) {
       // a run that only follows a build it has sent is still following it when its time runs out here
       if (err.expired && req?.stage === 'sent') return result(last, { pending: true });
+      // and a listing that is ready and saved is ready still, its scan unread for the next run
+      if (err.expired && req?.stage === 'ready') return done();
       throw err;
     }
 
     // The request: signed here, or saved by a run that stopped before the site's answer reached the folder.
     if (!req || unanswered) {
       const asked = await call('challenge', { body });
-      if (asked.status === 400) return invalid(asked);
+      if (asked.status === 400) return invalid(asked, unanswered);
       if (asked.status !== 200) throw fail('SITE_REFUSED', `${codeOf(asked.json.error, `HTTP ${asked.status}`)}. Nothing was signed.`);
       const auth = await signIn(ctx, asked.json, { action: LIST_ACTION, resource: `list-request:${digest}`, hold: inTime });
       saveJson(ws, 'request.json', body);
@@ -245,24 +263,34 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       // the request the wallet signed for: the draft's digest is the saved one's, so this body is those bytes, with
       // or without the file that recorded them, and the sign-in is the saved one, never a new one
       if (readBytes(ws, 'request.json') === null) saveJson(ws, 'request.json', body);
-      // That it may have reached the site is saved before it goes. A no to a request never tried before, in a
-      // folder with no mark, is a plain no; any other no may come after a request that was taken.
+      // That it may have reached the site is saved just before it goes, and not when the time given is already over
+      // and nothing goes. A no to a request never tried before, in a folder with no mark, is a plain no; any other
+      // no may come after a request that was taken.
+      inTime();
+      const untried = req;
       const first = req.tried !== true && req.again !== true;
       if (req.tried !== true) save(req = { ...req, tried: true });
-      const sent = await call('submit', { body: { ...body, auth: req.auth } }, siteCall, true);
+      let sent;
+      try {
+        sent = await call('submit', { body: { ...body, auth: req.auth } }, siteCall, true);
+      } catch (err) {
+        // the web server in front of the site passed nothing on (its own 429): this was no try
+        if (err.limited) save(req = untried);
+        throw err;
+      }
       if (sent.status === 202 && ID.test(text(sent.json.id))) {
         last = text(sent.json.status) || last;
         save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id, ...(req.again ? { again: true } : {}) });
         await ctx.step('request:sent');
       } else if (sent.status >= 400 && sent.status < 500) {
         // a definite no: the draft is refused, the sign-in is spent, or the site takes no request now
-        if (sent.status === 400) return invalid(sent);
+        if (sent.status === 400) return invalid(sent, !first);
         const refused = sent.status === 401 || sent.status === 403;
         if (first) forget();
         else mark();
         const then = first ? 'It was tried this once, so no request was taken: run request again to send a new one.'
           : 'A request for this draft was tried before with no answer, and may have been taken then: if so, that build cannot be followed from here. The folder keeps a mark of this, and request sends another for this draft only with --send-again.';
-        throw refused ? fail('REQUEST_NOT_TAKEN', then) : fail('SITE_REFUSED', `${codeOf(sent.json.error, `HTTP ${sent.status}`)}. ${then}`);
+        throw fail(refused ? 'REQUEST_NOT_TAKEN' : 'SITE_REFUSED', `${codeOf(sent.json.error, `HTTP ${sent.status}`)}. ${then}`);
       } else {
         // neither a yes with an id nor a no: the site may have taken it, so the signed request stays saved
         throw fail('SITE_UNAVAILABLE', `It answered ${sent.status}${codeOf(sent.json.error, '') && `, ${codeOf(sent.json.error)},`} to the request, with no id to follow.`);
@@ -324,7 +352,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
         if (!err.expired) throw err;
       }
       if (!asked || (asked.status === 200 && !got)) return done();
-      if (gone(asked)) {
+      if (gone(asked) || (got && gone(got))) {
         // the site forgot the request (it keeps them in memory): the listing is saved here, and its scan is gone
         save(req = { ...req, scan: 'lost' });
         return done();

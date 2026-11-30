@@ -11,6 +11,7 @@ import path from 'node:path';
 import { authMessageText } from '@verdikta/stake-attestation-shared/auth-message';
 
 import { MAKER_STEPS, USAGE } from '../src/index.js';
+import { artifactHashOf } from '../src/maker/request.js';
 import { closeRpc, runCli } from './helpers/cli.js';
 import { SCAN_MARKER, iso, startListingApi } from './helpers/listingApi.js';
 import { KEY_FILE, KNOWN_ISSUES, STATE_DIR, identityIn, makeListingDir, makerEnv, makerOf, makerWallet, otherFiles, readDraft, readState, recordingSigner, stateFile, stopAt, writeDraft } from './helpers/maker.js';
@@ -263,6 +264,9 @@ test('a ready request says whether the arguments of list() the site answered are
   put(view.list);
   fs.writeFileSync(stateFile(dir, 'view.json'), JSON.stringify({ ...view, id: 'f'.repeat(32) }));
   await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes('another request'));
+  // nor one whose artifact hash, well formed, is not the hash of the artifact its own arguments name
+  fs.writeFileSync(stateFile(dir, 'view.json'), JSON.stringify({ ...view, artifactHash: `0x${'ab'.repeat(32)}` }));
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes('not a whole answer'));
   // the report's own file is held the same way, and a file that is gone is said as that
   put(view.list);
   fs.writeFileSync(stateFile(dir, 'validation-report.json'), JSON.stringify({ ...view.validationReport, status: 'refused' }));
@@ -280,7 +284,7 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   // names another wallet as its maker: nothing is saved, the request stays as sent
   const noOracle = (v) => ({ ...v, list: { ...v.list, params: { ...v.list.params, oracle: undefined } } }); // an argument list() takes, and the draft does not name
   const notCid = (v) => ({ ...v, list: { ...v.list, listingCid: `${v.list.listingCid.slice(0, 50)}/../x` } }); // list() takes any string; the contract and the page take a CID's form
-  for (const short of [(v) => ({ ...v, list: { ...v.list, disputeCid: '' } }), notCid, (v) => ({ ...v, validationReport: null }), (v) => ({ ...v, artifactHash: null }), noOracle, (v) => ({ ...v, maker: `0x${'11'.repeat(20)}` })]) {
+  for (const short of [(v) => ({ ...v, list: { ...v.list, disputeCid: '' } }), notCid, (v) => ({ ...v, validationReport: null }), (v) => ({ ...v, artifactHash: null }), noOracle, (v) => ({ ...v, maker: `0x${'11'.repeat(20)}` }), (v) => ({ ...v, artifactHash: `0x${'ab'.repeat(32)}` })]) {
     api.alterView = short;
     await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('the artifact hash or the accepted report'));
   }
@@ -387,6 +391,39 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   const dir2 = await makeListingDir(w);
   await assert.rejects(makerOf(w, api).request({ listingDir: dir2, acknowledge: true, wait: true }), (e) => e.code === 'SITE_REFUSED' && e.message.includes('SCAN_NOT_READY'));
   assert.deepEqual([readState(dir2).request.stage, readState(dir2).request.scan], ['ready', 'unread']);
+  // The scan's own answer has the 404 rule of its challenge: the site's word for a request it has forgotten loses the
+  // scan, and any other 404 is the site's failure, with the scan still to be read.
+  const readyDir = async () => {
+    api.reset();
+    const d = await makeListingDir(w);
+    await assert.rejects(makerOf(w, api, { onStep: stopAt('request:ready') }).request({ listingDir: d, acknowledge: true }), /stop/);
+    return d;
+  };
+  for (const [code, scan] of [['NOT_FOUND', 'unread'], ['LISTING_NOT_FOUND', 'lost']]) {
+    const d = await readyDir();
+    Object.assign(api, { notFound: code, tamper: (c) => { api.listings.clear(); return c; } });
+    const going = makerOf(w, api).request({ listingDir: d, acknowledge: true });
+    if (scan === 'lost') assert.equal((await going).scan, 'lost');
+    else await assert.rejects(going, (e) => e.code === 'SITE_UNAVAILABLE');
+    assert.equal(readState(d).request.scan, scan);
+  }
+  // A ready listing stays ready when the time given runs out at the status: its scan is unread, and nothing is signed.
+  const d6 = await readyDir();
+  api.statusDelayMs = 4000;
+  const still = await makerOf(w, api, { signer: alone }).request({ listingDir: d6, acknowledge: true, wait: true, maxWaitMs: 400 });
+  assert.deepEqual([still.status, still.scan, alone.signed.messages.length], ['ready', 'unread', 1]);
+  // Known issue ids in an order list() would refuse are named, though the same ids: the report reads them as answered.
+  api.reset();
+  api.alterView = (v) => ({ ...v, list: { ...v.list, knownIssueIds: [...v.list.knownIssueIds].reverse() } });
+  const twoIssues = await makeListingDir(w, { knownIssues: [KNOWN_ISSUES[0], { ...KNOWN_ISSUES[0], id: `sha256:${'11'.repeat(32)}` }] });
+  assert.deepEqual((await makerOf(w, api).request({ listingDir: twoIssues, acknowledge: true, wait: true })).listDiffers, ['knownIssueIds']);
+});
+
+test('the artifact hash an answer must name is the contract\'s own artifactHashOf, by the formula in its source', async () => {
+  const repo = { kind: 0, repo: 'https://github.com/acme/vault', baseCommit: 'a'.repeat(40), chainId: 0, addr: `0x${'00'.repeat(20)}` };
+  for (const a of [repo, { ...repo, kind: 1, chainId: 8453, addr: '0x5f2a00000000000000000000000000000000c0de' }]) assert.equal(artifactHashOf(a), await w.sa.artifactHashOf(a), String(a.kind));
+  const source = fs.readFileSync(new URL('../../onchain/contracts/StakeAttestation.sol', import.meta.url), 'utf8');
+  assert.match(source, /return keccak256\(abi\.encode\(a\.kind, a\.repo, a\.baseCommit\)\);\n {8}\}\n {8}return keccak256\(abi\.encode\(a\.kind, a\.repo, a\.baseCommit, a\.chainId, a\.addr\)\);/);
 });
 
 test('a refused or failed request says the site\'s code and issues and changes nothing else: the folder can request again', async () => {
@@ -525,7 +562,7 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   // Told to send again, the folder keeps its mark until the new request is saved over it: a run that fails before
   // then, at the status here, or whose new sign-in the site refuses, leaves a folder that still does not send alone.
   const marked = await lostAnswer();
-  await assert.rejects(run(marked), (e) => e.code === 'REQUEST_NOT_TAKEN' && /tried before/.test(e.message));
+  await assert.rejects(run(marked), (e) => e.code === 'REQUEST_NOT_TAKEN' && /MAKER_SIGNATURE_INVALID\. .*tried before/.test(e.message));
   api.statusCode = 503;
   await assert.rejects(run(marked, { sendAgain: true }), (e) => e.code === 'SITE_MISMATCH');
   api.statusCode = 200;
@@ -550,6 +587,37 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
     api.submitFirst = null;
     assert.equal(fs.existsSync(stateFile(d)) ? readState(d).request.stage : undefined, after);
   }
+  // A 400 is no exception: what the site takes for a valid draft can change (the hosts it reads from are its
+  // setting), so a 400 now says nothing of a request tried before. The issues are said, and the mark stays, for the
+  // request sent again and for the challenge of a new one.
+  const refused400 = await lostAnswer();
+  Object.assign(api, { invalid: [{ code: 'SPEC_INVALID', path: '/spec/repo', detail: 'REPO_HOST_NOT_ALLOWED' }], invalidAt: 'submit' });
+  for (const o of [{}, { sendAgain: true }]) {
+    const no = await run(refused400, o);
+    assert.deepEqual([no.status, no.unanswered, no.issues.length, readState(refused400).request.stage], ['invalid', true, 1, 'unanswered'], JSON.stringify(o));
+    api.invalidAt = 'challenge';
+  }
+  api.invalid = null;
+  await unanswered(refused400);
+  // The web server in front of the site limits requests with a page of its own, and passes nothing on: that request
+  // was not taken, whatever came before it. The folder is as it was before the try, a first try not counted.
+  for (const [d, tried] of [[await makeListingDir(w), undefined], [await lostAnswer(), true]]) {
+    api.limited = true;
+    await assert.rejects(run(d), (e) => e.code === 'SITE_REFUSED' && e.message.includes('429') && e.message.includes('web server'));
+    api.limited = false;
+    assert.deepEqual([readState(d).request.stage, readState(d).request.tried], ['signed', tried]);
+  }
+  // Nor is a request counted as tried that the time given stopped before it was sent: when its sign-in is refused
+  // later, on its first real try, nothing was taken and no mark is left. The refusal carries the site's code.
+  api.reset();
+  const hurried = await makeListingDir(w);
+  let late = 0;
+  const pressed = makerOf(w, api, { now: () => Date.now() + late, onStep: (s) => { if (s === 'request:signed') late = 5000; } });
+  await assert.rejects(pressed.request({ listingDir: hurried, acknowledge: true, wait: true, maxWaitMs: 2000 }), (e) => e.code === 'SITE_UNAVAILABLE' && /time given/.test(e.message));
+  assert.deepEqual([api.posts('/api/listings').length, readState(hurried).request.tried], [0, undefined]);
+  api.challenges.clear();
+  await assert.rejects(run(hurried), (e) => e.code === 'REQUEST_NOT_TAKEN' && e.message.includes('MAKER_SIGNATURE_INVALID'));
+  assert.deepEqual(saved(hurried), [KEY_FILE]);
   // an answer that says neither yes with an id nor no keeps the signed request: the site may have taken it
   api.reset();
   api.noId = true;

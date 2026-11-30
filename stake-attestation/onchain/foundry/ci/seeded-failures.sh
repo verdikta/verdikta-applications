@@ -67,6 +67,8 @@ relisted lib-source 'f.source = "forge-std"; f.from = "src/access/Ownable.sol"'
 expect 1 "^PROBLEM: @openzeppelin/contracts/access/Ownable.sol: source forge-std, from src/" "a file listed under another source than its folder's" node "$here/check-vendored-sources.js" --lib "$tmp/lib-source"
 relisted lib-notice 'fs.rmSync(path.join(lib, "@openzeppelin/contracts/LICENSE")); manifest.files = manifest.files.filter((x) => x.source !== "openzeppelin-license"); manifest.sources = manifest.sources.filter((x) => x.id !== "openzeppelin-license")'
 expect 1 "^PROBLEM: @openzeppelin/contracts/LICENSE: " "a licence gone with its entry and its source" node "$here/check-vendored-sources.js" --lib "$tmp/lib-notice"
+relisted lib-release 'manifest.sources.find((x) => x.id === "openzeppelin-license").tag = "v5.3.0"'
+expect 1 "^PROBLEM: openzeppelin-license: tag v5.3.0, " "a licence listed at another release's tag than the locked package's" node "$here/check-vendored-sources.js" --lib "$tmp/lib-release"
 relisted lib-named 'manifest.sources.push({ id: "constructor", kind: "git" })'
 expect 1 "^PROBLEM: constructor: not a source this script names" "a source the script does not name, with the name of something every object has" node "$here/check-vendored-sources.js" --lib "$tmp/lib-named"
 

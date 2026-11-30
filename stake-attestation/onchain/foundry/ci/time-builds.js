@@ -48,6 +48,9 @@ const PROBE = 'ProofProbe.t.sol';
 const SUITE = { 'Claim.t.sol': 4, 'ClaimFails.t.sol': 3, 'CloseWithdraw.t.sol': 3, 'Deployment.t.sol': 4, 'Hold.t.sol': 3, 'Listing.t.sol': 2, 'Record.t.sol': 3, 'VendoredFiles.t.sol': 2, [PROBE]: 1 };
 const FIXED = 'stake-attestation/onchain/contracts/StakeAttestation.sol';
 
+/** The tests a Solidity file declares: `function test...()` with no parameter (one with a parameter is a fuzz test). */
+const declaredIn = (text) => [...text.matchAll(/\bfunction\s+(test\w*)\s*\(\s*\)/g)].map((m) => m[1]);
+
 function options(argv) {
   if (argv.length && (argv.length !== 2 || argv[0] !== '--fuzz-seed')) throw new Error(`usage: time-builds.js [--fuzz-seed <seed>] (got ${argv.join(' ')})`);
   return { fuzzSeed: argv[1] || null };
@@ -110,7 +113,7 @@ function main() {
     // that lost a suite or a test is not a passing run, however often it repeats. A test is `test...()` with
     // no parameter: one given a parameter is a fuzz test, which this suite has none of, and is not counted.
     const declared = (d = path.join(dir, TESTS)) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? declared(path.join(d, e.name))
-      : e.name.endsWith('.t.sol') ? [...fs.readFileSync(path.join(d, e.name), 'utf8').matchAll(/\bfunction\s+(test\w*)\s*\(\s*\)/g)].map((m) => `${path.relative(dir, path.join(d, e.name))} ${m[1]}()`) : []));
+      : e.name.endsWith('.t.sol') ? declaredIn(fs.readFileSync(path.join(d, e.name), 'utf8')).map((name) => `${path.relative(dir, path.join(d, e.name))} ${name}()`) : []));
     const tests = declared().sort();
     const counted = Object.fromEntries(Object.keys(SUITE).map((file) => [file, tests.filter((t) => path.basename(t.split(' ')[0]) === file).length]));
     if (JSON.stringify(counted) !== JSON.stringify(SUITE) || tests.length !== Object.values(SUITE).reduce((a, b) => a + b, 0)) problems.push(`the test files declare ${JSON.stringify(counted)} (${tests.length} tests); SUITE has ${JSON.stringify(SUITE)}`);
@@ -138,9 +141,12 @@ function main() {
   return problems.length ? 1 : 0;
 }
 
-try {
-  process.exit(main());
-} catch (err) {
-  console.error(`ERROR: ${err.message}`);
-  process.exit(1);
+module.exports = { declaredIn }; // for shared/test/repo/foundry.test.js
+if (require.main === module) {
+  try {
+    process.exit(main());
+  } catch (err) {
+    console.error(`ERROR: ${err.message}`);
+    process.exit(1);
+  }
 }

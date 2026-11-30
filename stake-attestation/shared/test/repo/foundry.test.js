@@ -124,6 +124,12 @@ test('seeded-failures.sh removes nothing but a folder mktemp just made: it stops
   }
 });
 
+test('time-builds.js counts a test declared in code, not one in a comment or a string', () => {
+  const { declaredIn } = createRequire(import.meta.url)(path.join(REPO_ROOT, ONCHAIN, 'foundry/ci/time-builds.js'));
+  const source = 'contract T {\n  // function test_previous() {}\n  /* function test_old() public {} */\n  string s = "function test_text() {}";\n  function test_real() public {}\n}\n';
+  assert.deepEqual(declaredIn(source), ['test_real']);
+});
+
 test('the Foundry workflow reads no secret, pins what it runs, grants nothing and calls no other workflow', () => {
   const text = read('.github/workflows/stake-attestation-foundry.yml');
   const wf = parse(text);

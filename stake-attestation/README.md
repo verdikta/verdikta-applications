@@ -1627,8 +1627,10 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      a second request for a draft whose request is under way or ready; and after a request whose answer was lost, it
      sends again only when told to: `--send-again`, which is a second build. The mark stays until the new request is
      saved over it, and `--send-again` on a folder with no mark and no request made that way is refused
-     (`NOTHING_TO_SEND_AGAIN`, exit 2). A plain run does ask anew once nothing is under way: after the site has
-     forgotten a request, or refused or failed its build. Only a definite no forgets the signed request with no mark
+     (`NOTHING_TO_SEND_AGAIN`, exit 2). A plain run asks anew when the folder holds no request under way or ready and
+     no mark: after the site has forgotten a request, or refused or failed its build. That is what the folder knows,
+     and no more: once a request sent with `--send-again` ends in a refusal or a failed build, the folder no longer
+     knows of the unanswered one before it. Only a definite no forgets the signed request with no mark
      (a 400, or any no to a request tried for the first time in a folder with no mark); any other answer with no id, a
      5xx among them, is said with the site's code, if it gave one. A request, or its scan, is taken as forgotten by
      the site only on a 404 that says `LISTING_NOT_FOUND`.

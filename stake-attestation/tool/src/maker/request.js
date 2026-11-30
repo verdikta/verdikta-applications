@@ -55,7 +55,8 @@ function whole(ctx, view, maker) {
   try {
     ctx.encode('list', [view.list.params, view.list.listingCid, view.list.disputeCid, view.list.knownIssueIds]);
     // the hash it names is the hash of the artifact those arguments name, as the contract will compute it
-    if (text(view.artifactHash).toLowerCase() !== artifactHashOf(view.list.params.artifact)) return false;
+    // (in small letters with 0x, as the site's record routes take a hash)
+    if (view.artifactHash !== artifactHashOf(view.list.params.artifact)) return false;
   } catch {
     return false;
   }
@@ -225,7 +226,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       if (wait && ctx.now() >= until) throw Object.assign(fail('SITE_UNAVAILABLE', 'The time given to wait is over.'), { expired: true });
     };
     const call = async (name, o = {}, via = siteCall, own = false) => {
-      inTime();
+      if (!own) inTime();
       const left = until - ctx.now();
       try {
         return await via(ctx, name, { ...o, ...(wait && !own ? { timeoutMs: left } : {}) });
@@ -263,21 +264,13 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       // the request the wallet signed for: the draft's digest is the saved one's, so this body is those bytes, with
       // or without the file that recorded them, and the sign-in is the saved one, never a new one
       if (readBytes(ws, 'request.json') === null) saveJson(ws, 'request.json', body);
-      // That it may have reached the site is saved just before it goes, and not when the time given is already over
-      // and nothing goes. A no to a request never tried before, in a folder with no mark, is a plain no; any other
-      // no may come after a request that was taken.
+      // That it may have reached the site is saved just before it goes: after the last look at the time given, so
+      // nothing is noted as tried and then not sent. A no to a request never tried before, in a folder with no
+      // mark, is a plain no; any other no may come after a request that was taken.
       inTime();
-      const untried = req;
       const first = req.tried !== true && req.again !== true;
       if (req.tried !== true) save(req = { ...req, tried: true });
-      let sent;
-      try {
-        sent = await call('submit', { body: { ...body, auth: req.auth } }, siteCall, true);
-      } catch (err) {
-        // the web server in front of the site passed nothing on (its own 429): this was no try
-        if (err.limited) save(req = untried);
-        throw err;
-      }
+      const sent = await call('submit', { body: { ...body, auth: req.auth } }, siteCall, true);
       if (sent.status === 202 && ID.test(text(sent.json.id))) {
         last = text(sent.json.status) || last;
         save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id, ...(req.again ? { again: true } : {}) });

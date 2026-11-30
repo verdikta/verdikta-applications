@@ -284,7 +284,7 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   // names another wallet as its maker: nothing is saved, the request stays as sent
   const noOracle = (v) => ({ ...v, list: { ...v.list, params: { ...v.list.params, oracle: undefined } } }); // an argument list() takes, and the draft does not name
   const notCid = (v) => ({ ...v, list: { ...v.list, listingCid: `${v.list.listingCid.slice(0, 50)}/../x` } }); // list() takes any string; the contract and the page take a CID's form
-  for (const short of [(v) => ({ ...v, list: { ...v.list, disputeCid: '' } }), notCid, (v) => ({ ...v, validationReport: null }), (v) => ({ ...v, artifactHash: null }), noOracle, (v) => ({ ...v, maker: `0x${'11'.repeat(20)}` }), (v) => ({ ...v, artifactHash: `0x${'ab'.repeat(32)}` })]) {
+  for (const short of [(v) => ({ ...v, list: { ...v.list, disputeCid: '' } }), notCid, (v) => ({ ...v, validationReport: null }), (v) => ({ ...v, artifactHash: null }), noOracle, (v) => ({ ...v, maker: `0x${'11'.repeat(20)}` }), (v) => ({ ...v, artifactHash: `0x${'ab'.repeat(32)}` }), (v) => ({ ...v, artifactHash: v.artifactHash.replace('0x', '0X') })]) {
     api.alterView = short;
     await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('the artifact hash or the accepted report'));
   }
@@ -599,13 +599,15 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   }
   api.invalid = null;
   await unanswered(refused400);
-  // The web server in front of the site limits requests with a page of its own, and passes nothing on: that request
-  // was not taken, whatever came before it. The folder is as it was before the try, a first try not counted.
-  for (const [d, tried] of [[await makeListingDir(w), undefined], [await lostAnswer(), true]]) {
+  // The web server in front of the site limits requests with a page of its own, not JSON: its 429 is a no like the
+  // site's own. A first try leaves nothing, so a changed draft may ask; a request tried before keeps its mark.
+  for (const [d, after] of [[await makeListingDir(w), undefined], [await lostAnswer(), 'unanswered']]) {
     api.limited = true;
-    await assert.rejects(run(d), (e) => e.code === 'SITE_REFUSED' && e.message.includes('429') && e.message.includes('web server'));
+    await assert.rejects(run(d), (e) => e.code === 'SITE_REFUSED' && e.message.includes('HTTP 429') && e.message.includes('--send-again') === Boolean(after));
     api.limited = false;
-    assert.deepEqual([readState(d).request.stage, readState(d).request.tried], ['signed', tried]);
+    assert.equal(fs.existsSync(stateFile(d)) ? readState(d).request.stage : undefined, after);
+    if (after) await unanswered(d);
+    else assert.deepEqual(saved(d), [KEY_FILE]);
   }
   // Nor is a request counted as tried that the time given stopped before it was sent: when its sign-in is refused
   // later, on its first real try, nothing was taken and no mark is left. The refusal carries the site's code.
@@ -618,6 +620,13 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   api.challenges.clear();
   await assert.rejects(run(hurried), (e) => e.code === 'REQUEST_NOT_TAKEN' && e.message.includes('MAKER_SIGNATURE_INVALID'));
   assert.deepEqual(saved(hurried), [KEY_FILE]);
+  // and no time runs out between that note and the request: once the note is saved, the request goes
+  const noted = await makeListingDir(w);
+  let isNoted = false;
+  const clock = () => Date.now() + ((isNoted ||= fs.existsSync(stateFile(noted)) && readState(noted).request?.tried === true) ? 5000 : 0);
+  const posted = api.posts('/api/listings').length;
+  const sentOn = await makerOf(w, api, { now: clock }).request({ listingDir: noted, acknowledge: true, wait: true, maxWaitMs: 2000 });
+  assert.deepEqual([sentOn.pending, api.posts('/api/listings').length - posted, readState(noted).request.stage], [true, 1, 'sent']);
   // an answer that says neither yes with an id nor no keeps the signed request: the site may have taken it
   api.reset();
   api.noId = true;

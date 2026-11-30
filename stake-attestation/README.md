@@ -1832,15 +1832,16 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      knows of the unanswered one before it. Only a no to a request tried for the first time, in a
      folder with no mark, forgets it with no mark. Any no to a request tried before or sent again leaves the mark, a
      400 too: what the site takes for a valid draft is its setting and can change, so the issues are said and the mark
-     stays. A request is counted as tried just before it is sent, never when the time given stopped it first. A 429
-     that is the web server's own page, not the site's JSON, passed nothing on: that request was not taken, and the
-     folder is as it was before the try. Any other answer with no id, a 5xx among them, is said with the site's code,
+     stays. A request is counted as tried just before it is sent, after the last look at the time given,
+     so never when that time stopped it. A 429 that is the web server's own page, not the site's JSON, is a no like
+     the site's own. Any other answer with no id, a 5xx among them, is said with the site's code,
      if it gave one, and so is a refused sign-in. A request, or its scan, at its challenge or its answer, is taken as
      forgotten by the site only on a 404 that says `LISTING_NOT_FOUND`.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
      (`read-scan` on `listing:<id>`, held the same way) and saves it. An answer is saved only whole (arguments
      `list()` takes, every one, by the contract's own encoding of the call; both archive CIDs, in a CID's form; the
-     artifact hash, which must be the contract's `artifactHashOf` of the artifact those arguments name; the accepted
+     artifact hash, which must be the contract's `artifactHashOf` of the artifact those arguments name, written as
+     the site's record routes take a hash; the accepted
      report; this wallet as its maker) and only if it names this request's id; any other leaves the request as it was. The scan is
      saved, with its request's id, only if it is this request's, is over (`done` or `error`) and is a document with
      its outcome and findings, or the error, with its code, that says why there is none. It ran only if the site says

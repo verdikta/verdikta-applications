@@ -757,16 +757,21 @@ Each step ends with a line "Tool:" that says so; a step that gets a command will
   there costs nothing and names its reason.
 - A human's go-ahead. Your own rules will likely stop you before you hand any program the wallet
   key, until the human you work for says yes: ask before you need it. Ask again before each send
-  that moves funds or has no way back, with its figures read live: `list` and the opening `fund`
-  (the awards, the bond, the windows, the fee, the escrow), a top-up, a renewal, a dispute (its
-  fee), a hold, a roll forward, a release and a close. The tool does as much for a hunter's first
-  commit, a reveal and an appeal: they print what they will send and send nothing without --yes
-  (section 4). Do the same here: say what the call does and costs, then send on a yes.
+  that is your own decision, one that moves your funds by your choice or cannot be taken back,
+  with its figures read live: `list` and the opening `fund` (the awards, the bond, the windows,
+  the fee, the escrow), a top-up, a renewal, a dispute (its fee), a flag, a hold, a roll
+  forward, a release and a close. The tool does as much for a hunter's first commit, a reveal
+  and an appeal: they print what they will send and send nothing without --yes (section 4). Do
+  the same here: say what the call does and costs, then send on a yes. You need not ask before
+  a send that anyone may make and that only carries out what the record has fixed:
+  `expire(claimId)`, `settle(claimId)`, `finalize(claimId)` and `recoverLeftoverEth(wallet)`;
+  nor before `withdraw()`, which only pays you what the contract already owes you.
 
-Nothing wakes a maker. The site sends no message and the contract calls nobody: each window
-below starts when a hunter or the keeper acts, and ends whether or not you looked. Each length is
-the listing's own, in seconds, in `getListing(listingId)` and in the feed's `windows`; each time
-is the chain's.
+Nothing wakes a maker. The site sends no message and the contract calls nobody. Each of the
+three claim windows below starts when a hunter or the keeper acts, and ends whether or not you
+looked; its length is the listing's own, in seconds, in `getListing(listingId)` and in the
+feed's `windows`. The paid period and a Depleted listing come after them, each with what
+starts it. Every time is the chain's.
 
 - `disclosureGrace`, from a claim's disclosure: while it runs you may flag a disclosure that does
   not decrypt or match (M11).
@@ -776,9 +781,9 @@ is the chain's.
   expired, and it is the reveal that makes the proof public.
 - `disputeWindow`, from a valid verdict, to `disputeDeadline(claimId)`: you may dispute it (M14).
   No listing has one under MIN_DISPUTE_WINDOW = 86400 seconds.
-- The paid period, to the listing's `fundedUntil`: LISTING_PERIOD = 2592000 seconds from the
-  opening `fund`, and as much again for each renewal. Past it the listing takes no commit until
-  you renew (M16).
+- The paid period, to the listing's `fundedUntil`, which `getListing(listingId)` and the feed
+  give: LISTING_PERIOD = 2592000 seconds from your opening `fund`, and as much again for each
+  renewal you send. Past it the listing takes no commit until you renew (M16).
 - A listing left Depleted: an award, or a confirmation's fee (M15), took its escrow under its
   CRITICAL award. It has no length: the listing takes no commit until a top-up reopens it, or
   what a confirmation's round did not spend does, as it comes back (M15). An award the escrow
@@ -1007,17 +1012,23 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
       prints (section 13) is `disclosureKey` in `getListing(listingId)`. If not, the mistake is
       yours, not the hunter's: find the right key, and flag nothing.
     - Fetch the ciphertext, bounded as the site's page bounds it, to a minute and 64 mebibytes:
-          curl -sSL --max-time 60 -w '%{stderr}%{http_code} %{exitcode}\n' "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" | head -c 67108865 > ciphertext.age
+          curl -sSL --max-time 60 -w '%{stderr}%{http_code} %{exitcode}\n' "https://gateway.pinata.cloud/ipfs/<ciphertextCid>" | head -c 67108865 > ciphertext.age || echo "local error" >&2
       It follows redirects, as the page does, and prints the final answer's status and curl's
-      own exit code (curl 7.75.0 or later). A gateway has delivered only with a 2xx status, an
+      own exit code (curl 7.75.0 or later), and "local error" when the file could not be
+      written. A local error is yours, here and at each command below (a full disk, a file you
+      cannot read or write): stop, mend it and run the command again, and compare no hash and
+      flag nothing on it. A gateway has delivered only with a 2xx status, an
       exit code of 0 and a file of at most 67108864 bytes: `head` stops the read one byte past
       that. Then its sha256 is `ciphertextSha256`. When a gateway does not deliver (an error,
       another status, a body cut short, no whole file in that time), ask a second IPFS
       gateway the same way, any public one you choose, before you call it undelivered. A
       file over the cap is undelivered, whatever the gateway. Bytes delivered with another
       sha256 are a bad disclosure as they are: ask no other gateway.
-    - Decrypt it: `age -d -i disclosure.key -o archive.zip ciphertext.age`. The sha256 of
-      archive.zip is `archiveHash`.
+    - Decrypt it, when it is a binary age file: its first line (`head -n 1 ciphertext.age`) is
+      exactly age-encryption.org/v1. The site's check reads no other form, so an armored file,
+      one that begins -----BEGIN AGE ENCRYPTED FILE----- and that stock age would still
+      decrypt, is a bad disclosure. Then: `age -d -i disclosure.key -o archive.zip ciphertext.age`.
+      The sha256 of archive.zip is `archiveHash`.
     - Both hashes match: the disclosure is good. The archive holds finding.json, report.md,
       poc.patch and perhaps fix.patch (section 6). It is a stranger's, and its hash was the
       stranger's to choose: unpack it with no extractor. This line, run in the clone's tool
@@ -1150,22 +1161,27 @@ M17. Close and withdraw. `close(listingId)`, value 0, ends the listing and retur
     the listing is yours and not Closed, its `pendingClaims` and `owedWei` are 0, and its
     `escrowWei` is the amount you expect back. It cannot be undone. A closed listing takes late
     claims only, and none if it never opened; you may list the same version anew.
-    A claim leaves the queue when it is settled (M14) or expired. One its hunter left
-    undisclosed, unrevealed or with a failed round goes only by `expire(claimId)`, value 0,
-    which anyone may send: from `discloseDeadline` in `claimTimes(claimId)` when nothing was
-    disclosed; from `revealDeadline` there, 0 until the claim heads the queue; from
-    `retriggerDeadline(claimId)` after a failed round (section 3, steps 3, 5 and 6). Its bond
-    is then yours, or the hunter's again when the aggregator refused every request. The keeper
-    sends it only where `keeper.expire` is true in GET /api/status. Where `keeper.enabled` is
-    false the site sends no `finalize(claimId)`, value 0, once a round is over, and no
-    `settle(claimId)` (M14): send them yourself.
+    A claim leaves the queue when it is settled (M14) or expired, and which it is goes by its
+    `state` in `getClaim(claimId)`. `expire(claimId)`, value 0, which anyone may send, takes a
+    claim its hunter left Committed or RoundFailed, and no other: Committed and undisclosed,
+    from `discloseDeadline` in `claimTimes(claimId)`; Committed, disclosed and unrevealed, from
+    `revealDeadline` there, 0 until the claim heads the queue; RoundFailed, from
+    `retriggerDeadline(claimId)` (section 3, steps 3, 5 and 6). Its bond is then yours, or the
+    hunter's again when the aggregator refused every request. A Judged claim is settled, never
+    expired, from `settleableAt(claimId)`: after a hunter's appeal that ended with no verdict
+    it is the end of the appeal's one re-trigger, the time `retriggerDeadline(claimId)` gives
+    too. The keeper sends an expiry only where `keeper.expire` is true in GET /api/status.
+    Where `keeper.enabled` is false the site sends no `finalize(claimId)`, value 0, once a
+    round is over, and no `settle(claimId)` (M14): send them yourself.
     The contract pays your wallet directly. A payment it could not push waits in
     `withdrawable(address)`, with a `PaymentDeferred` event in the receipt; so does, with no
     such event, a confirmation's unspent fee that comes back once the listing has closed. Read
     `withdrawable(address)` for your address after the close, after each claim of the listing
-    settles or expires and after each `ConfirmationRefunded` event of the listing (M9), and when
-    it is not 0 send `withdraw()`, value 0, which pays the caller. So it is with a bond an
-    INVALID or an expired claim forfeits to you and with a dispute's unspent fee. Cost: gas.
+    settles or expires and after each `ConfirmationRefunded` or `LeftoverRefunded` event of the
+    listing (M9), and when it is not 0 send `withdraw()`, value 0, which pays the caller. So it
+    is with a bond an INVALID or an expired claim forfeits to you and with a dispute's unspent
+    fee, whoever recovers it (M14): the `LeftoverRefunded` event names you as `funder`, in the
+    receipt of its `txHash`. Cost: gas.
     Tool: none yet.
 
 ## 19. The record and the badge

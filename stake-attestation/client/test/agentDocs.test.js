@@ -692,6 +692,8 @@ test('every host they name is an allowed one; GitHub links go to the two public 
       assert.ok(ALLOWED.has(host), `${name}: ${host} is not an allowed host`);
     }
     for (const m of text.matchAll(/\b(?:[a-z0-9-]+\.)+(?:org|io|com|net|cloud|dev|app|xyz|sh|ai|co|link|info)\b/gi)) {
+      // no host: the first line of a binary age file, as the pinned decoder has it, in the maker's part alone (node P49)
+      if (inMakerPart(name, text, m.index) && text.startsWith(ageVersionLine(), m.index)) continue;
       assert.ok(ALLOWED.has(m[0].toLowerCase()), `${name}: ${m[0]} is not an allowed host`);
     }
     assert.deepEqual(refProblems(name, text), [], name);
@@ -1538,6 +1540,8 @@ function controlFileMaxBytes() {
 function maxCiphertextBytes() {
   return Function(`return (${/export const MAX_CIPHERTEXT_BYTES = ([^;]+);/.exec(read('client', 'src', 'lib', 'fetchCiphertext.js'))[1]});`)();
 }
+/** The line a binary age v1 file begins with, by the pinned decoder (M10 gives it; it is no host). */
+const ageVersionLine = () => /const VERSION_LINE = '([^']+)';/.exec(source('@common/src/codeReview/disclosureAge.js'))[1];
 const gatewaySeconds = () => Number(/export const GATEWAY_TIMEOUT_MS = ([\d_]+);/.exec(read('client', 'src', 'lib', 'fetchCiphertext.js'))[1].replace(/_/g, '')) / 1000;
 
 // The sources the rows name: the contract and its libraries, the server, the client's pages and their libraries

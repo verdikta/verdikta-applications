@@ -1684,7 +1684,7 @@ const FACTS = {
     ['M9', '`Disclosed` (its fix window and its grace have started)', LOGIC, 'c.disclosedAt = uint64(block.timestamp); c.fixWindowEnd = end;', LOGIC, 'emit StakeAttestation.Disclosed(claimId, c.listingId, ciphertextCid, end);'],
     ['M9', '`Revealed`, `Judged`, `Disputed`, `DisputeJudged`, `Settled`, `Expired`; and of the listing, `Depleted`, `Reopened` and `Renewed`', LOGIC, 'emit StakeAttestation.Depleted(listingId, escrow);', LOGIC, 'emit StakeAttestation.Reopened(listingId, escrow);', SOL, 'emit Renewed(listingId, fee, until);'],
     ['M9', 'The listing\'s queue is in `getListing(listingId)`: `pendingClaims` and `headClaim` (section 2)', SOL, 'uint64 headClaim; // the earliest claim neither settled nor expired (0 = none)'],
-    ['M9', 'Revealable is never stored: a claim in its fix window reads Committed', SOL, 'Revealable is never stored: a fix window ends by time, by release or by a', LOGIC, 'Inside the window a disclosed claim is necessarily still Committed.'],
+    ['M9', 'Revealable is never stored: once a claim\'s fix window has ended `getClaim(claimId)` still reads Committed, and only the view `claimState(claimId)`, which answers in the same numbers, says Revealable', LENS, 'if (c.state != StakeAttestation.ClaimState.Committed) return c.state;', LENS, 'return block.timestamp >= _revealableAt(c, l) ? StakeAttestation.ClaimState.Revealable : StakeAttestation.ClaimState.Committed;', SOL, 'Revealable is never stored: a fix window ends by time, by release or by a', LOGIC, 'Inside the window a disclosed claim is necessarily still Committed.'],
     ['M18', 'GET /api/records/<artifactHash>/badge.svg is its badge, an SVG image of how the stake stands now', SERVER, 'res.set(\'content-type\', \'image/svg+xml; charset=utf-8\');'],
     ['M18', 'The `artifactHash` is in M5\'s answer and in `getListing(listingId)`', SERVICE, 'artifactHash: job.artifactHash,', SOL, 'bytes32 artifactHash;'],
   ],
@@ -1857,7 +1857,7 @@ const STEPS = [
   [6, 'Read the validation report and the baseline scan.', 14, ['POST /api/listings/<id>/scan/challenge with', 'POST /api/listings/<id>/scan with']],
   [7, 'Check the arguments of `list`.', 14, ['`list(p, listingCid, disputeCid, knownIssueIds)`']],
   [8, '`list`, then the opening `fund`:', 14, ['`activeListingOf(bytes32,address)`', '`list(p, listingCid, disputeCid, knownIssueIds)`', '`getListing(listingId)`', '`feeDue(listingId)`', '`fund(listingId, expectedFeeWei)`']],
-  [9, 'Learn of a commit or a disclosure.', 15, ['GET /api/feed/events,', '`getClaim(claimId)`', '`claimTimes(claimId)`', '`getListing(listingId)`']],
+  [9, 'Learn of a commit or a disclosure.', 15, ['GET /api/feed/events,', '`getClaim(claimId)`', '`claimTimes(claimId)`', '`getListing(listingId)`', '`claimState(claimId)`']],
   [10, 'Read a disclosed proof.', 15, ['`getClaim(claimId)`', '`getListing(listingId)`']],
   [11, 'Flag a bad disclosure:', 15, ['`flagBadDisclosure(claimId)`', '`getClaim(claimId)`']],
   [12, 'Release a claim:', 15, ['`release(claimId)`', '`claimTimes(claimId)`']],
@@ -2362,6 +2362,7 @@ test('node P49: a seeded wrong fact in the maker\'s part fails: a route, an argu
     // the separate review's third look
     ['two states out of the contract\'s order', stepProblems, (t) => t.replace('Listed, Open, Depleted, Rolled, Closed', 'Listed, Open, Rolled, Depleted, Closed')],
     ['what age says printed whole', (t) => unsaid(t, 'key'), (t) => t.replace(' 2> age.err; echo "age: $?"', '')],
+    ['a stored state read as Revealable', (t) => unsaid(t, 'api'), (t) => t.replace('still reads Committed, and only the view', 'reads Revealable, as does the view')],
   ];
   for (const [what, check, change] of seeds) {
     const changed = change(text);

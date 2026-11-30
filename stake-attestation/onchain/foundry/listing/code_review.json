@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "kind": "bug",
+  "repo": "https://github.com/verdikta/verdikta-applications",
+  "baseCommit": "55b1403ebea21d2939e38a314873532a5f537af7",
+  "env": {
+    "from": "foundry"
+  },
+  "attestation": "attestation.json",
+  "commands": {
+    "framework": "forge",
+    "setup": "forge build",
+    "build": "forge build",
+    "test": "forge test",
+    "testFiles": "forge test --match-path $FILES",
+    "testIds": "forge test --match-test $TEST_IDS"
+  },
+  "baseline": "baseline.json",
+  "paths": {
+    "tests": [
+      "stake-attestation/onchain/foundry/test/**"
+    ],
+    "protected": [
+      "foundry.toml",
+      "stake-attestation/onchain/foundry/lib/**",
+      "stake-attestation/onchain/foundry/test/base/**",
+      ".github/**",
+      ".verdikta/**"
+    ]
+  },
+  "stake": {
+    "awards": {
+      "LOW": "0",
+      "MEDIUM": "0.002 ETH",
+      "HIGH": "0.005 ETH",
+      "CRITICAL": "0.01 ETH"
+    },
+    "lowestClassCounted": "MEDIUM",
+    "bondWei": "1000000000000000",
+    "fixWindowDays": 14,
+    "disputeWindowHours": 72,
+    "disclosureGraceHours": 48,
+    "revealWindowDays": 7,
+    "scope": {
+      "include": [
+        "stake-attestation/onchain/contracts/**"
+      ],
+      "exclude": [
+        "stake-attestation/onchain/contracts/mocks/**",
+        "stake-attestation/onchain/contracts/test/**"
+      ]
+    },
+    "severityRubric": "immunefi-v2.3",
+    "disclosureKey": "age1fxxhpw5t88yync25uk0ph498jqeka8x834q2vfq7yqyre9k7gvesswmck3"
+  },
+  "limits": {
+    "buildSeconds": 90,
+    "runSeconds": 360
+  }
+}

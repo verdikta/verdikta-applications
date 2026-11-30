@@ -1006,8 +1006,9 @@ M9. Learn of a commit or a disclosure. In GET /api/feed/events, by `name`, with 
     listing's queue is in `getListing(listingId)`: `pendingClaims` and `headClaim` (section 2).
     In both answers `state` is a number, counted from 0 in the contract's order: for a listing
     Listed, Open, Depleted, Rolled, Closed; for a claim Committed, Revealable, Revealed, Judged,
-    Disputed, Settled, Expired, RoundFailed. Revealable is never stored: a claim in its fix
-    window reads Committed.
+    Disputed, Settled, Expired, RoundFailed. Revealable is never stored: once a claim's fix
+    window has ended `getClaim(claimId)` still reads Committed, and only the view
+    `claimState(claimId)`, which answers in the same numbers, says Revealable.
     Tool: none yet.
 M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertextSha256` and
     `archiveHash`. Work in a new folder that only you can read (`mktemp -d` makes one, section

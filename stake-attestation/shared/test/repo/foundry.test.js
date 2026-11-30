@@ -4,9 +4,10 @@
 // paths only, and the workflow reads no secret, pins what it runs, grants nothing and calls no other workflow.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
 
@@ -100,6 +101,24 @@ test('.gitattributes: the rules this build adds name its own paths, and none is 
   for (const [pattern, ...attributes] of rules) {
     assert.ok(pattern !== '*' && (ours.every(([p]) => p !== pattern) || pattern.includes('/')), `${pattern}: a rule for more than this build's paths`);
     if (!ours.some(([p]) => p === pattern)) assert.ok(!attributes.some((a) => /^-?(?:text|eol)\b/.test(a)), `${pattern} ${attributes.join(' ')}`);
+  }
+});
+
+test('seeded-failures.sh removes nothing when mktemp fails: it stops before its cleanup exists', () => {
+  // The script removes its temporary folder when it exits. With a mktemp that fails and prints nothing, it must
+  // stop there, and never take another folder (the working directory, say) for its own.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-seeded-'));
+  try {
+    fs.mkdirSync(path.join(dir, 'bin'));
+    fs.writeFileSync(path.join(dir, 'bin', 'mktemp'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+    fs.mkdirSync(path.join(dir, 'work'));
+    fs.writeFileSync(path.join(dir, 'work', 'sentinel'), 'kept\n');
+    const r = spawnSync('bash', [path.join(REPO_ROOT, ONCHAIN, 'foundry/ci/seeded-failures.sh')], { cwd: path.join(dir, 'work'), encoding: 'utf8', env: { ...process.env, PATH: `${path.join(dir, 'bin')}${path.delimiter}${process.env.PATH}` } });
+    assert.notEqual(r.status, 0, r.stdout + r.stderr);
+    assert.equal(fs.existsSync(path.join(dir, 'work', 'sentinel')), true, 'the working directory was removed');
+    assert.doesNotMatch(r.stdout, /^ok /m, 'a seed ran without a temporary folder');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

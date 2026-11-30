@@ -85,8 +85,8 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      time, the chain's first answers included); a build not over yet is exit 4, and a run again
                      goes on from the saved id. A refused or failed request is said by the site's code and issues,
                      exit 1, and the folder can ask again. If a request's answer never arrived and the site
-                     then refuses its sign-in, the site may have taken it: the folder keeps a mark, and request
-                     sends another for that draft, a second build, only with --send-again
+                     then refuses it, the site may have taken it: the folder keeps a mark, and request sends
+                     another, a second build, only with --send-again, which a folder with no such mark refuses
 
 A claim folder holds finding.json, report.md, poc.patch and optionally fix.patch. commit keeps its
 files in <claim-dir>/.verdikta-claim/: back that folder up, since losing its keys forfeits the bond.
@@ -98,7 +98,8 @@ deployment_proof.json when the listing has them. The maker's verbs keep their fi
 the scan and the arguments of list(). Back that folder up: the private half of the disclosure key is
 in it and nowhere else, and without it no proof a hunter discloses to the listing can be read. A
 maker's run that stops can be run again too: it goes on from the folder, and never sends a second
-request for the same draft unless it is told to after a request whose answer was lost.
+request for a draft whose request is under way or ready; and after a request whose answer was lost,
+it sends again only when told to.
 
 One folder holds one listing: once it has a request, under way or ready, a changed draft is refused
 there. A new version of the code is a new listing folder, with its own draft and a key of its own

@@ -76,6 +76,7 @@ export const ERROR_TEXTS = Object.freeze({
   PIN_READBACK_MISMATCH: 'The gateway serves other bytes under the pinned CID. Nothing was sent.',
   POC_INVALID: 'poc.patch would settle INVALID: fix it first. Nothing was sent.',
   REPORT_INVALID: 'report.md would settle INVALID: fix it first. Nothing was sent.',
+  NOTHING_TO_SEND_AGAIN: 'This folder has nothing to send again: --send-again is only for a folder whose request went unanswered (REQUEST_UNANSWERED), and for going on with the request sent that way. Run request without it. Nothing was signed or sent.',
   REQUEST_NOT_TAKEN: 'The site did not take the request this folder had signed: its sign-in was used already or has expired. Nothing else was sent.',
   ROUND_NOT_RECORDED: 'This claim\'s round ended with no verdict, but finalize has not recorded it as failed yet, so there is no failed round to re-trigger. Nothing was pinned or sent: run claim to record it, then reveal --retrigger.',
   RESTART_REFUSED: 'A transaction has been signed for this claim, so its files stay. --restart only works before that.',
@@ -90,7 +91,7 @@ export const ERROR_TEXTS = Object.freeze({
   RUNNER_NOT_LOCAL: 'CODE_RUNNER_URL is not this machine, and a runner reads the plaintext claim. Pass --remote-runner if you mean it.',
   RUNNER_UNAUTHORIZED: 'The code-runner refused the token in CODE_RUNNER_TOKEN.',
   RUNNER_UNREACHABLE: 'The code-runner could not be reached at CODE_RUNNER_URL.',
-  REQUEST_UNANSWERED: 'This folder sent a request for this draft whose answer never reached it, and the site then refused the same sign-in: it may have taken the request the first time and be building it. A new request is a second build, counted against the maker wherever the site keeps a limit on builds. No page of the site shows a wallet\'s requests, and the request\'s id never reached this folder, so the tool cannot tell which it is and does not decide. To send a new request all the same, run request with --send-again. Nothing was signed or sent.',
+  REQUEST_UNANSWERED: 'This folder tried a request whose answer never reached it, and the site then refused it: the site may have taken the request the first time and be building it. No page of the site shows a wallet\'s requests, and the request\'s id never reached this folder, so the tool cannot tell and does not decide. Nothing was signed or sent.',
   SAVED_ANSWER_CHANGED: 'A file this folder saved from the site\'s answer is not what was saved. Nothing was signed or sent. Restore the folder from a backup, or request the listing from a new folder.',
   SIGN_IN_MISMATCH: 'The site asked this wallet to sign something other than the sign-in message this tool builds for itself. Nothing was signed.',
   SITE_MISMATCH: 'The site does not serve the chain and the contract this tool is set to. Nothing was signed or sent.',
@@ -106,7 +107,7 @@ export const ERROR_TEXTS = Object.freeze({
   WALLET_KEY_MISSING: 'This needs a wallet: VERDIKTA_WALLET_KEY in the environment, or --key-file <path>.',
 });
 
-const EXIT = Object.freeze({ USAGE: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4 });
+const EXIT = Object.freeze({ USAGE: 2, NOTHING_TO_SEND_AGAIN: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4 });
 
 export class ToolError extends Error {
   /**

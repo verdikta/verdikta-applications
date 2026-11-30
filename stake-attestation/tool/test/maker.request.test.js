@@ -13,7 +13,7 @@ import { authMessageText } from '@verdikta/stake-attestation-shared/auth-message
 import { MAKER_STEPS, USAGE } from '../src/index.js';
 import { closeRpc, runCli } from './helpers/cli.js';
 import { SCAN_MARKER, iso, startListingApi } from './helpers/listingApi.js';
-import { KEY_FILE, KNOWN_ISSUES, identityIn, makeListingDir, makerEnv, makerOf, makerWallet, otherFiles, readDraft, readState, recordingSigner, stateFile, stopAt, writeDraft } from './helpers/maker.js';
+import { KEY_FILE, KNOWN_ISSUES, STATE_DIR, identityIn, makeListingDir, makerEnv, makerOf, makerWallet, otherFiles, readDraft, readState, recordingSigner, stateFile, stopAt, writeDraft } from './helpers/maker.js';
 import { allForms, codeReview, makeWorld, tmpDir } from './helpers/world.js';
 
 let w;
@@ -122,7 +122,15 @@ test('a draft whose disclosure key is not the folder\'s is refused, naming both,
   // its listing is published. The refusal does not repeat the key.
   const leaky = await makeListingDir(w, { knownIssues: [{ ...KNOWN_ISSUES[0], description: `decrypt with ${identityIn(dir)}` }] });
   fs.writeFileSync(path.join(leaky, 'known_issues.json'), fs.readFileSync(path.join(leaky, 'known_issues.json'), 'utf8').replace(identityIn(dir), identityIn(leaky)));
-  await assert.rejects(makerOf(w, api, offline).request({ listingDir: leaky, acknowledge: true }), (e) => e.code === 'DRAFT_HOLDS_PRIVATE_KEY' && e.message.includes('known_issues.json') && !allForms(e).includes(identityIn(leaky)));
+  const holds = (e) => e.code === 'DRAFT_HOLDS_PRIVATE_KEY' && e.message.includes('known_issues.json') && !allForms(e).toLowerCase().includes(identityIn(leaky).toLowerCase());
+  await assert.rejects(makerOf(w, api, offline).request({ listingDir: leaky, acknowledge: true }), holds);
+  // what is sent is the draft as it is read and written out again, so that is held too, in any letter case: a key
+  // with one character written as an escape, or in small letters, is the key
+  const leak = fs.readFileSync(path.join(leaky, 'known_issues.json'), 'utf8');
+  for (const hidden of [identityIn(leaky).replace('AGE', '\\u0041GE'), identityIn(leaky).toLowerCase()]) {
+    fs.writeFileSync(path.join(leaky, 'known_issues.json'), leak.replace(identityIn(leaky), hidden));
+    await assert.rejects(makerOf(w, api, offline).request({ listingDir: leaky, acknowledge: true }), holds, hidden.slice(0, 12));
+  }
   // the CLI makes the same check before it asks the chain anything: here its RPC is not there
   const cli = await runCli(w, ['maker', 'request', dir, '--yes'], { extra: { ...makerEnv(w, api), VERDIKTA_RPC_URL: 'http://127.0.0.1:9' } });
   assert.match(cli.stderr, /^verdikta-attest: DISCLOSURE_KEY_MISMATCH: /);
@@ -482,6 +490,66 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   assert.deepEqual([api.accepted, readState(dir).request.stage], [1, 'unanswered']);
   const again = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--send-again', '--json'], { extra: makerEnv(w, api) });
   assert.deepEqual([again.code, JSON.parse(again.stdout).status, api.accepted], [0, 'ready', 2], again.stderr);
+  // The same command run again goes on with the request it made. On a folder with no such mark and no such request
+  // --send-again is refused by name, so a caller that always passes it cannot pass REQUEST_UNANSWERED by.
+  assert.equal((await makerOf(w, api).request({ listingDir: dir, sendAgain: true })).status, 'ready');
+  const plain = await makeListingDir(w);
+  for (const acknowledge of [true, false]) await assert.rejects(makerOf(w, api).request({ listingDir: plain, acknowledge, sendAgain: true }), (e) => e.code === 'NOTHING_TO_SEND_AGAIN' && e.exitCode === 2);
+  assert.deepEqual([api.accepted, api.posts('/api/listings/challenge').length, saved(plain)], [2, 2, [KEY_FILE]]);
+
+  /** A folder whose request the site took and whose answer was lost: signed, tried once, with no id. */
+  const lostAnswer = async () => {
+    api.reset();
+    api.dropAnswer = true;
+    const d = await makeListingDir(w);
+    await assert.rejects(makerOf(w, api).request({ listingDir: d, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE');
+    api.dropAnswer = false;
+    return d;
+  };
+  const run = (d, o = {}) => makerOf(w, api).request({ listingDir: d, acknowledge: true, ...o });
+  const unanswered = (d, o) => assert.rejects(run(d, o), (e) => e.code === 'REQUEST_UNANSWERED' && e.message.includes('--send-again'));
+  // The mark is saved before anything of the refused request is removed: a run killed at any removal on the way
+  // leaves a folder that still sends no second request.
+  for (let kill = 1; kill <= 6; kill += 1) {
+    const d = await lostAnswer();
+    const real = fs.rmSync;
+    let left = kill;
+    fs.rmSync = (p, ...rest) => {
+      if (String(p).includes(STATE_DIR) && !path.basename(String(p)).startsWith('lock.') && (left -= 1) === 0) throw new Error('killed');
+      return real(p, ...rest);
+    };
+    await assert.rejects(run(d)).finally(() => { fs.rmSync = real; });
+    await unanswered(d);
+    assert.equal(api.accepted, 1, `killed at removal ${kill}`);
+  }
+  // Told to send again, the folder keeps its mark until the new request is saved over it: a run that fails before
+  // then, at the status here, or whose new sign-in the site refuses, leaves a folder that still does not send alone.
+  const marked = await lostAnswer();
+  await assert.rejects(run(marked), (e) => e.code === 'REQUEST_NOT_TAKEN' && /tried before/.test(e.message));
+  api.statusCode = 503;
+  await assert.rejects(run(marked, { sendAgain: true }), (e) => e.code === 'SITE_MISMATCH');
+  api.statusCode = 200;
+  await unanswered(marked);
+  api.tamper = (c) => { api.challenges.delete(c.nonce); return c; };
+  await assert.rejects(run(marked, { sendAgain: true }), (e) => e.code === 'REQUEST_NOT_TAKEN');
+  api.tamper = null;
+  await unanswered(marked);
+  assert.equal(api.accepted, 1);
+  // A changed draft does not get past the mark either, with or without the flag: one folder holds one listing, and
+  // the refusal names the two ways on.
+  const kept = readDraft(marked);
+  writeDraft(marked, { ...kept, stake: { ...kept.stake, bondWei: '1' } });
+  for (const sendAgain of [false, true]) await assert.rejects(run(marked, { sendAgain }), (e) => e.code === 'REQUEST_UNANSWERED' && /new listing folder/.test(e.message) && /restore the draft/.test(e.message));
+  writeDraft(marked, kept);
+  assert.equal((await run(marked, { sendAgain: true, wait: true })).status, 'ready');
+  // Any no to a request that was tried before leaves the mark, not only a refused sign-in; the same no to a request
+  // sent for the first time leaves nothing.
+  for (const [d, after] of [[await lostAnswer(), 'unanswered'], [await makeListingDir(w), undefined]]) {
+    api.submitFirst = [429, { error: 'MAKER_BUILD_LIMIT' }];
+    await assert.rejects(run(d), (e) => e.code === 'SITE_REFUSED' && e.message.includes('MAKER_BUILD_LIMIT') && e.message.includes('--send-again') === Boolean(after));
+    api.submitFirst = null;
+    assert.equal(fs.existsSync(stateFile(d)) ? readState(d).request.stage : undefined, after);
+  }
   // an answer that says neither yes with an id nor no keeps the signed request: the site may have taken it
   api.reset();
   api.noId = true;

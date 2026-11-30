@@ -1605,8 +1605,8 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
   `DISCLOSURE_KEY_EXISTS` too, so nobody has to open the key file to get it.
 - **`maker request`** refuses a draft whose `stake.disclosureKey` is not the folder's key, naming both, before any network
   call (the CLI too, before it asks the RPC anything). A draft file that is a link, or larger than a request may be, is
-  not read, and a draft with the folder's private half anywhere in its bytes is refused without repeating it
-  (`DRAFT_HOLDS_PRIVATE_KEY`). Without `--yes` it says what it would sign and send, exits 3 and removes nothing. With it:
+  not read, and a draft with the folder's private half anywhere in a file's bytes, or in that file as it is sent (read
+  and written out again), in any letter case, is refused without repeating it (`DRAFT_HOLDS_PRIVATE_KEY`). Without `--yes` it says what it would sign and send, exits 3 and removes nothing. With it:
   1. The site's `GET /api/status` must name the chain and the contract the tool is set to (`SITE_MISMATCH`); the chain
      id is taken as a number or as its decimal digits.
   2. It asks `POST /api/listings/challenge` and builds the sign-in message itself with the shared package's
@@ -1621,13 +1621,17 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      and a run again goes on from the saved id. A wait that runs out once the listing is ready leaves the scan unread
      for the next run. The wait is for the build: the request itself, once started, has its own time and is not cut
      by it. A run that got no usable answer sends the same bytes with the same sign-in, which the site takes once. If
-     the site then refuses that sign-in (`REQUEST_NOT_TAKEN`), it may have taken the request the first time, and the
-     tool cannot know: the folder keeps a mark for the draft, and `request` is `REQUEST_UNANSWERED` from then on. It
-     never sends a second request for the same draft unless it is told to after a request whose answer was lost:
-     `--send-again`, which is a second build. Only a definite no forgets the signed request (a 4xx; a sign-in refused
-     the first time it is sent is one); any other answer with no id, a 5xx among them, is said with the site's code,
-     if it gave one. A request, or its scan, is taken as forgotten by the site only on a 404 that says
-     `LISTING_NOT_FOUND`.
+     the site then refuses them, with a spent sign-in (`REQUEST_NOT_TAKEN`) or any other no, it may have taken the
+     request the first time, and the tool cannot know: the folder keeps a mark, saved before anything of that request
+     is removed, and `request` is `REQUEST_UNANSWERED` from then on, for a changed draft too. So `request` never sends
+     a second request for a draft whose request is under way or ready; and after a request whose answer was lost, it
+     sends again only when told to: `--send-again`, which is a second build. The mark stays until the new request is
+     saved over it, and `--send-again` on a folder with no mark and no request made that way is refused
+     (`NOTHING_TO_SEND_AGAIN`, exit 2). A plain run does ask anew once nothing is under way: after the site has
+     forgotten a request, or refused or failed its build. Only a definite no forgets the signed request with no mark
+     (a 400, or any no to a request tried for the first time in a folder with no mark); any other answer with no id, a
+     5xx among them, is said with the site's code, if it gave one. A request, or its scan, is taken as forgotten by
+     the site only on a 404 that says `LISTING_NOT_FOUND`.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
      (`read-scan` on `listing:<id>`, held the same way) and saves it. An answer is saved only whole (arguments
      `list()` takes, every one, by the contract's own encoding of the call; both archive CIDs, in a CID's form; the

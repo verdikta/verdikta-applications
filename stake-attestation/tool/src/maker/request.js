@@ -9,9 +9,10 @@
 //   - The signed request is saved before it is sent, and its id as soon as the site answers. A run again sends those
 //     same bytes with that same sign-in, which the site takes once, or goes on from the saved id: one signature
 //     never starts two builds, and a draft with a request under way or ready gets no second one. The signed request
-//     is forgotten only on a definite no (a 4xx): any other answer may mean the site took it. And when the site
-//     refuses a sign-in that was sent before with no answer, it may have taken the request then: the folder keeps a
-//     mark, and no other request goes out for that draft unless the run is told to (--send-again).
+//     is forgotten only on a definite no: any other answer may mean the site took it. And when the site says no to
+//     a request that was tried before with no answer, it may have taken it then: the folder keeps a mark, saved
+//     before anything is removed and kept until a new request is saved over it, and no other request goes out from
+//     the folder unless the run is told to (--send-again).
 //   - A request the site refuses, or a build that fails, is said by the site's code and issues, and the folder is as
 //     it was before it asked: no request and no state file, so it can request again once the draft is changed.
 //   - One folder holds one listing: while a request is saved, under way or ready, a changed draft is refused, so no
@@ -106,13 +107,25 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       for (const name of ['state.json', ...ANSWER_FILES]) ws.remove(name);
       state.request = null;
     };
+    /**
+     * The mark of a request that was tried with no answer and then refused: it may have been taken. It is saved over
+     * the state in one step, before anything of that request is removed, so no stop on the way leaves a folder that
+     * would ask anew by itself.
+     */
+    const mark = () => {
+      save(req = { digest, site: ctx.site, stage: 'unanswered' });
+      for (const name of ANSWER_FILES) ws.remove(name);
+    };
     let req = state.request;
     if (req && req.site !== ctx.site) throw fail('STATE_MISMATCH', `Its request was sent to ${req.site}.`);
-    if (req && req.digest !== digest) throw fail('DRAFT_CHANGED');
-    // A request for this draft whose answer was lost, and whose sign-in the site then refused, may have been taken:
-    // the tool cannot know, so it sends no other for the draft unless it is told to (--send-again).
+    // With that mark the tool cannot know whether a build is under way, so it sends no other request from this
+    // folder unless it is told to (--send-again), and none for another draft: one folder holds one listing.
     const unanswered = req?.stage === 'unanswered';
-    if (unanswered && sendAgain !== true) throw fail('REQUEST_UNANSWERED');
+    if (unanswered && req.digest !== digest) throw fail('REQUEST_UNANSWERED', 'The draft has changed since, and one folder holds one listing: request the changed draft from a new listing folder, or restore the draft and run request with --send-again.');
+    if (req && req.digest !== digest) throw fail('DRAFT_CHANGED');
+    if (unanswered && sendAgain !== true) throw fail('REQUEST_UNANSWERED', 'A new request for this draft is a second build, counted against the maker wherever the site keeps a limit on builds: to send one all the same, run request with --send-again.');
+    // --send-again is for that mark, and for going on with the request it made: with neither, there is nothing to send again
+    if (sendAgain === true && !unanswered && req?.again !== true) throw fail('NOTHING_TO_SEND_AGAIN');
     let last = 'pending'; // the build's status as the site last gave it
     const result = (status, extra = {}) => ({ id: req?.id ?? null, site: ctx.site, maker, status: text(status), pending: false, ...extra });
     /**
@@ -182,11 +195,9 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       ctx.notice(req?.stage === 'ready' ? 'The listing is ready and saved. Its baseline scan is not read yet: that takes a sign-in message signed with the wallet, which costs nothing and moves no funds.' : `${requestNotice(ctx, body, key)}${unanswered ? '\nAn earlier request for this draft may have been taken: this one would be a second build.' : ''}`);
       throw fail('NEEDS_ACKNOWLEDGEMENT');
     }
-    // Only a run with its --yes removes anything: files with no request, which a stop while one was forgotten left,
-    // and the mark of a request that went unanswered, once the run is told to send another.
-    if (unanswered) forget();
-    else if (!req) for (const name of ANSWER_FILES) ws.remove(name);
-    if (unanswered) req = null;
+    // Only a run with its --yes removes anything: files with no request, which a stop while one was forgotten or
+    // marked left. The mark itself stays until the new request is saved over it.
+    if (!req || unanswered) for (const name of ANSWER_FILES) ws.remove(name);
     /**
      * A call to the site. With `wait`, the time given is the whole run's: no call is started once it is over, and each
      * has what is left of it. `expired` on its error says the end of that time cut it short, which is the wait running
@@ -221,37 +232,37 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     }
 
     // The request: signed here, or saved by a run that stopped before the site's answer reached the folder.
-    if (!req) {
+    if (!req || unanswered) {
       const asked = await call('challenge', { body });
       if (asked.status === 400) return invalid(asked);
       if (asked.status !== 200) throw fail('SITE_REFUSED', `${codeOf(asked.json.error, `HTTP ${asked.status}`)}. Nothing was signed.`);
       const auth = await signIn(ctx, asked.json, { action: LIST_ACTION, resource: `list-request:${digest}`, hold: inTime });
       saveJson(ws, 'request.json', body);
-      save(req = { digest, site: ctx.site, stage: 'signed', auth });
+      save(req = { digest, site: ctx.site, stage: 'signed', auth, ...(unanswered ? { again: true } : {}) });
       await ctx.step('request:signed');
     }
     if (req.stage === 'signed') {
       // the request the wallet signed for: the draft's digest is the saved one's, so this body is those bytes, with
       // or without the file that recorded them, and the sign-in is the saved one, never a new one
       if (readBytes(ws, 'request.json') === null) saveJson(ws, 'request.json', body);
-      // that it may have reached the site is saved before it goes: a no to a sign-in never sent before is a plain no
-      const first = req.tried !== true;
-      if (first) save(req = { ...req, tried: true });
+      // That it may have reached the site is saved before it goes. A no to a request never tried before, in a
+      // folder with no mark, is a plain no; any other no may come after a request that was taken.
+      const first = req.tried !== true && req.again !== true;
+      if (req.tried !== true) save(req = { ...req, tried: true });
       const sent = await call('submit', { body: { ...body, auth: req.auth } }, siteCall, true);
       if (sent.status === 202 && ID.test(text(sent.json.id))) {
         last = text(sent.json.status) || last;
-        save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id });
+        save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id, ...(req.again ? { again: true } : {}) });
         await ctx.step('request:sent');
       } else if (sent.status >= 400 && sent.status < 500) {
         // a definite no: the draft is refused, the sign-in is spent, or the site takes no request now
         if (sent.status === 400) return invalid(sent);
         const refused = sent.status === 401 || sent.status === 403;
-        forget();
-        if (refused && first) throw fail('REQUEST_NOT_TAKEN', 'It was sent this once, so no request was taken: run request again to send a new one.');
-        // sent before, with no answer: the site may have taken it then. The folder keeps a mark of that for this draft.
-        if (refused) save(req = { digest, site: ctx.site, stage: 'unanswered' });
-        if (refused) throw fail('REQUEST_NOT_TAKEN', 'It was sent before, and its answer never reached this folder: if the site took it then, that build cannot be followed from here. The folder keeps a mark of this, and request sends another for this draft only with --send-again.');
-        throw fail('SITE_REFUSED', `${codeOf(sent.json.error, `HTTP ${sent.status}`)}. Nothing was built: run request again.`);
+        if (first) forget();
+        else mark();
+        const then = first ? 'It was tried this once, so no request was taken: run request again to send a new one.'
+          : 'A request for this draft was tried before with no answer, and may have been taken then: if so, that build cannot be followed from here. The folder keeps a mark of this, and request sends another for this draft only with --send-again.';
+        throw refused ? fail('REQUEST_NOT_TAKEN', then) : fail('SITE_REFUSED', `${codeOf(sent.json.error, `HTTP ${sent.status}`)}. ${then}`);
       } else {
         // neither a yes with an id nor a no: the site may have taken it, so the signed request stays saved
         throw fail('SITE_UNAVAILABLE', `It answered ${sent.status}${codeOf(sent.json.error, '') && `, ${codeOf(sent.json.error)},`} to the request, with no id to follow.`);

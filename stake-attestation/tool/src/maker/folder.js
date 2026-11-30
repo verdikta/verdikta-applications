@@ -110,12 +110,14 @@ function readJson(listingDir, name, { required = false, refuse = () => {} } = {}
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
-  refuse(bytes, name);
+  let value;
   try {
-    return JSON.parse(bytes.toString('utf8'));
+    value = JSON.parse(bytes.toString('utf8'));
   } catch {
     throw fail('DRAFT_INVALID', `${name} is not JSON.`);
   }
+  refuse(bytes, value, name);
+  return value;
 }
 
 const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -157,8 +159,10 @@ export function heldDraft(ctx, listingDir) {
   // the draft goes to the site, and its listing is published: no file of it may hold the folder's private half
   let refuse;
   const key = readFolderKey(ctx, ws, (identity) => {
-    refuse = (bytes, name) => {
-      if (bytes.includes(identity)) throw fail('DRAFT_HOLDS_PRIVATE_KEY', `It is in ${name}.`);
+    // in the file as it is written and in what is sent, the file read and written out again, in any letter case
+    refuse = (bytes, value, name) => {
+      const holds = (text) => text.toLowerCase().includes(identity.toLowerCase());
+      if (holds(bytes.toString('utf8')) || holds(JSON.stringify(value))) throw fail('DRAFT_HOLDS_PRIVATE_KEY', `It is in ${name}.`);
     };
   });
   const draft = readDraft(listingDir, refuse);

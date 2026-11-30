@@ -401,8 +401,8 @@ again.
 makes the arbiter abstain on the whole run (verdikta-arbiter `code-runner/src/fix.js`; the fix is
 informational, and no outcome depends on it). A fix to `StakeAttestation.sol`, `ClaimLogic.sol`,
 `RecordLogic.sol` or the lens is that 24.3 s build on a GitHub runner, against 90 s on an arbiter, which is
-slower by a factor not measured here. The figure varies by runner: 19.0 s to 26.2 s over this work's runs
-(the slowest, run 46318758404). The listing check allows three times what it measures on its own runner: by
+slower by a factor not measured here. The figure varies by runner: from 15.3 s (run 46338657702) to 26.2 s
+(run 46318758404) over this work's runs. The listing check allows three times what it measures on its own runner: by
 that rule 26.2 s is 79 s, inside 90 s with little room. A proof with no fix builds in seconds.
 
 So the base deploys from the artifacts the first build made (forge-std's `deployCode`, which reads an

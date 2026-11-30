@@ -1,4 +1,5 @@
-// A claim's files: <claim-dir>/.verdikta-claim/, mode 0700, each file 0600. Nothing here trusts what it
+// A claim's files: <claim-dir>/.verdikta-claim/, mode 0700, each file 0600; a maker's listing folder keeps its own the
+// same way, under another name (node P50; src/maker/folder.js). Nothing here trusts what it
 // finds: a read measures the file (regular, this user's, no group or world bits, no link), and a file that
 // fails is a refusal, not a repair, because whoever could read it may already have. Writes are atomic and
 // durable: an exclusive temp file, fsync, rename, fsync of the folder. So a crash leaves either the old file
@@ -29,8 +30,9 @@ function fsyncDir(dir) {
   }
 }
 
-export function openWorkspace(claimDir) {
-  const dir = path.join(claimDir, STATE_DIR);
+/** @param {string} claimDir the folder @param {string} [stateDir] the tool's own folder inside it */
+export function openWorkspace(claimDir, stateDir = STATE_DIR) {
+  const dir = path.join(claimDir, stateDir);
   const pathOf = (name) => path.join(dir, name);
 
   function assertDirPrivate() {
@@ -39,9 +41,9 @@ export function openWorkspace(claimDir) {
       st = fs.lstatSync(dir);
     } catch (err) {
       if (err.code === 'ENOENT') return false;
-      throw fail('FILE_ERROR', STATE_DIR);
+      throw fail('FILE_ERROR', stateDir);
     }
-    if (!st.isDirectory() || wrongOwner(st) || (st.mode & 0o077) !== 0) throw fail('FILE_NOT_PRIVATE', STATE_DIR);
+    if (!st.isDirectory() || wrongOwner(st) || (st.mode & 0o077) !== 0) throw fail('FILE_NOT_PRIVATE', stateDir);
     return true;
   }
 
@@ -55,13 +57,14 @@ export function openWorkspace(claimDir) {
         assertDirPrivate();
         return;
       }
-      throw fail('FILE_ERROR', `${STATE_DIR} could not be made`);
+      throw fail('FILE_ERROR', `${stateDir} could not be made`);
     }
     assertDirPrivate();
     fsyncDir(claimDir);
   }
 
-  function writePrivate(name, bytes) {
+  /** With `exclusive`, the file is made only if no file has its name: nothing is ever replaced (a key, node P50). */
+  function writePrivate(name, bytes, { exclusive = false } = {}) {
     const tmp = pathOf(`${name}.tmp-${process.pid}-${crypto.randomBytes(4).toString('hex')}`);
     let fd;
     try {
@@ -78,11 +81,14 @@ export function openWorkspace(claimDir) {
     }
     fs.closeSync(fd);
     try {
-      fs.renameSync(tmp, pathOf(name));
+      // a hard link fails when the name is taken, where a rename would replace the file that has it
+      if (exclusive) fs.linkSync(tmp, pathOf(name));
+      else fs.renameSync(tmp, pathOf(name));
+      if (exclusive) fs.rmSync(tmp, { force: true });
       fsyncDir(dir);
-    } catch {
+    } catch (err) {
       fs.rmSync(tmp, { force: true });
-      throw fail('FILE_ERROR', `${name} could not be saved`);
+      throw fail(exclusive && err.code === 'EEXIST' ? 'FILE_EXISTS' : 'FILE_ERROR', exclusive && err.code === 'EEXIST' ? name : `${name} could not be saved`);
     }
     measure(name);
   }
@@ -200,6 +206,11 @@ export function openWorkspace(claimDir) {
     read,
     readOptional,
     measure,
+    /** Removes one of the folder's files, if it is there. Called under the lock. */
+    remove(name) {
+      fs.rmSync(pathOf(name), { force: true });
+      fsyncDir(dir);
+    },
     loadState,
     saveState,
     withLock,

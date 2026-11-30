@@ -1,5 +1,5 @@
-// Every error the tool raises. The text is fixed here, with public values (ids, hashes, times) added by the
-// caller. No error relays the text of an ethers error, an RPC, a pin service or a runner's credentials: ethers
+// Every error the tool raises, a hunter's verbs and a maker's alike. The text is fixed here, with public values (ids,
+// hashes, times) added by the caller. No error relays the text of an ethers error, an RPC, a pin service or a runner's credentials: ethers
 // puts a transaction's calldata in its messages, and at reveal that calldata holds the keys. So a ToolError has
 // no `cause`, and what is known of a failure from outside is a code or an allow-listed revert reason.
 /**
@@ -24,12 +24,20 @@ export const ERROR_TEXTS = Object.freeze({
   CONTRACT_REFUSED: 'The contract refused the call.',
   DISCLOSE_REVERTED: 'The disclose transaction reverted. Run commit again to resume.',
   DISCLOSE_WINDOW_OVER: 'The disclose window is over, so the ciphertext was not pinned: publishing it would buy nothing. Anyone may expire this claim: the bond goes to the maker and the prepay comes back to you.',
+  DISCLOSURE_KEY_EXISTS: 'This folder has a disclosure key already, and a key is never replaced: the proofs encrypted to it could not be read again. Nothing was written. For another key, use another folder.',
+  DISCLOSURE_KEY_INVALID: 'This folder\'s disclosure key file holds no age identity this tool can read. It was left as it is.',
+  DISCLOSURE_KEY_MISMATCH: 'The draft\'s stake.disclosureKey is not this folder\'s key, so this folder could not read a single proof sent to the listing. Put this folder\'s key in the draft. Nothing was signed or sent.',
+  DISCLOSURE_KEY_MISSING: 'This folder has no disclosure key. Run maker keygen on it first, and put the key it prints in the draft.',
+  DRAFT_CHANGED: 'The draft is not the one this folder\'s request was made for: the site builds, or has built, the two archives of that one. One folder holds one listing: restore the draft, or write the changed one in a new listing folder. Nothing was signed or sent.',
+  DRAFT_HOLDS_PRIVATE_KEY: 'The draft holds the private half of this folder\'s disclosure key, and the draft is sent to the site and published with the listing. Take it out: it belongs in the key file alone, and the draft names the public half. Nothing was signed or sent.',
+  DRAFT_INVALID: 'The listing folder\'s draft cannot be read.',
   FILE_CHANGED: 'A saved file is not what the commitment says. Nothing was pinned or sent.',
   FILE_ERROR: 'A file could not be read or written.',
+  FILE_EXISTS: 'A file of that name is there already, and it is never replaced.',
   FILE_MISSING: 'A saved file is missing, and it cannot be made again: losing the keys or the archive forfeits the bond.',
-  FILE_NOT_PRIVATE: 'A file or folder here is readable by someone else, is a link, or belongs to another user. Refused rather than repaired, since its contents may have been seen. On a Windows drive, mounted in WSL or not, every file reads this way: keep the claim folder on a Linux or macOS path.',
+  FILE_NOT_PRIVATE: 'A file or folder here is readable by someone else, is a link, or belongs to another user. Refused rather than repaired, since its contents may have been seen. On a Windows drive, mounted in WSL or not, every file reads this way: keep the folder on a Linux or macOS path.',
   FINDING_INVALID: 'finding.json would settle INVALID: fix it first. Nothing was sent.',
-  FOLDER_BUSY: 'Another run of this tool holds this claim folder.',
+  FOLDER_BUSY: 'Another run of this tool holds this folder.',
   INPUTS_CHANGED: 'The claim files changed since this commit was prepared, and nothing has been signed. Restore them, or pass --restart to draw new keys for the new files.',
   INSUFFICIENT_FUNDS: 'This wallet cannot pay for this. Nothing was sent.',
   INTERNAL: 'The tool failed unexpectedly.',
@@ -38,6 +46,7 @@ export const ERROR_TEXTS = Object.freeze({
   LATE_NEEDS_NEW_FOLDER: 'A late claim is not started over: --restart is refused for one, and a changed late claim goes in a new folder. Copy finding.json, report.md and the patches to a new folder and run commit --late there. Keep this folder as it is: nothing in it was deleted, and nothing was pinned or sent.',
   LATE_PRICE_CHANGED: 'The price of this late claim changed after its terms were printed, so nothing was signed or sent. Run the same command again: it prints the terms with the price as it is now.',
   LISTING_ARCHIVE_INVALID: 'That is no listing archive this tool can read.',
+  LISTING_LOST: 'The site no longer knows this request: it keeps listing requests in memory, and a restart forgets them. Nothing was listed. Run request again to send the draft anew.',
   LISTING_NOT_ACCEPTING: 'This listing takes no commits now.',
   LISTING_NOT_FOUND: 'No such listing on this contract.',
   LISTING_ON_HOLD: `This listing is on hold: its maker stopped new commits on it, and a hold is not lifted, so it takes late claims only from now on. ${LATE_CLAIM_INSTEAD}`,
@@ -67,6 +76,8 @@ export const ERROR_TEXTS = Object.freeze({
   PIN_READBACK_MISMATCH: 'The gateway serves other bytes under the pinned CID. Nothing was sent.',
   POC_INVALID: 'poc.patch would settle INVALID: fix it first. Nothing was sent.',
   REPORT_INVALID: 'report.md would settle INVALID: fix it first. Nothing was sent.',
+  NOTHING_TO_SEND_AGAIN: 'This folder has nothing to send again: --send-again is only for a folder whose request went unanswered (REQUEST_UNANSWERED), and for going on with the request sent that way. Run request without it. Nothing was signed or sent.',
+  REQUEST_NOT_TAKEN: 'The site did not take the request this folder had signed: its sign-in was used already or has expired. Nothing else was sent.',
   ROUND_NOT_RECORDED: 'This claim\'s round ended with no verdict, but finalize has not recorded it as failed yet, so there is no failed round to re-trigger. Nothing was pinned or sent: run claim to record it, then reveal --retrigger.',
   RESTART_REFUSED: 'A transaction has been signed for this claim, so its files stay. --restart only works before that.',
   RETRIGGER_REFUSED: 'The contract would refuse this re-trigger. Nothing was sent.',
@@ -80,6 +91,12 @@ export const ERROR_TEXTS = Object.freeze({
   RUNNER_NOT_LOCAL: 'CODE_RUNNER_URL is not this machine, and a runner reads the plaintext claim. Pass --remote-runner if you mean it.',
   RUNNER_UNAUTHORIZED: 'The code-runner refused the token in CODE_RUNNER_TOKEN.',
   RUNNER_UNREACHABLE: 'The code-runner could not be reached at CODE_RUNNER_URL.',
+  REQUEST_UNANSWERED: 'This folder tried a request whose answer never reached it, and the site then refused it: the site may have taken the request the first time and be building it. No page of the site shows a wallet\'s requests, and the request\'s id never reached this folder, so the tool cannot tell and does not decide. Nothing was signed or sent.',
+  SAVED_ANSWER_CHANGED: 'A file this folder saved from the site\'s answer is not what was saved. Nothing was signed or sent. Restore the folder from a backup, or request the listing from a new folder.',
+  SIGN_IN_MISMATCH: 'The site asked this wallet to sign something other than the sign-in message this tool builds for itself. Nothing was signed.',
+  SITE_MISMATCH: 'The site does not serve the chain and the contract this tool is set to. Nothing was signed or sent.',
+  SITE_REFUSED: 'The site refused the call.',
+  SITE_UNAVAILABLE: 'The site did not give a usable answer. What was saved stays saved: run the same command again.',
   STATE_INVALID: 'state.json cannot be read. It was left as it is; nothing was drawn or sent.',
   STATE_MISMATCH: 'This folder belongs to another wallet, listing, chain or contract.',
   TX_PENDING: 'The transaction is not mined yet. It stays saved: run the same command again to wait for it, and no second one is sent.',
@@ -90,7 +107,7 @@ export const ERROR_TEXTS = Object.freeze({
   WALLET_KEY_MISSING: 'This needs a wallet: VERDIKTA_WALLET_KEY in the environment, or --key-file <path>.',
 });
 
-const EXIT = Object.freeze({ USAGE: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4 });
+const EXIT = Object.freeze({ USAGE: 2, NOTHING_TO_SEND_AGAIN: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4 });
 
 export class ToolError extends Error {
   /**

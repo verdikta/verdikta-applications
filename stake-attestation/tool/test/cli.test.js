@@ -37,8 +37,8 @@ test('--help prints usage and the hunter commands, exit 0', async () => {
   for (const name of ['check', 'commit', 'reveal', 'status', 'claim', 'appeal']) {
     assert.match(res.stdout, new RegExp(`^  ${name}\\s`, 'm'), name);
   }
-  // node P18 adds appeal, the hunter's appeal of an INVALID (erratum E7)
-  assert.deepEqual(Object.keys(COMMANDS), ['check', 'commit', 'reveal', 'status', 'claim', 'appeal']);
+  // node P18 adds appeal, the hunter's appeal of an INVALID (erratum E7); node P50 adds maker, one word for a maker's verbs
+  assert.deepEqual(Object.keys(COMMANDS), ['check', 'commit', 'reveal', 'status', 'claim', 'appeal', 'maker']);
   assert.equal((await capture(['-h'])).code, 0);
 });
 
@@ -83,7 +83,7 @@ const VERBS = Object.keys(COMMANDS);
 const allOf = (kind) => [...new Set(Object.values(TAKES).flatMap((row) => row[kind]))];
 const takes = (verb, kind, name) => TAKES[verb][kind].includes(name) || TAKES['*'][kind].includes(name);
 /** A line of each command that is whole without the argument under test. */
-const WHOLE = { check: ['--listing', '7'], commit: ['--listing', '7', '--yes'], reveal: ['--yes'], status: ['--wait'], claim: [], appeal: ['--yes'] };
+const WHOLE = { check: ['--listing', '7'], commit: ['--listing', '7', '--yes'], reveal: ['--yes'], status: ['--wait'], claim: [], appeal: ['--yes'], maker: ['--yes'] };
 const TYPED = 'TYPED-BY-MISTAKE-91c2';
 
 /** A server that counts what reaches it: the RPC, the gateway, the pin target and the runner of a run that must reach none. */
@@ -246,8 +246,8 @@ test('a flag or an option on a command that does not take it is a usage error (e
     // said in full, once each: a flag of one command, of several, an option of one, of several
     await world.refused('reveal', ['--waive-appeal'], '--waive-appeal is claim\'s flag: no other command takes it');
     await world.refused('status', ['--restart'], '--restart is commit\'s flag: no other command takes it');
-    await world.refused('claim', ['--yes'], '--yes is commit\'s, reveal\'s and appeal\'s flag: no other command takes it');
-    await world.refused('appeal', ['--max-wait-ms', '5000'], '--max-wait-ms is status\'s option: no other command takes it');
+    await world.refused('claim', ['--yes'], '--yes is commit\'s, reveal\'s, appeal\'s and maker\'s flag: no other command takes it');
+    await world.refused('appeal', ['--max-wait-ms', '5000'], '--max-wait-ms is status\'s and maker\'s option: no other command takes it');
     await world.refused('claim', ['--listing', '7'], '--listing is check\'s and commit\'s option: no other command takes it');
     for (const verb of VERBS) {
       for (const [kind, word] of [['flags', 'flag'], ['values', 'option']]) {
@@ -373,7 +373,8 @@ test('every command line the help, the README and the agent guide show is one th
       verbs.add(verb);
       let parsed;
       assert.doesNotThrow(() => { parsed = parseArgs(verb, args); }, at);
-      assert.ok(parsed.positional.length <= 1, `${at}: one claim folder or id at most`);
+      // a hunter's command takes one claim folder or id; maker takes its verb and a listing folder
+      assert.ok(parsed.positional.length <= (verb === 'maker' ? 2 : 1), `${at}: one claim folder or id at most`);
       // each option on the line is read as itself, none as another's value
       const named = [...new Set(args.filter((a) => a.startsWith('-')).map((a) => a.split('=')[0]))];
       assert.deepEqual(Object.keys(parsed.options).sort(), named.sort(), at);
@@ -393,7 +394,7 @@ test('the help and the README say the rule once, for every flag, and nothing of 
   assert.match(section, /A flag is the bare word: written with a value \(`--yes=false` too, or an empty one\) it is a usage error \(exit 2\), and so is a flag or an option on a command that does not take it, as the arguments are read: before the wallet key, the chain or the claim folder\./);
   assert.match(section, /one table says what each command takes \(`TAKES`, `tool\/src\/cli\.js`\)/);
   // what the parser says is the tool's own text, and passes the wording check
-  for (const text of ['--yes takes no value', '--yes is commit\'s, reveal\'s and appeal\'s flag: no other command takes it', '--listing is check\'s and commit\'s option: no other command takes it']) assert.deepEqual(wordingProblems(text), [], text);
+  for (const text of ['--yes takes no value', '--yes is commit\'s, reveal\'s, appeal\'s and maker\'s flag: no other command takes it', '--listing is check\'s and commit\'s option: no other command takes it']) assert.deepEqual(wordingProblems(text), [], text);
 });
 
 test('the two lines of issue #241 on a live listing: `commit --yes=false` signs and pays nothing, and `commit --restart=false` leaves a prepared folder as it is', async () => {

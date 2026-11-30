@@ -1,7 +1,8 @@
-// The hunter tool as a library. See hunter.js; the CLI in cli.js wraps it.
+// The tool as a library: the hunter's verbs (hunter.js) and the maker's (maker/index.js). The CLI in cli.js wraps both.
 export { createHunter } from './hunter.js';
+export { createMaker } from './maker/index.js';
 export { ERROR_TEXTS, KNOWN_REVERTS, ToolError } from './errors.js';
-export { COMMIT_STEPS, REVEAL_STEPS } from './steps.js';
+export { COMMIT_STEPS, MAKER_STEPS, REVEAL_STEPS } from './steps.js';
 export { buildClaimArchive, checkClaimInputs, readClaimInputs } from './archive.js';
 export { addedPragmas, addedTests, lintObservable, observableHelp } from './observable.js';
 export { buildForecast, settlesAs, withoutProofText } from './forecast.js';

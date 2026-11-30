@@ -502,12 +502,20 @@ A late claim (section 3, "Late claims") takes the same commands, with --late on 
     verdikta-attest commit ./claim --listing <listingId> --late         # first run: its terms and the price; sends nothing
     verdikta-attest commit ./claim --listing <listingId> --late --yes   # late claim, pin, disclose
 
+A maker's first steps have verbs of the same tool, under one command word, each on a listing
+folder, the folder that holds the draft code_review.json:
+`verdikta-attest maker keygen ./listing` makes the folder's disclosure key pair and prints its public half;
+`verdikta-attest maker request ./listing --yes --wait` asks the site to build and sign a listing of the
+draft, and says whether the terms the site answered are the draft's.
+Without --yes, `maker request` prints what it would sign and send and stops (exit 3). A build
+that is not over ends it with exit 4: run the same command again.
+
 Exit codes:
   0  done
   1  refused or failed: stderr says why, as "verdikta-attest: <CODE>: <text>" (check: its forecast)
      LISTING_ON_HOLD: `commit` on a listing its maker holds; nothing was sent, and section 3,
      step 1, says what is left to do
-  2  usage error (USAGE)
+  2  usage error (USAGE; NOTHING_TO_SEND_AGAIN: maker request with --send-again and nothing to send again)
   3  it needs --yes (NEEDS_ACKNOWLEDGEMENT) or --waive-appeal (NEEDS_WAIVER): read what it
      printed, then run it again with that flag
   4  still pending (TX_PENDING, WALLET_BUSY, or status --wait out of time): run the same command again

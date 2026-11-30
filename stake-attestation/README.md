@@ -70,7 +70,7 @@ node stake-attestation/shared/bin/check-forbidden-words.js stake-attestation .gi
 | `onchain/` | Hardhat (solc 0.8.23, gas reporter, solidity-coverage, contract sizer), `StakeAttestation` (listings, P2a; claims up to the request, P2b; finalize and settlement, P2c; disputes and failed rounds, P2d; late claims and the record, P2e; the narrow INVALID and the confirmation, P17; the hunter's appeal, P16) with its linked libraries `ClaimLogic` and `RecordLogic`, `StakeAttestationLens` and `EvaluationWallet`, the `IVerdiktaAggregator` interface, the mock aggregator and the deploy scripts. `onchain/foundry/` and the root `foundry.toml`: the same contracts built with Foundry, for a listing of this repository (P48; "The Foundry build"). | `npx hardhat test`, `npm run coverage:check`, `npx hardhat size-contracts`; `forge build && forge test` at the repository root |
 | `server/` | Express API, port 5009: the listing flow (P4a) runs the builder, builds the listing and dispute archives, pins them and returns the arguments of `list()`; the baseline scan between listing and open, its findings served to the maker's wallet only (P4b2); the indexer, keeper, listing feed, record mirror, labels and badge (P4b1) over one deployment; the project's proof, refused listing attempts counted by reason, what counts on the record, the fork label (P8, P9). | `npm test`, `npm run test:builder`, `npm run abi` |
 | `client/` | Vite + React site, port 5176: the maker's listing flow, the disclosure key made in the browser, and decrypt-and-check (P6a); the record page, the badge embed, the feed, the maker's release, roll forward and dispute, pending evaluations watched, the baseline scan read (P6b); a top-up, renew, close and withdraw on a listing's page. | `npm test`, `npx playwright test` |
-| `tool/` | `verdikta-attest`, the hunter's CLI and the library it wraps (P5): `check`, `commit`, `reveal`, `status`, `claim`, and `appeal` (P18). See "The hunter tool". | `npm test` |
+| `tool/` | `verdikta-attest`, the hunter's CLI and the library it wraps (P5): `check`, `commit`, `reveal`, `status`, `claim`, and `appeal` (P18); and a maker's first verbs under `maker` (P50): `keygen`, `request`. See "The hunter tool". | `npm test` |
 | `shared/` | Code shared by the packages (the banned-words helper, the rules of the project's proof, the warning every listing page carries, "did the builder sign this listing") and the app's repository checks. | `npm test` |
 | `builder/` | `verdikta-build-env`, the environment builder (P3a): builds and pushes a listing's env image, checks a contract's verified source, validates the listing on the arbiters' code-runner and signs `attestation.json`; the baseline scan, for the maker only (P3b); `verdikta-control-check`, what git says about a listing's repository (P8); the listing's proof, refused before anything is built (P9). The reusable workflow that runs it is `.github/workflows/stake-attestation-builder.yml`. | `npm test`, `npm run test:docker` |
 | `e2e/` | The scripted local end-to-end round (P7): every piece together, with nothing live. See "The local round". | `npm test`, `npm run round` |
@@ -1527,7 +1527,8 @@ real contract cannot produce is not added to the mock.
 
 `tool/` (node P5) is the hunter's side of a claim, a CLI and a library (`createHunter`, `src/hunter.js`): the CLI only parses
 arguments and prints. Base Sepolia and local nodes only, for now: any other chain is refused. An agent that has only the
-site's URL learns all of this from the site's `/agents.txt` ("The client", **For agents**).
+site's URL learns all of this from the site's `/agents.txt` ("The client", **For agents**). The same tool has a maker's
+first verbs, under one command word: "The maker's verbs", at the end of this section.
 
 A claim folder holds `finding.json`, `report.md`, `poc.patch` and optionally `fix.patch`.
 
@@ -1755,6 +1756,121 @@ the gateway after it, and a raw CID (`bafkrei…`) is recomputed. So a gateway t
 read-back through a local gateway proves less than one through a public one. Exit codes: 0 done, 1 refused or failed, 2 usage,
 3 `--yes` (or `--waive-appeal`) needed, 4 still pending (run the same command again), 5 `status --wait` on a claim whose round
 ended with no verdict.
+
+### The maker's verbs
+
+A maker lists a version on the site's pages. Its first two steps, making the disclosure key and requesting the
+listing, also have verbs of the same tool (node P50, issue #255), so that an agent can do them. Sending `list()` and the
+opening `fund()` has no verb yet (issue #258), and the listing page sends them only for a request it made itself: it
+cannot take up one made with the tool, so a listing requested here waits for that verb. `maker` is one command word
+with verbs under it; the library's `createMaker` (`src/maker/index.js`) is what the CLI wraps. `request` needs the
+wallet, `VERDIKTA_CONTRACT` and the RPC, as a hunter's verbs do, and takes the site's address (`--site` or
+`VERDIKTA_SITE_URL`, the public site by default; https, or http on this machine).
+
+```bash
+verdikta-attest maker keygen ./listing                  # the disclosure key pair; prints its public half only
+# write ./listing/code_review.json: the draft, with the age recipient keygen printed as stake.disclosureKey
+verdikta-attest maker request ./listing                 # what it would sign and send; nothing is signed or sent
+verdikta-attest maker request ./listing --yes --wait    # sign in, send, follow the build; exit 4 while it runs: run it again
+verdikta-attest maker request ./listing --yes --send-again   # only after REQUEST_UNANSWERED: a new request, a second build
+```
+
+**The listing folder.** The maker writes the draft in it: `code_review.json` (what the listing API takes as `spec`) and,
+when the listing has them, `known_issues.json`, `allowlist.json` (the invited hunters' addresses) and
+`deployment_proof.json` (a contract listing's `{ signer, signature, creationTx? }`, passed on as it is: making that
+signature is not the tool's). The tool keeps its own files in `./listing/.verdikta-listing/`, mode 0700 with each file
+0600, as a claim folder's are kept (`src/workspace.js`): `disclosure-key.txt`, `state.json` (the request's id and
+stage), `request.json`, `view.json` (the site's answer), `validation-report.json`, `list.json` (the arguments of
+`list()`) and `scan.json`. Back that folder up: the private half of the disclosure key is
+in it and nowhere else, and without it no proof a hunter discloses to the listing can be read. In that folder it is in
+`disclosure-key.txt`; while that file is written the same bytes have a temporary name beside it, with the same mode,
+which a run killed just then can leave behind and the tool's next run in the folder removes.
+
+**One folder holds one listing.** Once a folder has a request, under way or ready, a changed draft is refused there
+(`DRAFT_CHANGED`), and nothing replaces it; a refusal leaves the folder as it was, and it can ask again. A new version of the code, a fix to roll the stake forward to among them, is a new listing folder with its
+own draft, and a key of its own from `maker keygen` or the same key, copied there without printing it. These make the
+tool's folder new, at the modes the tool takes (0700, and 0600 for the key): they stop if it is there, so no key is ever
+written over, and git ignores the folder before the key is in it.
+
+```bash
+mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*' > ./listing-v2/.verdikta-listing/.gitignore \
+  && cp -p ./listing/.verdikta-listing/disclosure-key.txt ./listing-v2/.verdikta-listing/
+```
+
+- **`maker keygen`** makes the pair with `@verdikta/common`'s `generateDisclosureKeyPair` and writes it in `age-keygen`'s
+  format, for its owner alone. A key that is there is never replaced (the file is made with a hard link, which fails
+  where a rename would overwrite), and a key file someone else can read is refused, not repaired. The private half is
+  never printed and never in `--json`, an error or another file; the public half is printed in both its forms, by
+  `DISCLOSURE_KEY_EXISTS` too, so nobody has to open the key file to get it.
+- **`maker request`** refuses a draft whose `stake.disclosureKey` is not the folder's key, naming both, before any network
+  call (the CLI too, before it asks the RPC anything). A draft file that is a link, or larger than a request may be, is
+  not read, and a draft with the folder's private half anywhere in a file's bytes, or in that file as it is sent (read
+  and written out again), in any letter case, is refused without repeating it (`DRAFT_HOLDS_PRIVATE_KEY`). Without `--yes` it says what it would sign and send, exits 3 and removes nothing. With it:
+  1. The site's `GET /api/status` must name the chain and the contract the tool is set to (`SITE_MISMATCH`); the chain
+     id is taken as a number or as its decimal digits.
+  2. It asks `POST /api/listings/challenge` and builds the sign-in message itself with the shared package's
+     `authMessageText`: the action `list-version`, the resource `list-request:<the SHA-256 of the request it is about to
+     send>`, its own address, and the challenge's nonce and times, once each has its form and the times are those of a
+     challenge made now (not expired, issued no more than five minutes ahead of this machine's clock, good for an hour
+     at most). The challenge must state that action, resource and address itself, and its `message` must be the same
+     text. The wallet signs the tool's own text; anything else is `SIGN_IN_MISMATCH`, with nothing signed.
+  3. The signed request is saved, then sent, and its id saved as soon as the site answers. `--wait` follows the build for
+     up to `--max-wait-ms` (15 minutes at most, the whole run's time, the chain's first answers included: every call to
+     the site has what is left of it, and a look whose wait does not fit is not started); a build not over is exit 4,
+     and a run again goes on from the saved id. A wait that runs out once the listing is ready, or a site
+     that cannot be reached or is limiting requests at a later run's status check, leaves it ready and the scan unread
+     for the next run; a site that answers for another chain or contract is `SITE_MISMATCH` there as anywhere. The wait is for the build: the request itself, once started, has its own time and is not cut
+     by it. A run that got no usable answer sends the same bytes with the same sign-in, which the site takes once. If
+     the site then refuses them, with a spent sign-in (`REQUEST_NOT_TAKEN`) or any other no, it may have taken the
+     request the first time, and the tool cannot know: the folder keeps a mark, saved before anything of that request
+     is removed, and `request` is `REQUEST_UNANSWERED` from then on, for a changed draft too. So `request` never sends
+     a second request for a draft whose request is under way or ready; and after a request whose answer was lost, it
+     sends again only when told to: `--send-again`, which is a second build. The mark stays until the new request is
+     saved over it, and `--send-again` on a folder with no mark and no request made that way is refused
+     (`NOTHING_TO_SEND_AGAIN`, exit 2). A plain run asks anew when the folder holds no request under way or ready and
+     no mark: after the site has forgotten a request, or refused or failed its build. That is what the folder knows,
+     and no more: once a request sent with `--send-again` ends in a refusal or a failed build, the folder no longer
+     knows of the unanswered one before it. Only a no to a request tried for the first time, in a
+     folder with no mark, forgets it with no mark. Any no to a request tried before or sent again leaves the mark, a
+     400 too: what the site takes for a valid draft is its setting and can change, so the issues are said and the mark
+     stays. A request is counted as tried just before it is sent. The time given is looked at once
+     that note is saved: if it has run out, nothing is sent and the note is taken back. A 429 that is the web server's own page, not the site's JSON, is a no like
+     the site's own for a request, and at the status it is the site limiting requests (`SITE_UNAVAILABLE`), not a
+     site of another chain. Any other answer with no id, a 5xx among them, is said with the site's code,
+     if it gave one, and so is a refused sign-in. A request, or its scan, at its challenge or its answer, is taken as
+     forgotten by the site only on a 404 that says `LISTING_NOT_FOUND`.
+  4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
+     (`read-scan` on `listing:<id>`, held the same way) and saves it. An answer is saved only whole (arguments
+     `list()` takes, every one, by the contract's own encoding of the call; both archive CIDs, in a CID's form; the
+     artifact hash, which must be the contract's `artifactHashOf` of the artifact those arguments name, written as
+     the site's record routes take a hash; the accepted
+     report, for this wallet and for the repository and commit of those arguments; this wallet as its maker) and only if it names this request's id; any other leaves the request as it was. The scan is
+     saved, with its request's id, only if it is this request's, is over (`done` or `error`) and is a document with
+     its outcome and findings, or the error, with its code, that says why there is none. It ran only if the site says
+     `done` and its document says `ok`: any other is said as failed (`scanStatus`, `scanError`), never as one that
+     found nothing. A scan that was not run has nothing to read (`not_run`); one the
+     site has not finished stays to be read. On a 400, `refused` or `error` it prints the
+     site's code and each issue, exits 1 and leaves the folder as it was before it asked: no request and no file of
+     its answer, one a stopped run had half saved included.
+  5. A ready result says whether the saved arguments of `list()` are the draft's, and where they differ (`listMatches`
+     and `listDiffers`, in the text and in `--json`), by the rule the listing page uses before it asks the wallet
+     anything: `listMismatches`, which moved to the shared package (`shared/src/listMismatches.js`), one implementation
+     for both. Windows the draft leaves out are common's defaults, an award is read in either of common's two forms,
+     and the disclosure key is compared as the bytes `list()` stores. The oracle settings and the two CIDs are the
+     site's and are not compared. An array is compared item by item, a scalar is never an array, a JSON number too
+     large to be exact is nobody's amount, and known issue ids are read in the order answered, which `list()` takes
+     ascending only: text that only reads the same is no match. `request` refuses nothing on the report and sends nothing to the chain: refusing to
+     send arguments that differ is for the verb that sends them (#258), as the page refuses for a request of its own.
+     `list.json` is what such a sender reads, so every run on a ready request first holds the saved answer together,
+     before anything is said or signed on it: `view.json` is this request's and whole, and `list.json` and
+     `validation-report.json` are what it holds, in any order of keys (`SAVED_ANSWER_CHANGED`). A folder restored
+     without its `scan.json`, or with one that is not this request's scan, reads the scan again. A whole answer, or
+     a scan, that is in the folder is taken from it, whatever a stop left the state at.
+
+Not among these verbs: `list()` and the opening `fund()` (#258), upkeep and claims, a contract listing's signature, a
+wallet that is not a key file, a contract wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API
+(`tool/test/helpers/listingApi.js`): its sign-in is the shared package's own, and `tool/test/maker.shapes.test.js` holds
+its routes and the fields of its answers to the server's source.
 
 ## The client
 

@@ -401,8 +401,9 @@ again.
 makes the arbiter abstain on the whole run (verdikta-arbiter `code-runner/src/fix.js`; the fix is
 informational, and no outcome depends on it). A fix to `StakeAttestation.sol`, `ClaimLogic.sol`,
 `RecordLogic.sol` or the lens is that 24.3 s build on a GitHub runner, against 90 s on an arbiter, which is
-slower by a factor not measured here. The listing check allows three times what it measures on its own
-runner: by that rule 24.3 s is 73 s, inside 90 s with little room. A proof with no fix builds in seconds.
+slower by a factor not measured here. The figure varies by runner: 19.0 s to 26.2 s over this work's runs
+(the slowest, run 46318758404). The listing check allows three times what it measures on its own runner: by
+that rule 26.2 s is 79 s, inside 90 s with little room. A proof with no fix builds in seconds.
 
 So the base deploys from the artifacts the first build made (forge-std's `deployCode`, which reads an
 artifact with `vm.getCode` and creates the contract from the test), and every call goes through an
@@ -456,15 +457,15 @@ the claim and the record read back); CI builds and runs it as a claim's file.
 | `compare-bytecode.js` | Hardhat's and forge's runtime code differ for StakeAttestation, ClaimLogic, RecordLogic, StakeAttestationLens, EvaluationWallet or MockVerdiktaAggregator, outside each build's own immutable and link references (whose positions must agree) and solc's metadata trailer; forge built with other settings than `solidity.settings.cjs` and Hardhat's build info name, or from other sources |
 | `interfaces.js` | an interface is not made from its ABI, or differs from it; the interfaces folder holds anything the script does not make |
 | `check-test-imports.js` | a test, or the proof probe, imports a contract's source, directly or through another file; an import reaches its file through a symbolic link, or its path has a backslash; the test folder, the probe's folder or `foundry.toml` is a symbolic link or under one, or there is a link under the test folder or in the probe's folder; a file it reads has a line end other than LF; or a test's text has a spelling the check refuses: a call that etches code, writes storage or mocks a call, a cheatcode that is not on the check's list, the cheatcode contract reached in any way but `vm.<a listed name>(` |
-| `seeded-failures.sh --rebuild` | one of four checks passes on a seeded difference, or fails it for another reason than the seed's. `check-vendored-sources.js`: a byte of a vendored file, with its hash recorded or not, a `from` that climbs out of the package, a file under another source, a licence gone with its entry, a source the script does not name, a release name that upstream has as a branch only. `interfaces.js`: a function gone from an interface or from an ABI, a file it does not make. `check-test-imports.js`: a forbidden import, a token's storage written, the cheatcode contract by another name, a carriage return that ends a comment, an import path with an escape, symbolic links (under the test folder, in a vendored folder, in `contracts/interfaces`, the test folder itself, a probe, the `--with` file or a folder on its path, `foundry.toml`), a `--with` file with the probe's name. `compare-bytecode.js`: a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings). Not seeded: `time-builds.js`, the npm source of `--upstream`, the draft's step, the fuzz-seed step and `foundry.test.js` |
+| `seeded-failures.sh --rebuild` | one of four checks passes on a seeded difference, or fails it for another reason than the seed's. `check-vendored-sources.js`: a byte of a vendored file, with its hash recorded or not, a `from` that climbs out of the package, a file under another source, a licence gone with its entry, a source the script does not name, a release name that upstream has as a branch only. `interfaces.js`: a function gone from an interface or from an ABI, a file it does not make. `check-test-imports.js`: a forbidden import, a token's storage written, the cheatcode contract by another name, a carriage return that ends a comment, an import path with an escape, symbolic links (under the test folder, in a vendored folder, in `contracts/interfaces`, the test folder itself, a probe, the `--with` file or a folder on its path, `foundry.toml`), a `--with` file with the probe's name or `..` in its path. `compare-bytecode.js`: a byte of runtime code, a build with 1000 optimizer runs (other code) or 201 (the same code, other settings). Not seeded: `time-builds.js`, the npm source of `--upstream`, the draft's step, the fuzz-seed step and `foundry.test.js` |
 | the listing draft's step | the draft's `baseCommit` is not a full commit id and an ancestor of the head, or `foundry.toml`, a root `remappings.txt` or `.env`, the contracts, `foundry/lib`, `foundry/test` or `foundry/script` differ between the two |
 
 `shared/test/repo/foundry.test.js`, in the main workflow, holds `foundry.toml` to Hardhat's settings file, the
 folders it names to the app's own, an empty script folder, no remapping (none in it, none detected, and no
 `remappings.txt` at the root, which forge reads besides it), no tracked `.env` at the root (forge loads one, and
 a `FOUNDRY_` variable there changes the build), no FFI and the one permission; the `.gitattributes` rules to
-this build's paths; and the workflow to no secret, pinned actions, `contents: read` and no call of another
-workflow.
+this build's paths; the workflow to no secret, pinned actions, `contents: read` and no call of another
+workflow; and `seeded-failures.sh` to removing nothing when `mktemp` fails.
 
 `time-builds.js` judges which artifacts a build writes and which tests run, and prints the times. It does not
 show what solc compiled: forge writes no artifact again for an unchanged file that a new file imports, though

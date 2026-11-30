@@ -12,11 +12,11 @@
 //      points, and nothing is listed or read through one. First, before anything is listed or read: the test
 //      folder, the probe's and foundry.toml, each path taken from the repository's root down; if one is a link
 //      or under one, the check ends there. Then, where it is met: a link under the test folder, in the probe's
-//      folder, or anywhere on the path of the file given with --with. Last, when an import is resolved: a path
-//      that is not its file's real path is refused, and that file is not read. An import path has no
-//      backslash: solc decodes the escapes of that string, and this check reads it as written. No file read
-//      has a line end other than LF: solc ends a line, and a // comment with it, at CR, VT, FF, NEL, LS and PS
-//      as well, and what follows on that line is code.
+//      folder, or anywhere on the path of the file given with --with (which has no `..`). Last, when an
+//      import is resolved: a path that is not its file's real path is refused, and that file is not read. An
+//      import path has no backslash: solc decodes the escapes of that string, and this check reads it as
+//      written. No file read has a line end other than LF: solc ends a line, and a // comment with it, at CR,
+//      VT, FF, NEL, LS and PS as well, and what follows on that line is code.
 //      The rule is about imports. A copy of a contract's source placed in the test folder is a file of the
 //      test folder to this check: a reviewer reads for that.
 //   2. In the text of those files (the test folder and the probe, not the vendored libraries) three kinds of
@@ -178,8 +178,10 @@ function main() {
   // is refused where it is met, and is neither listed nor read.
   const links = [];
   const beside = [];
+  // Its path as given has no `..`: resolving one away would take a link before it out of sight.
   const given = WITH && path.resolve(WITH);
-  if (given && linkOn(given, path.parse(given).root)) links.push(linkOn(given, path.parse(given).root));
+  if (given && WITH.split(/[\\/]/).includes('..')) problems.push(`--with ${WITH}: a path with .. is not read`);
+  else if (given && linkOn(given, path.parse(given).root)) links.push(linkOn(given, path.parse(given).root));
   else if (given) beside.push(given);
   for (const entry of fs.readdirSync(PROBES, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) links.push(path.join(PROBES, entry.name));

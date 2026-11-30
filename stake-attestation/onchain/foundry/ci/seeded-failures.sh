@@ -19,7 +19,12 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 onchain="$(cd "$here/../.." && pwd)"
 root="$(cd "$onchain/../.." && pwd)"
-tmp="$(cd "$(mktemp -d)" && pwd -P)" # its real path: check-test-imports.js reads no --with file through a link
+# The temporary folder, removed on exit. mktemp alone on its line: if it fails the script stops here, before
+# the trap exists. Then its real path (check-test-imports.js reads no --with file through a link), and only a
+# folder that is neither the working directory nor the repository is ever registered for removal.
+tmp="$(mktemp -d)"
+tmp="$(cd "$tmp" && pwd -P)"
+if [ -z "$tmp" ] || [ ! -d "$tmp" ] || [ "$tmp" = "$(pwd -P)" ] || [ "$tmp" = "$(cd "$root" && pwd -P)" ]; then echo "FAIL: no temporary folder of this script's own ($tmp)"; exit 1; fi
 trap 'rm -rf "$tmp"' EXIT
 
 expect() { # expect EXIT REASON WHAT COMMAND...: the command must exit EXIT and print a line matching REASON
@@ -164,38 +169,38 @@ expect 1 "^PROBLEM: .*CrWrite.t.sol has a line end that is not LF" "a write afte
 # the test folder, whose own import solc resolves from the link's folder, to StakeAttestation.sol. Then an
 # import whose path has an escape: solc reads \x2f as a slash, and the file of that very name is another.
 tree="$tmp/tree/stake-attestation/onchain"
-mkdir -p "$tree/foundry/ci" && cp "$root/foundry.toml" "$tmp/tree/" && cp -R "$onchain/contracts" "$tree/contracts"
-cp -R "$onchain/foundry/lib" "$onchain/foundry/test" "$tree/foundry/" && cp -R "$here/probe" "$tree/foundry/ci/probe"
+mkdir -p "$tree/foundry/ci"; cp "$root/foundry.toml" "$tmp/tree/"; cp -R "$onchain/contracts" "$tree/contracts"
+cp -R "$onchain/foundry/lib" "$onchain/foundry/test" "$tree/foundry/"; cp -R "$here/probe" "$tree/foundry/ci/probe"
 linked() { printf '// SPDX-License-Identifier: MIT\npragma solidity 0.8.23;\nimport {StakeAttestation} from "%s";\n' "$1" > "$tree/foundry/test/Linked.t.sol"; }
-ln -s ../../contracts "$tree/foundry/test/again" && linked ./again/StakeAttestation.sol
+ln -s ../../contracts "$tree/foundry/test/again"; linked ./again/StakeAttestation.sol
 expect 1 "^PROBLEM: .*foundry/test/again is a symbolic link" "a link under the test folder to the contracts" node "$here/check-test-imports.js" --root "$tmp/tree"
-rm "$tree/foundry/test/again" && ln -s ../../../contracts "$tree/foundry/lib/forge-std/again" && linked forge-std/again/StakeAttestation.sol
+rm "$tree/foundry/test/again"; ln -s ../../../contracts "$tree/foundry/lib/forge-std/again"; linked forge-std/again/StakeAttestation.sol
 expect 1 "^PROBLEM: an import through a symbolic link: .*Linked.t.sol -> .*lib/forge-std/again/StakeAttestation.sol\$" "an import through a link in a vendored folder" node "$here/check-test-imports.js" --root "$tmp/tree"
-rm "$tree/foundry/lib/forge-std/again" && mkdir "$tree/foundry/test/a"
+rm "$tree/foundry/lib/forge-std/again"; mkdir "$tree/foundry/test/a"
 printf '// SPDX-License-Identifier: MIT\npragma solidity 0.8.23;\ninterface StakeAttestation {}\n' | tee "$tree/foundry/test/StakeAttestation.sol" > "$tree/foundry/test/"'..\x2f..\x2fcontracts\x2fStakeAttestation.sol'
 printf '// SPDX-License-Identifier: MIT\npragma solidity 0.8.23;\nimport {StakeAttestation} from "../StakeAttestation.sol";\n' > "$tree/foundry/test/a/R.sol"
-ln -s ../../foundry/test/a/R.sol "$tree/contracts/interfaces/R.sol" && linked ../../contracts/interfaces/R.sol
+ln -s ../../foundry/test/a/R.sol "$tree/contracts/interfaces/R.sol"; linked ../../contracts/interfaces/R.sol
 expect 1 "^PROBLEM: an import through a symbolic link: .*Linked.t.sol -> .*contracts/interfaces/R.sol\$" "a link in contracts/interfaces to a test file that imports ../StakeAttestation.sol" node "$here/check-test-imports.js" --root "$tmp/tree"
-rm "$tree/contracts/interfaces/R.sol" && linked './..\x2f..\x2fcontracts\x2fStakeAttestation.sol'
+rm "$tree/contracts/interfaces/R.sol"; linked './..\x2f..\x2fcontracts\x2fStakeAttestation.sol'
 expect 1 "^PROBLEM: an import path with a backslash, in .*Linked.t.sol: " "an import path that names StakeAttestation.sol with escapes" node "$here/check-test-imports.js" --root "$tmp/tree"
 
 # A link where the check starts: the test folder itself, a probe, the file given with --with. Each is refused
 # before anything is listed or read through it: a link to nothing is named, not an error, and a link to
 # something is the one problem, whatever it leads to (the test folder here still has the import above).
-mv "$tree/foundry/test" "$tree/foundry/test-real" && ln -s nowhere "$tree/foundry/test"
+mv "$tree/foundry/test" "$tree/foundry/test-real"; ln -s nowhere "$tree/foundry/test"
 expect 1 "^PROBLEM: .*foundry/test is a symbolic link" "the test folder as a link to nothing" node "$here/check-test-imports.js" --root "$tmp/tree"
 ln -sfn test-real "$tree/foundry/test"
 expect 1 "^FAIL: 1 problem\(s\)\$" "the test folder as a link to a folder of tests: nothing in it is read" node "$here/check-test-imports.js" --root "$tmp/tree"
-rm "$tree/foundry/test" && mv "$tree/foundry/test-real" "$tree/foundry/test" && rm "$tree/foundry/test/Linked.t.sol"
+rm "$tree/foundry/test"; mv "$tree/foundry/test-real" "$tree/foundry/test"; rm "$tree/foundry/test/Linked.t.sol"
 ln -s nowhere.sol "$tree/foundry/ci/probe/Gone.t.sol"
 expect 1 "^PROBLEM: .*foundry/ci/probe/Gone.t.sol is a symbolic link" "a probe that is a link to nothing" node "$here/check-test-imports.js" --root "$tmp/tree"
 ln -sfn ../../../contracts/StakeAttestation.sol "$tree/foundry/ci/probe/Gone.t.sol"
 expect 1 "^FAIL: 1 problem\(s\)\$" "a probe that is a link to StakeAttestation.sol: it is not read" node "$here/check-test-imports.js" --root "$tmp/tree"
-rm "$tree/foundry/ci/probe/Gone.t.sol" && mv "$tmp/tree/foundry.toml" "$tmp/tree/real.toml" && ln -s real.toml "$tmp/tree/foundry.toml"
+rm "$tree/foundry/ci/probe/Gone.t.sol"; mv "$tmp/tree/foundry.toml" "$tmp/tree/real.toml"; ln -s real.toml "$tmp/tree/foundry.toml"
 expect 1 "^PROBLEM: foundry.toml is a symbolic link" "foundry.toml as a link: its include paths are not read through it" node "$here/check-test-imports.js" --root "$tmp/tree"
 ln -s "$onchain/contracts/StakeAttestation.sol" "$tmp/With.t.sol"
 expect 1 "^FAIL: 1 problem\(s\)\$" "a --with file that is a link to StakeAttestation.sol: it is not read" node "$here/check-test-imports.js" --with "$tmp/With.t.sol"
-mkdir "$tmp/named" && cp "$tmp/Seeded.t.sol" "$tmp/named/Seeded.t.sol" && cp "$tmp/Seeded.t.sol" "$tmp/named/ProofProbe.t.sol" && ln -s named "$tmp/through"
+mkdir "$tmp/named"; cp "$tmp/Seeded.t.sol" "$tmp/named/Seeded.t.sol"; cp "$tmp/Seeded.t.sol" "$tmp/named/ProofProbe.t.sol"; ln -s named "$tmp/through"
 expect 1 "^PROBLEM: .*/through is a symbolic link" "a --with file in a folder reached through a link" node "$here/check-test-imports.js" --with "$tmp/through/Seeded.t.sol"
 expect 1 "^PROBLEM: --with .*/named/\.\./named/Seeded.t.sol: a path with \.\. " "a --with path with .. in it, which could step back over a link" node "$here/check-test-imports.js" --with "$tmp/named/../named/Seeded.t.sol"
 expect 1 "^PROBLEM: .*named/ProofProbe.t.sol and .*ci/probe/ProofProbe.t.sol would both stand at " "a --with file with the probe's name: neither is read for the other" node "$here/check-test-imports.js" --with "$tmp/named/ProofProbe.t.sol"

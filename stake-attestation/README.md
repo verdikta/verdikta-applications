@@ -1832,8 +1832,8 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      knows of the unanswered one before it. Only a no to a request tried for the first time, in a
      folder with no mark, forgets it with no mark. Any no to a request tried before or sent again leaves the mark, a
      400 too: what the site takes for a valid draft is its setting and can change, so the issues are said and the mark
-     stays. A request is counted as tried just before it is sent, after the last look at the time given,
-     so never when that time stopped it. A 429 that is the web server's own page, not the site's JSON, is a no like
+     stays. A request is counted as tried just before it is sent. The time given is looked at once
+     that note is saved: if it has run out, nothing is sent and the note is taken back. A 429 that is the web server's own page, not the site's JSON, is a no like
      the site's own. Any other answer with no id, a 5xx among them, is said with the site's code,
      if it gave one, and so is a refused sign-in. A request, or its scan, at its challenge or its answer, is taken as
      forgotten by the site only on a 404 that says `LISTING_NOT_FOUND`.

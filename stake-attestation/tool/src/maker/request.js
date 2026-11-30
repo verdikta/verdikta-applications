@@ -30,6 +30,7 @@ import { CALL_TIMEOUT_MS, codeOf, holdSiteToChain, signIn, siteCall } from './si
 const LIST_ACTION = 'list-version';
 /** A ready listing's scan in this state was not run and has nothing to read; in any other it has, or is asked again. */
 const NO_SCAN = 'not_run';
+const HASH = /^0x[0-9a-fA-F]{64}$/;
 export const REQUEST_WAIT_MAX_MS = 15 * 60 * 1000;
 const POLL_MS = 5000;
 /** What a request leaves in the folder beside its state: forgotten with it, so no answer outlives its request. */
@@ -55,8 +56,8 @@ function whole(ctx, view, maker) {
   try {
     ctx.encode('list', [view.list.params, view.list.listingCid, view.list.disputeCid, view.list.knownIssueIds]);
     // the hash it names is the hash of the artifact those arguments name, as the contract will compute it
-    // (in small letters with 0x, as the site's record routes take a hash)
-    if (view.artifactHash !== artifactHashOf(view.list.params.artifact)) return false;
+    // (written as the site's record routes take a hash: 0x and 64 hex digits, in either case)
+    if (!HASH.test(text(view.artifactHash)) || view.artifactHash.toLowerCase() !== artifactHashOf(view.list.params.artifact)) return false;
   } catch {
     return false;
   }
@@ -264,12 +265,19 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       // the request the wallet signed for: the draft's digest is the saved one's, so this body is those bytes, with
       // or without the file that recorded them, and the sign-in is the saved one, never a new one
       if (readBytes(ws, 'request.json') === null) saveJson(ws, 'request.json', body);
-      // That it may have reached the site is saved just before it goes: after the last look at the time given, so
-      // nothing is noted as tried and then not sent. A no to a request never tried before, in a folder with no
-      // mark, is a plain no; any other no may come after a request that was taken.
-      inTime();
+      // That it may have reached the site is saved just before it goes. The time given is looked at once that note
+      // is saved, with nothing between that look and the send: if it has run out, nothing is sent and the note is
+      // taken back. A no to a request never tried before, in a folder with no mark, is a plain no; any other no
+      // may come after a request that was taken.
+      const untried = req;
       const first = req.tried !== true && req.again !== true;
       if (req.tried !== true) save(req = { ...req, tried: true });
+      try {
+        inTime();
+      } catch (err) {
+        if (req !== untried) save(req = untried);
+        throw err;
+      }
       const sent = await call('submit', { body: { ...body, auth: req.auth } }, siteCall, true);
       if (sent.status === 202 && ID.test(text(sent.json.id))) {
         last = text(sent.json.status) || last;

@@ -414,7 +414,8 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
   assert.deepEqual([still.status, still.scan, alone.signed.messages.length], ['ready', 'unread', 1]);
   // Known issue ids in an order list() would refuse are named, though the same ids: the report reads them as answered.
   api.reset();
-  api.alterView = (v) => ({ ...v, list: { ...v.list, knownIssueIds: [...v.list.knownIssueIds].reverse() } });
+  // (the hash here has its digits in capitals, which the site's record routes take: it is the same hash)
+  api.alterView = (v) => ({ ...v, artifactHash: `0x${v.artifactHash.slice(2).toUpperCase()}`, list: { ...v.list, knownIssueIds: [...v.list.knownIssueIds].reverse() } });
   const twoIssues = await makeListingDir(w, { knownIssues: [KNOWN_ISSUES[0], { ...KNOWN_ISSUES[0], id: `sha256:${'11'.repeat(32)}` }] });
   assert.deepEqual((await makerOf(w, api).request({ listingDir: twoIssues, acknowledge: true, wait: true })).listDiffers, ['knownIssueIds']);
 });
@@ -620,13 +621,14 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   api.challenges.clear();
   await assert.rejects(run(hurried), (e) => e.code === 'REQUEST_NOT_TAKEN' && e.message.includes('MAKER_SIGNATURE_INVALID'));
   assert.deepEqual(saved(hurried), [KEY_FILE]);
-  // and no time runs out between that note and the request: once the note is saved, the request goes
+  // The time given is looked at once the note is saved, just before the request would start: when it has run out
+  // as the note was written, nothing is sent and the note is taken back.
   const noted = await makeListingDir(w);
   let isNoted = false;
   const clock = () => Date.now() + ((isNoted ||= fs.existsSync(stateFile(noted)) && readState(noted).request?.tried === true) ? 5000 : 0);
   const posted = api.posts('/api/listings').length;
-  const sentOn = await makerOf(w, api, { now: clock }).request({ listingDir: noted, acknowledge: true, wait: true, maxWaitMs: 2000 });
-  assert.deepEqual([sentOn.pending, api.posts('/api/listings').length - posted, readState(noted).request.stage], [true, 1, 'sent']);
+  await assert.rejects(makerOf(w, api, { now: clock }).request({ listingDir: noted, acknowledge: true, wait: true, maxWaitMs: 2000 }), (e) => e.code === 'SITE_UNAVAILABLE' && /time given/.test(e.message));
+  assert.deepEqual([isNoted, api.posts('/api/listings').length - posted, readState(noted).request.stage, readState(noted).request.tried], [true, 0, 'signed', undefined]);
   // an answer that says neither yes with an id nor no keeps the signed request: the site may have taken it
   api.reset();
   api.noId = true;

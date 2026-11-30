@@ -21,7 +21,7 @@ export function createMaker(options = {}) {
    */
   const said = (verb, run) => async (o) => {
     if (!ctx.onNotice) throw fail('USAGE', `${verb} needs onNotice, for what must be said before anyone signs.`);
-    return run(ctx, { ...o, acknowledge: o?.acknowledge === true });
+    return run(ctx, { ...o, acknowledge: o?.acknowledge === true, sendAgain: o?.sendAgain === true });
   };
   return Object.freeze({
     /**
@@ -40,7 +40,9 @@ export function createMaker(options = {}) {
      * Asks the site to build and sign a listing of the folder's draft, follows the build with `wait` for up to
      * `maxWaitMs`, and saves the answer. Nothing is signed or sent without `acknowledge`. A build not over comes back
      * with `pending: true`, and a call again goes on from the saved id.
-     * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     * After a request whose answer was lost and whose sign-in the site then refused, another is sent for that draft
+     * only with `sendAgain: true`.
+     * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number, sendAgain?: boolean }} o
      */
     request: said('request', runRequest),
   });

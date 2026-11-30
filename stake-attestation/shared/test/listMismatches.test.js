@@ -101,6 +101,8 @@ test('a key that does not decode, or arguments with a part missing, match nothin
     ['bondWei', (l) => { l.params.bondWei = 20000000000000000; }],
     ['awards', (l) => { l.params.awards[1] = 100000000000000000; }],
   ];
+  // a known issue of the request with no id to compare is a mismatch, not a failure of the rule
+  for (const issues of [[{}], [{ id: 5 }], [null]]) assert.deepEqual(listMismatches({ ...sent(), knownIssues: issues }, list(), keyBytes32), ['knownIssueIds']);
   for (const [field, change] of unlike) {
     const l = list();
     change(l);

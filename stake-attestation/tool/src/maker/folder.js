@@ -2,7 +2,8 @@
 // allowlist.json and deployment_proof.json when the listing has them. The tool keeps its own files under
 // <listing-dir>/.verdikta-listing/, as a claim folder has .verdikta-claim/ (workspace.js: mode 0700, each file 0600,
 // measured on every read, written atomically): disclosure-key.txt, the pair in age-keygen's format, whose private
-// half is in that file and nowhere else (no other file here, no output, no error and no log ever holds it);
+// half is in that file and nowhere else (no output, no error, no log and no other file here ever holds it, but for
+// the temporary name the same bytes have while that file is written);
 // state.json, where the folder stands (the request's id and stage); request.json,
 // what the wallet signed for; view.json, the site's answer once the listing is ready; validation-report.json and
 // list.json, the builder's report and the arguments of list() from that answer; scan.json, the baseline scan.
@@ -52,14 +53,16 @@ export async function runKeygen({ listingDir }) {
   }
   const ws = openListingFolder(listingDir);
   return ws.withLock(async () => {
-    // measured first: a key someone else can read is refused as it is, and a key that is there is kept
-    if (ws.readOptional(KEY_FILE) !== null) throw fail('DISCLOSURE_KEY_EXISTS', ws.dir);
+    // measured first: a key someone else can read is refused as it is, and a key that is there is kept. Its public
+    // half is said, so that nobody has to open the file for it.
+    const there = () => fail('DISCLOSURE_KEY_EXISTS', `Its public half is ${Object.values(readFolderKey({ secret() {} }, ws)).join(' (')}), in ${ws.dir}.`);
+    if (ws.readOptional(KEY_FILE) !== null) throw there();
     const pair = codeReview.generateDisclosureKeyPair();
     const created = new Date().toISOString().replace(/\.[0-9]{3}Z$/, 'Z');
     try {
       ws.write(KEY_FILE, Buffer.from(`# created: ${created}\n# public key: ${pair.recipient}\n${pair.identity}\n`), { exclusive: true });
     } catch (err) {
-      throw err.code === 'FILE_EXISTS' ? fail('DISCLOSURE_KEY_EXISTS', ws.dir) : err;
+      throw err.code === 'FILE_EXISTS' ? there() : err;
     }
     return { listingDir, keyFile: path.join(ws.dir, KEY_FILE), ...formsOf(keyBytes32(pair.recipient)) };
   });
@@ -68,9 +71,10 @@ export async function runKeygen({ listingDir }) {
 /**
  * The folder's key: the public half of the private half in its file, never the line that names it. The private half
  * stays in this function, but for the scrubber, which is told of it so that no output could carry it.
+ * @param {(identity: string) => void} [seen] - given the private half, for a check made here and nowhere kept
  * @returns {{ recipient: string, bytes32: string }}
  */
-export function readFolderKey(ctx, ws) {
+export function readFolderKey(ctx, ws, seen) {
   if (!ws.exists()) throw fail('DISCLOSURE_KEY_MISSING');
   const bytes = ws.readOptional(KEY_FILE);
   if (bytes === null) throw fail('DISCLOSURE_KEY_MISSING');
@@ -82,6 +86,7 @@ export function readFolderKey(ctx, ws) {
     bytes32 = keyBytes32(codeReview.disclosureRecipient(identity));
   } catch { /* said below, by a text that cannot quote the line */ }
   if (bytes32 === null) throw fail('DISCLOSURE_KEY_INVALID');
+  seen?.(identity);
   return formsOf(bytes32);
 }
 
@@ -89,7 +94,7 @@ export function readFolderKey(ctx, ws) {
  * One of the draft's files, parsed. It goes to the site, so it is read only as a regular file of this folder, never
  * through a link to one elsewhere, and never past the size a request may have: measured on the open file.
  */
-function readJson(listingDir, name, { required = false } = {}) {
+function readJson(listingDir, name, { required = false, refuse = () => {} } = {}) {
   let fd;
   let bytes;
   try {
@@ -105,6 +110,7 @@ function readJson(listingDir, name, { required = false } = {}) {
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
+  refuse(bytes, name);
   try {
     return JSON.parse(bytes.toString('utf8'));
   } catch {
@@ -119,11 +125,11 @@ const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
  * @verdikta/common, and it answers with the issues it finds.
  * @returns {{ spec: object, knownIssues?: object[], allowlist: string[], deploymentProof?: object }}
  */
-export function readDraft(listingDir) {
-  const spec = readJson(listingDir, DRAFT_FILES.spec, { required: true });
-  const knownIssues = readJson(listingDir, DRAFT_FILES.knownIssues);
-  const allowlist = readJson(listingDir, DRAFT_FILES.allowlist) ?? [];
-  const deploymentProof = readJson(listingDir, DRAFT_FILES.deploymentProof);
+export function readDraft(listingDir, refuse) {
+  const spec = readJson(listingDir, DRAFT_FILES.spec, { required: true, refuse });
+  const knownIssues = readJson(listingDir, DRAFT_FILES.knownIssues, { refuse });
+  const allowlist = readJson(listingDir, DRAFT_FILES.allowlist, { refuse }) ?? [];
+  const deploymentProof = readJson(listingDir, DRAFT_FILES.deploymentProof, { refuse });
   if (!isObject(spec) || !isObject(spec.stake)) throw fail('DRAFT_INVALID', `${DRAFT_FILES.spec} is not a draft with a stake block.`);
   if (knownIssues !== undefined && !Array.isArray(knownIssues)) throw fail('DRAFT_INVALID', `${DRAFT_FILES.knownIssues} is not a list.`);
   if (!Array.isArray(allowlist) || allowlist.some((a) => typeof a !== 'string')) throw fail('DRAFT_INVALID', `${DRAFT_FILES.allowlist} is not a list of addresses.`);
@@ -148,8 +154,14 @@ function holdDraftToKey(draft, key) {
  */
 export function heldDraft(ctx, listingDir) {
   const ws = openListingFolder(listingDir);
-  const key = readFolderKey(ctx, ws);
-  const draft = readDraft(listingDir);
+  // the draft goes to the site, and its listing is published: no file of it may hold the folder's private half
+  let refuse;
+  const key = readFolderKey(ctx, ws, (identity) => {
+    refuse = (bytes, name) => {
+      if (bytes.includes(identity)) throw fail('DRAFT_HOLDS_PRIVATE_KEY', `It is in ${name}.`);
+    };
+  });
+  const draft = readDraft(listingDir, refuse);
   holdDraftToKey(draft, key);
   return { ws, key, draft };
 }

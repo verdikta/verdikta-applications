@@ -70,7 +70,9 @@ export function listMismatches(sent, list, keyBytes32) {
   if (num(p.revealWindow) !== spec.stake.revealWindowDays * 86400) out.push('revealWindow');
   if (!sameItems(p.allowlist, sent.allowlist.map(lower), lower)) out.push('allowlist');
   if (text(p.valueAtRiskUsd) !== String(spec.stake.valueAtRiskUsd ?? 0)) out.push('valueAtRiskUsd');
-  const ids = (sent.knownIssues ?? []).map((k) => `0x${k.id.slice('sha256:'.length)}`).sort();
-  if (!Array.isArray(list.knownIssueIds) || !sameItems(list.knownIssueIds.map(lower).sort(), ids, (v) => v)) out.push('knownIssueIds');
+  // a known issue with no id to compare cannot match
+  const issues = sent.knownIssues ?? [];
+  const ids = issues.every((k) => typeof k?.id === 'string') ? issues.map((k) => `0x${k.id.slice('sha256:'.length)}`).sort() : null;
+  if (ids === null || !Array.isArray(list.knownIssueIds) || !sameItems(list.knownIssueIds.map(lower).sort(), ids, (v) => v)) out.push('knownIssueIds');
   return out;
 }

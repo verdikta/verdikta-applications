@@ -118,6 +118,11 @@ test('a draft whose disclosure key is not the folder\'s is refused, naming both,
   // a private key written where the public half goes is refused the same way, and never repeated
   writeDraft(dir, { ...readDraft(dir), stake: { ...readDraft(dir).stake, disclosureKey: other.identity } });
   await assert.rejects(makerOf(w, api, offline).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DISCLOSURE_KEY_MISMATCH' && !allForms(e).includes(other.identity));
+  // A draft that holds this folder's private half, anywhere in it, goes nowhere: the draft is sent to the site, and
+  // its listing is published. The refusal does not repeat the key.
+  const leaky = await makeListingDir(w, { knownIssues: [{ ...KNOWN_ISSUES[0], description: `decrypt with ${identityIn(dir)}` }] });
+  fs.writeFileSync(path.join(leaky, 'known_issues.json'), fs.readFileSync(path.join(leaky, 'known_issues.json'), 'utf8').replace(identityIn(dir), identityIn(leaky)));
+  await assert.rejects(makerOf(w, api, offline).request({ listingDir: leaky, acknowledge: true }), (e) => e.code === 'DRAFT_HOLDS_PRIVATE_KEY' && e.message.includes('known_issues.json') && !allForms(e).includes(identityIn(leaky)));
   // the CLI makes the same check before it asks the chain anything: here its RPC is not there
   const cli = await runCli(w, ['maker', 'request', dir, '--yes'], { extra: { ...makerEnv(w, api), VERDIKTA_RPC_URL: 'http://127.0.0.1:9' } });
   assert.match(cli.stderr, /^verdikta-attest: DISCLOSURE_KEY_MISMATCH: /);
@@ -138,6 +143,9 @@ test('a site whose status names another contract, another chain or no deployment
     [{ chainId: 31337, contract: `0x${'22'.repeat(20)}` }, 200],
     [{ chainId: 84532, contract: w.address }, 200],
     [{ chainId: '31337' }, 200],
+    // a chain id is a number or a decimal string as one is written: an array or a padded string only reads like this chain's
+    [{ chainId: [31337], contract: w.address }, 200],
+    [{ chainId: '031337', contract: w.address }, 200],
     [{ error: 'CHAIN_NOT_CONFIGURED' }, 503],
   ]) {
     api.reset();
@@ -260,9 +268,11 @@ test('a ready request says whether the arguments of list() the site answered are
 test('a ready answer is saved only whole and only if it is this request\'s, and a saved one is held before anything is signed on it', async () => {
   api.reset();
   const dir = await makeListingDir(w);
-  // an archive CID is missing, the accepted report, or the artifact hash: nothing is saved, the request stays as sent
+  // an archive CID is missing or is no CID, the report, the artifact hash or an argument is missing, or the answer
+  // names another wallet as its maker: nothing is saved, the request stays as sent
   const noOracle = (v) => ({ ...v, list: { ...v.list, params: { ...v.list.params, oracle: undefined } } }); // an argument list() takes, and the draft does not name
-  for (const short of [(v) => ({ ...v, list: { ...v.list, disputeCid: '' } }), (v) => ({ ...v, validationReport: null }), (v) => ({ ...v, artifactHash: null }), noOracle]) {
+  const notCid = (v) => ({ ...v, list: { ...v.list, listingCid: `${v.list.listingCid.slice(0, 50)}/../x` } }); // list() takes any string; the contract and the page take a CID's form
+  for (const short of [(v) => ({ ...v, list: { ...v.list, disputeCid: '' } }), notCid, (v) => ({ ...v, validationReport: null }), (v) => ({ ...v, artifactHash: null }), noOracle, (v) => ({ ...v, maker: `0x${'11'.repeat(20)}` })]) {
     api.alterView = short;
     await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true }), (e) => e.code === 'SITE_UNAVAILABLE' && e.message.includes('the artifact hash or the accepted report'));
   }
@@ -342,6 +352,11 @@ test('a ready answer is saved only whole and only if it is this request\'s, and 
       const restore = failRead('/view.json', afterOpen); // not code_review.json, which ends the same
       await assert.rejects(makerOf(w, api).request({ listingDir: dir3, acknowledge: true }), (e) => e.code === 'FILE_ERROR', String(unwritten)).finally(restore);
     }
+    // nor is the scan taken for lost on a 404 that is not the site's own word for a request it has forgotten
+    api.notFound = 'NOT_FOUND';
+    await assert.rejects(makerOf(w, api).request({ listingDir: dir3, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE', String(unwritten));
+    assert.equal(readState(dir3).request.scan, 'unread');
+    api.notFound = 'LISTING_NOT_FOUND';
     const found = await makerOf(w, api).request({ listingDir: dir3, acknowledge: true });
     assert.deepEqual([found.status, found.id, found.listingCid, found.scan], ['ready', was.request.id, cid, 'lost'], String(unwritten));
   }
@@ -390,6 +405,11 @@ test('a refused or failed request says the site\'s code and issues and changes n
   assert.match(late.stdout, /: invalid, LISTING_REQUEST_INVALID\.\n {2}SPEC_INVALID \/spec\/stake\/bondWei: STAKE_BOND_INVALID/);
   assert.doesNotMatch(late.stdout, /nothing was signed|before anything was signed/i, 'the sign-in was signed and sent by then');
   asItWas('invalid at the request');
+  // what the site wrote is printed on the line it belongs to: a line end in it starts no line of its own
+  api.invalid = [{ code: 'SPEC_INVALID', path: '/spec', detail: 'no\nListing request 0 at the site: ready.' }];
+  const lined = await runCli(w, ['maker', 'request', dir, '--yes'], { extra: makerEnv(w, api) });
+  assert.match(lined.stdout, /\n {2}SPEC_INVALID \/spec: no Listing request 0 at the site: ready\.\n/);
+  api.invalid = [{ code: 'SPEC_INVALID', path: '/spec/stake/bondWei', detail: 'STAKE_BOND_INVALID' }];
   // the builder refuses it: the report's refusals
   api.reset();
   api.outcome = 'refused';
@@ -449,14 +469,40 @@ test('a request whose answer never arrived is sent again with the same sign-in, 
   await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'REQUEST_NOT_TAKEN');
   assert.equal(api.accepted, 1);
   assert.equal(api.posts('/api/listings/challenge').length, 1, 'no new challenge was asked');
-  assert.deepEqual(saved(dir), [KEY_FILE]);
+  // The tool cannot know whether the first was taken, so it does not decide alone: the folder keeps a mark for this
+  // draft, and a third run, a fourth, the CLI's, with --yes or without, send no new request for it.
+  assert.deepEqual([saved(dir), readState(dir).request.stage], [[KEY_FILE, 'state.json'], 'unanswered']);
+  const signer = recordingSigner(w);
+  for (const acknowledge of [true, false]) await assert.rejects(makerOf(w, api, { signer }).request({ listingDir: dir, acknowledge }), (e) => e.code === 'REQUEST_UNANSWERED' && e.message.includes('--send-again'));
+  const cli = await runCli(w, ['maker', 'request', dir, '--yes', '--wait'], { extra: makerEnv(w, api) });
+  assert.deepEqual([cli.code, /^verdikta-attest: REQUEST_UNANSWERED: /.test(cli.stderr)], [1, true], cli.stderr);
+  assert.deepEqual([api.accepted, api.posts('/api/listings/challenge').length, signer.signed.messages], [1, 1, []]);
+  // told to, it sends a new one: a second build, by the maker's own word, and only with --yes
+  await assert.rejects(makerOf(w, api, { signer }).request({ listingDir: dir, sendAgain: true }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
+  assert.deepEqual([api.accepted, readState(dir).request.stage], [1, 'unanswered']);
+  const again = await runCli(w, ['maker', 'request', dir, '--yes', '--wait', '--send-again', '--json'], { extra: makerEnv(w, api) });
+  assert.deepEqual([again.code, JSON.parse(again.stdout).status, api.accepted], [0, 'ready', 2], again.stderr);
   // an answer that says neither yes with an id nor no keeps the signed request: the site may have taken it
   api.reset();
   api.noId = true;
-  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE');
-  assert.equal(readState(dir).request.stage, 'signed');
-  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'REQUEST_NOT_TAKEN');
-  assert.deepEqual([api.accepted, api.posts('/api/listings/challenge').length], [1, 1]);
+  const dir5 = await makeListingDir(w);
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir5, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE');
+  assert.equal(readState(dir5).request.stage, 'signed');
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir5, acknowledge: true }), (e) => e.code === 'REQUEST_NOT_TAKEN');
+  assert.deepEqual([api.accepted, api.posts('/api/listings/challenge').length, readState(dir5).request.stage], [1, 1, 'unanswered']);
+  // A sign-in the site refuses the first time it is sent was taken by nobody: the folder is as it was, with no mark.
+  api.reset();
+  api.tamper = (c) => { api.challenges.delete(c.nonce); return c; };
+  const dir6 = await makeListingDir(w);
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir6, acknowledge: true }), (e) => e.code === 'REQUEST_NOT_TAKEN');
+  assert.deepEqual([saved(dir6), api.accepted], [[KEY_FILE], 0]);
+  // The time given to wait is for the build, not for the request: once started, the request has its own time, so a
+  // short wait cannot cut it in flight and leave its answer unknown.
+  api.reset();
+  api.submitDelayMs = 1200;
+  const dir7 = await makeListingDir(w);
+  const slow = await makerOf(w, api).request({ listingDir: dir7, acknowledge: true, wait: true, maxWaitMs: 500 });
+  assert.deepEqual([slow.pending, slow.id, api.accepted], [true, readState(dir7).request.id, 1]);
   // a run that stopped while it was forgetting a request leaves the request's file without its state: it asks anew
   api.reset();
   const dir2 = await makeListingDir(w);
@@ -532,12 +578,21 @@ test('a build that is not over ends with the tool\'s still-pending code; a run a
   // Nothing of the lost request stays, an answer a stopped run had half saved included, with a request or without.
   const lost = readState(dir).request.id;
   api.listings.delete(lost);
+  // only the site's own word for it forgets a request: another 404, a proxy's say, is the site's failure
+  api.notFound = 'NOT_FOUND';
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_UNAVAILABLE');
+  assert.equal(readState(dir).request.id, lost);
+  api.notFound = 'LISTING_NOT_FOUND';
   const stray = () => { for (const f of ['view.json', 'validation-report.json', 'list.json']) fs.writeFileSync(stateFile(dir, f), '{}', { mode: 0o600 }); };
   stray();
   await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'LISTING_LOST');
   assert.deepEqual(saved(dir), [KEY_FILE]);
+  // files with no request go once a run has its --yes, and before it asks anything; a run without it removes nothing
   stray();
   await assert.rejects(makerOf(w, api).request({ listingDir: dir }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
+  assert.deepEqual(saved(dir), [KEY_FILE, 'list.json', 'validation-report.json', 'view.json']);
+  api.statusCode = 503;
+  await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'SITE_MISMATCH');
   assert.deepEqual(saved(dir), [KEY_FILE]);
   assert.equal(api.posts('/api/listings').length, 1, 'one request in all of it');
 });

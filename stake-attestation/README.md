@@ -1573,6 +1573,7 @@ verdikta-attest maker keygen ./listing                  # the disclosure key pai
 # write ./listing/code_review.json: the draft, with the age recipient keygen printed as stake.disclosureKey
 verdikta-attest maker request ./listing                 # what it would sign and send; nothing is signed or sent
 verdikta-attest maker request ./listing --yes --wait    # sign in, send, follow the build; exit 4 while it runs: run it again
+verdikta-attest maker request ./listing --yes --send-again   # only after REQUEST_UNANSWERED: a new request, a second build
 ```
 
 **The listing folder.** The maker writes the draft in it: `code_review.json` (what the listing API takes as `spec`) and,
@@ -1582,7 +1583,9 @@ signature is not the tool's). The tool keeps its own files in `./listing/.verdik
 0600, as a claim folder's are kept (`src/workspace.js`): `disclosure-key.txt`, `state.json` (the request's id and
 stage), `request.json`, `view.json` (the site's answer), `validation-report.json`, `list.json` (the arguments of
 `list()`) and `scan.json`. Back that folder up: the private half of the disclosure key is
-in it and nowhere else, and without it no proof a hunter discloses to the listing can be read.
+in it and nowhere else, and without it no proof a hunter discloses to the listing can be read. In that folder it is in
+`disclosure-key.txt`; while that file is written the same bytes have a temporary name beside it, with the same mode,
+which a run killed just then can leave behind and the tool's next run in the folder removes.
 
 **One folder holds one listing.** Once a folder has a request, under way or ready, a changed draft is refused there
 (`DRAFT_CHANGED`), and nothing replaces it; a refusal leaves the folder as it was, and it can ask again. A new version of the code, a fix to roll the stake forward to among them, is a new listing folder with its
@@ -1598,11 +1601,14 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
 - **`maker keygen`** makes the pair with `@verdikta/common`'s `generateDisclosureKeyPair` and writes it in `age-keygen`'s
   format, for its owner alone. A key that is there is never replaced (the file is made with a hard link, which fails
   where a rename would overwrite), and a key file someone else can read is refused, not repaired. The private half is
-  never printed and never in `--json`, an error or another file; the public half is printed in both its forms.
+  never printed and never in `--json`, an error or another file; the public half is printed in both its forms, by
+  `DISCLOSURE_KEY_EXISTS` too, so nobody has to open the key file to get it.
 - **`maker request`** refuses a draft whose `stake.disclosureKey` is not the folder's key, naming both, before any network
   call (the CLI too, before it asks the RPC anything). A draft file that is a link, or larger than a request may be, is
-  not read. Without `--yes` it says what it would sign and send, and exits 3. With it:
-  1. The site's `GET /api/status` must name the chain and the contract the tool is set to (`SITE_MISMATCH`).
+  not read, and a draft with the folder's private half anywhere in its bytes is refused without repeating it
+  (`DRAFT_HOLDS_PRIVATE_KEY`). Without `--yes` it says what it would sign and send, exits 3 and removes nothing. With it:
+  1. The site's `GET /api/status` must name the chain and the contract the tool is set to (`SITE_MISMATCH`); the chain
+     id is taken as a number or as its decimal digits.
   2. It asks `POST /api/listings/challenge` and builds the sign-in message itself with the shared package's
      `authMessageText`: the action `list-version`, the resource `list-request:<the SHA-256 of the request it is about to
      send>`, its own address, and the challenge's nonce and times, once each has its form and the times are those of a
@@ -1613,14 +1619,19 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      up to `--max-wait-ms` (15 minutes at most, the whole run's time, the chain's first answers included: every call to
      the site has what is left of it, and a look whose wait does not fit is not started); a build not over is exit 4,
      and a run again goes on from the saved id. A wait that runs out once the listing is ready leaves the scan unread
-     for the next run. A run that got no usable answer sends the
-     same bytes with the same sign-in, which the site takes once: if it took them the first time, the tool says
-     `REQUEST_NOT_TAKEN` and sends nothing new in that run. Only a definite no (a 4xx) forgets the signed request; any
-     other answer with no id, a 5xx among them, is said with the site's code, if it gave one.
+     for the next run. The wait is for the build: the request itself, once started, has its own time and is not cut
+     by it. A run that got no usable answer sends the same bytes with the same sign-in, which the site takes once. If
+     the site then refuses that sign-in (`REQUEST_NOT_TAKEN`), it may have taken the request the first time, and the
+     tool cannot know: the folder keeps a mark for the draft, and `request` is `REQUEST_UNANSWERED` from then on. It
+     never sends a second request for the same draft unless it is told to after a request whose answer was lost:
+     `--send-again`, which is a second build. Only a definite no forgets the signed request (a 4xx; a sign-in refused
+     the first time it is sent is one); any other answer with no id, a 5xx among them, is said with the site's code,
+     if it gave one. A request, or its scan, is taken as forgotten by the site only on a 404 that says
+     `LISTING_NOT_FOUND`.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
      (`read-scan` on `listing:<id>`, held the same way) and saves it. An answer is saved only whole (arguments
-     `list()` takes, every one, by the contract's own encoding of the call; both archive CIDs, the artifact hash and
-     the accepted report) and only if it names this request's id; any other leaves the request as it was. The scan is
+     `list()` takes, every one, by the contract's own encoding of the call; both archive CIDs, in a CID's form; the
+     artifact hash and the accepted report; this wallet as its maker) and only if it names this request's id; any other leaves the request as it was. The scan is
      saved, with its request's id, only if it is this request's, is over (`done` or `error`) and is a document with
      its outcome and findings, or the error, with its code, that says why there is none. It ran only if the site says
      `done` and its document says `ok`: any other is said as failed (`scanStatus`, `scanError`), never as one that

@@ -9,13 +9,17 @@
 //   - The signed request is saved before it is sent, and its id as soon as the site answers. A run again sends those
 //     same bytes with that same sign-in, which the site takes once, or goes on from the saved id: one signature
 //     never starts two builds, and a draft with a request under way or ready gets no second one. The signed request
-//     is forgotten only on a definite no (a 4xx): any other answer may mean the site took it.
+//     is forgotten only on a definite no (a 4xx): any other answer may mean the site took it. And when the site
+//     refuses a sign-in that was sent before with no answer, it may have taken the request then: the folder keeps a
+//     mark, and no other request goes out for that draft unless the run is told to (--send-again).
 //   - A request the site refuses, or a build that fails, is said by the site's code and issues, and the folder is as
 //     it was before it asked: no request and no state file, so it can request again once the draft is changed.
 //   - One folder holds one listing: while a request is saved, under way or ready, a changed draft is refused, so no
 //     request of another draft can replace it or take its files with it.
 //
 // The baseline scan is the maker's alone: the site hands it out for a second sign-in, read-scan, held the same way.
+import { isCidShaped } from '@verdikta/stake-attestation-shared/execution-evidence';
+
 import { within } from '../context.js';
 import { fail } from '../errors.js';
 import { heldDraft, listDiffers, loadListingState, readBytes, readSaved, requestBody, requestDigest, saveJson } from './folder.js';
@@ -43,7 +47,7 @@ function whole(ctx, view, maker) {
   } catch {
     return false;
   }
-  return view.list.listingCid !== '' && view.list.disputeCid !== '' && HASH.test(text(view.artifactHash))
+  return isCidShaped(view.list.listingCid) && isCidShaped(view.list.disputeCid) && HASH.test(text(view.artifactHash))
     && view.validationReport?.status === 'accepted' && text(view.maker).toLowerCase() === maker.toLowerCase();
 }
 
@@ -78,7 +82,7 @@ const requestNotice = (ctx, body, key) => [
   'It signs a sign-in message for this request with the wallet, and a second one to read the baseline scan. A sign-in message is not a transaction: it costs nothing and moves no funds. Nothing goes to the chain.',
 ].join('\n');
 
-export async function runRequest(ctx, { listingDir, acknowledge = false, wait = false, maxWaitMs = REQUEST_WAIT_MAX_MS }) {
+export async function runRequest(ctx, { listingDir, acknowledge = false, wait = false, maxWaitMs = REQUEST_WAIT_MAX_MS, sendAgain = false }) {
   // with `wait`, the time given is the whole run's, from here: the chain's answers are part of it
   const until = ctx.now() + Math.min(REQUEST_WAIT_MAX_MS, maxWaitMs);
   const maker = await ctx.hunterAddress();
@@ -105,8 +109,10 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     let req = state.request;
     if (req && req.site !== ctx.site) throw fail('STATE_MISMATCH', `Its request was sent to ${req.site}.`);
     if (req && req.digest !== digest) throw fail('DRAFT_CHANGED');
-    // files with no request are what such a stop left: they go before this folder asks, or says, anything
-    if (!req) for (const name of ANSWER_FILES) ws.remove(name);
+    // A request for this draft whose answer was lost, and whose sign-in the site then refused, may have been taken:
+    // the tool cannot know, so it sends no other for the draft unless it is told to (--send-again).
+    const unanswered = req?.stage === 'unanswered';
+    if (unanswered && sendAgain !== true) throw fail('REQUEST_UNANSWERED');
     let last = 'pending'; // the build's status as the site last gave it
     const result = (status, extra = {}) => ({ id: req?.id ?? null, site: ctx.site, maker, status: text(status), pending: false, ...extra });
     /**
@@ -173,26 +179,37 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       if (req.scan !== 'unread') return done();
     }
     if (!acknowledge) {
-      ctx.notice(req?.stage === 'ready' ? 'The listing is ready and saved. Its baseline scan is not read yet: that takes a sign-in message signed with the wallet, which costs nothing and moves no funds.' : requestNotice(ctx, body, key));
+      ctx.notice(req?.stage === 'ready' ? 'The listing is ready and saved. Its baseline scan is not read yet: that takes a sign-in message signed with the wallet, which costs nothing and moves no funds.' : `${requestNotice(ctx, body, key)}${unanswered ? '\nAn earlier request for this draft may have been taken: this one would be a second build.' : ''}`);
       throw fail('NEEDS_ACKNOWLEDGEMENT');
     }
+    // Only a run with its --yes removes anything: files with no request, which a stop while one was forgotten left,
+    // and the mark of a request that went unanswered, once the run is told to send another.
+    if (unanswered) forget();
+    else if (!req) for (const name of ANSWER_FILES) ws.remove(name);
+    if (unanswered) req = null;
     /**
      * A call to the site. With `wait`, the time given is the whole run's: no call is started once it is over, and each
      * has what is left of it. `expired` on its error says the end of that time cut it short, which is the wait running
-     * out; a call over its own time, or failing, is the site's.
+     * out; a call over its own time, or failing, is the site's. A call with `own` time is never cut short by the wait:
+     * the request itself, whose answer must not be lost to a clock.
      */
     /** Throws once the time given is over: before each call, and just before the wallet signs anything. */
     const inTime = () => {
       if (wait && ctx.now() >= until) throw Object.assign(fail('SITE_UNAVAILABLE', 'The time given to wait is over.'), { expired: true });
     };
-    const call = async (name, o = {}, via = siteCall) => {
+    const call = async (name, o = {}, via = siteCall, own = false) => {
       inTime();
       const left = until - ctx.now();
       try {
-        return await via(ctx, name, { ...o, ...(wait ? { timeoutMs: left } : {}) });
+        return await via(ctx, name, { ...o, ...(wait && !own ? { timeoutMs: left } : {}) });
       } catch (err) {
-        throw Object.assign(err, { expired: wait && err.timedOut === true && left < CALL_TIMEOUT_MS });
+        throw Object.assign(err, { expired: wait && !own && err.timedOut === true && left < CALL_TIMEOUT_MS });
       }
+    };
+    /** A 404 that is the site's own word for a request it no longer has; any other 404 is the site's failure. */
+    const gone = (answer) => {
+      if (answer.status === 404 && answer.json.error !== 'LISTING_NOT_FOUND') throw fail('SITE_UNAVAILABLE', `It answered 404, ${codeOf(answer.json.error)}, which is not its word for a request it has forgotten.`);
+      return answer.status === 404;
     };
     // Every run that goes on from here signs or sends something: first, the site is this deployment's.
     try {
@@ -217,7 +234,10 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       // the request the wallet signed for: the draft's digest is the saved one's, so this body is those bytes, with
       // or without the file that recorded them, and the sign-in is the saved one, never a new one
       if (readBytes(ws, 'request.json') === null) saveJson(ws, 'request.json', body);
-      const sent = await call('submit', { body: { ...body, auth: req.auth } });
+      // that it may have reached the site is saved before it goes: a no to a sign-in never sent before is a plain no
+      const first = req.tried !== true;
+      if (first) save(req = { ...req, tried: true });
+      const sent = await call('submit', { body: { ...body, auth: req.auth } }, siteCall, true);
       if (sent.status === 202 && ID.test(text(sent.json.id))) {
         last = text(sent.json.status) || last;
         save(req = { digest, site: req.site, stage: 'sent', id: sent.json.id });
@@ -225,8 +245,12 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       } else if (sent.status >= 400 && sent.status < 500) {
         // a definite no: the draft is refused, the sign-in is spent, or the site takes no request now
         if (sent.status === 400) return invalid(sent);
+        const refused = sent.status === 401 || sent.status === 403;
         forget();
-        if (sent.status === 401 || sent.status === 403) throw fail('REQUEST_NOT_TAKEN');
+        if (refused && first) throw fail('REQUEST_NOT_TAKEN', 'It was sent this once, so no request was taken: run request again to send a new one.');
+        // sent before, with no answer: the site may have taken it then. The folder keeps a mark of that for this draft.
+        if (refused) save(req = { digest, site: ctx.site, stage: 'unanswered' });
+        if (refused) throw fail('REQUEST_NOT_TAKEN', 'It was sent before, and its answer never reached this folder: if the site took it then, that build cannot be followed from here. The folder keeps a mark of this, and request sends another for this draft only with --send-again.');
         throw fail('SITE_REFUSED', `${codeOf(sent.json.error, `HTTP ${sent.status}`)}. Nothing was built: run request again.`);
       } else {
         // neither a yes with an id nor a no: the site may have taken it, so the signed request stays saved
@@ -247,7 +271,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
           if (err.expired) return result(last, { pending: true });
           throw err;
         }
-        if (got.status === 404) {
+        if (gone(got)) {
           forget();
           throw fail('LISTING_LOST', `Request ${req.id}.`);
         }
@@ -289,7 +313,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
         if (!err.expired) throw err;
       }
       if (!asked || (asked.status === 200 && !got)) return done();
-      if (asked.status === 404) {
+      if (gone(asked)) {
         // the site forgot the request (it keeps them in memory): the listing is saved here, and its scan is gone
         save(req = { ...req, scan: 'lost' });
         return done();

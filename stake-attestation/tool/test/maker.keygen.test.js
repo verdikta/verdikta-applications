@@ -68,6 +68,9 @@ test('maker keygen refuses to replace a key that is there, and never widens or r
   assert.equal(again.code, 1);
   assert.match(again.stderr, /^verdikta-attest: DISCLOSURE_KEY_EXISTS: /);
   assert.equal(again.stdout, '');
+  // it says the public half of the key that is there, in both forms, so that nobody has to open the file for it
+  const recipient = /^# public key: (age1[0-9a-z]+)$/m.exec(before.toString())[1];
+  assert.ok(again.stderr.includes(recipient) && again.stderr.includes(disclosureBytes32Of(recipient)) && !again.stderr.includes(identityIn(dir)), again.stderr.replace(identityIn(dir), '…'));
   assert.ok(fs.readFileSync(stateFile(dir, KEY_FILE)).equals(before), 'the key is the one that was there');
   assert.equal(mode(stateFile(dir, KEY_FILE)), 0o600);
   // a key file someone else can read is refused as it is: its mode is left alone, and no second key is made

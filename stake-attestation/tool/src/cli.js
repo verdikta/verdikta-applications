@@ -37,7 +37,7 @@ export const TAKES = Object.freeze({
   status: { flags: ['--wait'], values: ['--max-wait-ms'] },
   claim: { flags: ['--waive-appeal'], values: [] },
   appeal: { flags: ['--yes'], values: [] },
-  maker: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--site'] },
+  maker: { flags: ['--yes', '--wait', '--send-again'], values: ['--max-wait-ms', '--site'] },
 });
 
 /**
@@ -46,7 +46,7 @@ export const TAKES = Object.freeze({
  */
 export const MAKER_VERBS = Object.freeze({
   keygen: { flags: [], values: [] },
-  request: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--site'] },
+  request: { flags: ['--yes', '--wait', '--send-again'], values: ['--max-wait-ms', '--site'] },
 });
 
 function usageError(text) {
@@ -285,7 +285,9 @@ function printKeygen(out, r) {
   out(`The private half is in ${r.keyFile}, a file only you can read. It was not printed, and it is nowhere else: back up ${LISTING_STATE_DIR}, since without it no proof disclosed to the listing can be read.`);
 }
 
-function printRequest(out, r) {
+function printRequest(print, r) {
+  // what the site wrote is printed on the line it belongs to: a line end in it starts no line of its own
+  const out = (line) => print(line.replace(/\s*[\n\t]+\s*/g, ' '));
   out(`Listing request${r.id ? ` ${r.id}` : ''} at ${r.site}: ${r.status}${r.code ? `, ${r.code}` : ''}.`);
   if (r.pending) {
     out('The build is not over. Run the same command again: it goes on from the saved id, and sends no second request.');
@@ -445,7 +447,7 @@ async function dispatch(verb, args, io, env, write) {
     }
     case 'maker': {
       const [sub, listingDir] = positional;
-      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'] };
+      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--send-again': options['--send-again'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'] };
       const verbs = Object.keys(MAKER_VERBS);
       if (!Object.hasOwn(MAKER_VERBS, sub ?? '')) throw usageError(`maker needs a verb: ${verbs.slice(0, -1).join(', ')} or ${verbs.at(-1)}`);
       for (const name of Object.keys(given)) {
@@ -468,7 +470,7 @@ async function dispatch(verb, args, io, env, write) {
       const started = Date.now();
       const limit = Math.min(REQUEST_WAIT_MAX_MS, given['--max-wait-ms'] === undefined ? REQUEST_WAIT_MAX_MS : Number(given['--max-wait-ms']));
       const maker = createMaker({ ...shared, ...(await walletOptions(wait ? limit : undefined)), site });
-      const r = await maker.request({ listingDir, acknowledge: given['--yes'] === true, wait, maxWaitMs: Math.max(0, limit - (Date.now() - started)) });
+      const r = await maker.request({ listingDir, acknowledge: given['--yes'] === true, wait, sendAgain: given['--send-again'] === true, maxWaitMs: Math.max(0, limit - (Date.now() - started)) });
       if (json) write(io.stdout, asJson(r));
       else printRequest(out, r);
       // a build that is not over is the tool's "still pending"; a draft or a build the site refused is a refusal

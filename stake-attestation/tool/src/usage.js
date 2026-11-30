@@ -65,14 +65,15 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      address or another), its transaction and block, and what its Settled event paid and left owed
   appeal <claim-dir|claim-id> [--yes]
                      pays the live dispute fee for one round of the dispute panel; prints it, and sends only with --yes
-  maker <verb> <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--site <url>]
-                     a maker's verbs, each with the options of its own line here and no other:
+  maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--max-wait-ms <n>] [--site <url>]
+                     a maker's verbs. Another verb's option is a usage error; of the options every command
+                     takes (below), keygen reads only --json, since it needs no wallet, chain or site:
                        maker keygen <listing-dir>
                      makes the folder's disclosure key pair. The private half goes to a file only you can read,
                      <listing-dir>/.verdikta-listing/disclosure-key.txt, in age-keygen's format; it is never printed
                      and never replaced. It prints the public half in both its forms: put the age form (age1…) in
                      the draft, as stake.disclosureKey
-                       maker request <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--site <url>]
+                       maker request <listing-dir> [--yes] [--wait] [--send-again] [--max-wait-ms <n>] [--site <url>]
                      asks the site to build and sign a listing of the draft. A draft whose disclosure key is not
                      the folder's is refused. Without --yes it prints what it would sign and send, and stops. With
                      it: the site must name this chain and contract, the wallet signs only a sign-in message this
@@ -83,7 +84,9 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      --wait follows the build for up to --max-wait-ms (15 minutes at most; it is the whole run's
                      time, the chain's first answers included); a build not over yet is exit 4, and a run again
                      goes on from the saved id. A refused or failed request is said by the site's code and issues,
-                     exit 1, and the folder can ask again
+                     exit 1, and the folder can ask again. If a request's answer never arrived and the site
+                     then refuses its sign-in, the site may have taken it: the folder keeps a mark, and request
+                     sends another for that draft, a second build, only with --send-again
 
 A claim folder holds finding.json, report.md, poc.patch and optionally fix.patch. commit keeps its
 files in <claim-dir>/.verdikta-claim/: back that folder up, since losing its keys forfeits the bond.
@@ -94,8 +97,8 @@ deployment_proof.json when the listing has them. The maker's verbs keep their fi
 <listing-dir>/.verdikta-listing/: the disclosure key, the request and the site's answer, the report,
 the scan and the arguments of list(). Back that folder up: the private half of the disclosure key is
 in it and nowhere else, and without it no proof a hunter discloses to the listing can be read. A
-maker's run that stops can be run again too: it goes on from the folder, and sends no second request
-for a draft whose request is under way or ready.
+maker's run that stops can be run again too: it goes on from the folder, and never sends a second
+request for the same draft unless it is told to after a request whose answer was lost.
 
 One folder holds one listing: once it has a request, under way or ready, a changed draft is refused
 there. A new version of the code is a new listing folder, with its own draft and a key of its own

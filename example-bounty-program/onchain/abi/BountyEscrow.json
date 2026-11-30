@@ -495,175 +495,6 @@
     "type": "fallback"
   },
   {
-    "inputs": [],
-    "name": "ADDENDUM",
-    "outputs": [
-      {
-        "internalType": "string",
-        "name": "",
-        "type": "string"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "INLINE_REFUND_GAS_LIMIT",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "MAX_ACTIVE_EVALUATIONS",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "MAX_ALPHA",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "MAX_CID_LENGTH",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "MAX_FEE_SCALING_FACTOR",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "MAX_ROUNDS",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "MAX_SUBMISSIONS_PER_BOUNTY",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "MIN_CID_LENGTH",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "PAYOUT_GAS_LIMIT",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "RERUN_WINDOW",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "SCORE_DIVISOR",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [],
-    "name": "SCORE_SCALE",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
     "inputs": [
       {
         "internalType": "uint256",
@@ -690,172 +521,6 @@
         "internalType": "contract IVerdiktaAggregator",
         "name": "",
         "type": "address"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "name": "bounties",
-    "outputs": [
-      {
-        "internalType": "address",
-        "name": "creator",
-        "type": "address"
-      },
-      {
-        "internalType": "string",
-        "name": "evaluationCid",
-        "type": "string"
-      },
-      {
-        "internalType": "uint64",
-        "name": "requestedClass",
-        "type": "uint64"
-      },
-      {
-        "internalType": "uint8",
-        "name": "threshold",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint128",
-        "name": "payoutWei",
-        "type": "uint128"
-      },
-      {
-        "internalType": "uint64",
-        "name": "createdAt",
-        "type": "uint64"
-      },
-      {
-        "internalType": "uint64",
-        "name": "submissionDeadline",
-        "type": "uint64"
-      },
-      {
-        "internalType": "enum BountyEscrow.BountyStatus",
-        "name": "status",
-        "type": "uint8"
-      },
-      {
-        "internalType": "address",
-        "name": "winner",
-        "type": "address"
-      },
-      {
-        "internalType": "uint64",
-        "name": "submissions",
-        "type": "uint64"
-      },
-      {
-        "internalType": "address",
-        "name": "targetHunter",
-        "type": "address"
-      },
-      {
-        "internalType": "uint128",
-        "name": "creatorDeterminationPayment",
-        "type": "uint128"
-      },
-      {
-        "internalType": "uint128",
-        "name": "arbiterDeterminationPayment",
-        "type": "uint128"
-      },
-      {
-        "internalType": "uint64",
-        "name": "creatorAssessmentWindowSize",
-        "type": "uint64"
-      },
-      {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "maxOracleFee",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "alpha",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "estimatedBaseCost",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "maxFeeBasedScaling",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "minOracleFee",
-            "type": "uint256"
-          },
-          {
-            "internalType": "bool",
-            "name": "withBeacons",
-            "type": "bool"
-          }
-        ],
-        "internalType": "struct BountyEscrow.OracleParams",
-        "name": "oracle",
-        "type": "tuple"
-      },
-      {
-        "internalType": "uint8",
-        "name": "juryK",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "juryM",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "juryN",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "juryP",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint40",
-        "name": "juryTimeout",
-        "type": "uint40"
-      },
-      {
-        "internalType": "uint8",
-        "name": "quota",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "forfeitLine",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint128",
-        "name": "bond",
-        "type": "uint128"
-      },
-      {
-        "internalType": "uint8",
-        "name": "outcomes",
-        "type": "uint8"
       }
     ],
     "stateMutability": "view",
@@ -1639,110 +1304,6 @@
     "type": "function"
   },
   {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "",
-        "type": "uint256"
-      }
-    ],
-    "name": "subs",
-    "outputs": [
-      {
-        "internalType": "address",
-        "name": "hunter",
-        "type": "address"
-      },
-      {
-        "internalType": "string",
-        "name": "hunterCid",
-        "type": "string"
-      },
-      {
-        "internalType": "address",
-        "name": "evalWallet",
-        "type": "address"
-      },
-      {
-        "internalType": "bytes32",
-        "name": "verdiktaAggId",
-        "type": "bytes32"
-      },
-      {
-        "internalType": "enum BountyEscrow.SubmissionStatus",
-        "name": "status",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "acceptance",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "rejection",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint64",
-        "name": "submittedAt",
-        "type": "uint64"
-      },
-      {
-        "internalType": "uint64",
-        "name": "finalizedAt",
-        "type": "uint64"
-      },
-      {
-        "internalType": "uint96",
-        "name": "ethMaxBudget",
-        "type": "uint96"
-      },
-      {
-        "internalType": "uint64",
-        "name": "creatorWindowEnd",
-        "type": "uint64"
-      },
-      {
-        "internalType": "address",
-        "name": "funder",
-        "type": "address"
-      },
-      {
-        "internalType": "address",
-        "name": "bondFunder",
-        "type": "address"
-      },
-      {
-        "internalType": "uint96",
-        "name": "bondHeld",
-        "type": "uint96"
-      },
-      {
-        "internalType": "uint64",
-        "name": "rerunDeadline",
-        "type": "uint64"
-      },
-      {
-        "internalType": "uint8",
-        "name": "rounds",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "passCount",
-        "type": "uint8"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
     "inputs": [],
     "name": "walletImplementation",
     "outputs": [
@@ -1787,12 +1348,347 @@
   },
   {
     "inputs": [],
+    "name": "ADDENDUM",
+    "outputs": [
+      {
+        "internalType": "string",
+        "name": "",
+        "type": "string"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "INLINE_REFUND_GAS_LIMIT",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_ACTIVE_EVALUATIONS",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_ALPHA",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "MAX_BATCH",
     "outputs": [
       {
         "internalType": "uint256",
         "name": "",
         "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_CID_LENGTH",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_FEE_SCALING_FACTOR",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_ROUNDS",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MAX_SUBMISSIONS_PER_BOUNTY",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "MIN_CID_LENGTH",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "PAYOUT_GAS_LIMIT",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "RERUN_WINDOW",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "SCORE_DIVISOR",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "SCORE_SCALE",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "bountyId",
+        "type": "uint256"
+      }
+    ],
+    "name": "bounties",
+    "outputs": [
+      {
+        "internalType": "address",
+        "name": "creator",
+        "type": "address"
+      },
+      {
+        "internalType": "string",
+        "name": "evaluationCid",
+        "type": "string"
+      },
+      {
+        "internalType": "uint64",
+        "name": "requestedClass",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint8",
+        "name": "threshold",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint128",
+        "name": "payoutWei",
+        "type": "uint128"
+      },
+      {
+        "internalType": "uint64",
+        "name": "createdAt",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint64",
+        "name": "submissionDeadline",
+        "type": "uint64"
+      },
+      {
+        "internalType": "enum BountyEscrow.BountyStatus",
+        "name": "status",
+        "type": "uint8"
+      },
+      {
+        "internalType": "address",
+        "name": "winner",
+        "type": "address"
+      },
+      {
+        "internalType": "uint64",
+        "name": "submissions",
+        "type": "uint64"
+      },
+      {
+        "internalType": "address",
+        "name": "targetHunter",
+        "type": "address"
+      },
+      {
+        "internalType": "uint128",
+        "name": "creatorDeterminationPayment",
+        "type": "uint128"
+      },
+      {
+        "internalType": "uint128",
+        "name": "arbiterDeterminationPayment",
+        "type": "uint128"
+      },
+      {
+        "internalType": "uint64",
+        "name": "creatorAssessmentWindowSize",
+        "type": "uint64"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "maxOracleFee",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "alpha",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "estimatedBaseCost",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "maxFeeBasedScaling",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "minOracleFee",
+            "type": "uint256"
+          },
+          {
+            "internalType": "bool",
+            "name": "withBeacons",
+            "type": "bool"
+          }
+        ],
+        "internalType": "struct BountyEscrow.OracleParams",
+        "name": "oracle",
+        "type": "tuple"
+      },
+      {
+        "internalType": "uint8",
+        "name": "juryK",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "juryM",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "juryN",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "juryP",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint40",
+        "name": "juryTimeout",
+        "type": "uint40"
+      },
+      {
+        "internalType": "uint8",
+        "name": "quota",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "forfeitLine",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint128",
+        "name": "bond",
+        "type": "uint128"
+      },
+      {
+        "internalType": "uint8",
+        "name": "outcomes",
+        "type": "uint8"
       }
     ],
     "stateMutability": "view",
@@ -2407,6 +2303,110 @@
         "internalType": "uint256",
         "name": "",
         "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "bountyId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "submissionId",
+        "type": "uint256"
+      }
+    ],
+    "name": "subs",
+    "outputs": [
+      {
+        "internalType": "address",
+        "name": "hunter",
+        "type": "address"
+      },
+      {
+        "internalType": "string",
+        "name": "hunterCid",
+        "type": "string"
+      },
+      {
+        "internalType": "address",
+        "name": "evalWallet",
+        "type": "address"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "verdiktaAggId",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "enum BountyEscrow.SubmissionStatus",
+        "name": "status",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "acceptance",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "rejection",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint64",
+        "name": "submittedAt",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint64",
+        "name": "finalizedAt",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint96",
+        "name": "ethMaxBudget",
+        "type": "uint96"
+      },
+      {
+        "internalType": "uint64",
+        "name": "creatorWindowEnd",
+        "type": "uint64"
+      },
+      {
+        "internalType": "address",
+        "name": "funder",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "bondFunder",
+        "type": "address"
+      },
+      {
+        "internalType": "uint96",
+        "name": "bondHeld",
+        "type": "uint96"
+      },
+      {
+        "internalType": "uint64",
+        "name": "rerunDeadline",
+        "type": "uint64"
+      },
+      {
+        "internalType": "uint8",
+        "name": "rounds",
+        "type": "uint8"
+      },
+      {
+        "internalType": "uint8",
+        "name": "passCount",
+        "type": "uint8"
       }
     ],
     "stateMutability": "view",

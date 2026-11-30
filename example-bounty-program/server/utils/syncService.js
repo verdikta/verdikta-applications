@@ -1623,7 +1623,8 @@ class SyncService {
 
           // Why it failed, when the escrow says so in place of justification CIDs (v2): a round with
           // no result that could not re-run, or a re-run that was not taken in its window.
-          if (!passed && (justificationCids === 'NO_RESULT' || justificationCids === 'RERUN_EXPIRED')) {
+          // WORK_UNAVAILABLE: half of the jury declined, all blaming the hunter's work alike (final).
+          if (!passed && ['NO_RESULT', 'RERUN_EXPIRED', 'WORK_UNAVAILABLE'].includes(justificationCids)) {
             sub.failureReason = justificationCids;
             delete sub.justificationCids;
           }

@@ -21,6 +21,7 @@ const {
 } = require('./arbiterStatus');
 const {
   PHASE, PHASE_NAMES, QCODE_NAMES, SKIP_REASONS, decodeSlotFlags, mPlus, describeRound, slotOutcome,
+  DECLINE_BLAME, DECLINE_MODES,
 } = require('./roundModel');
 const GasReceiptStore = require('./gasReceiptStore');
 
@@ -224,6 +225,9 @@ const AGG_EVENT_ABI = [
   // an eighth of the arbiter pool, paid at a draw to a random registered arbiter's payee
   "event PoolPayment(bytes32 indexed aggRequestId, address indexed payee, uint256 amount)",
   "event SlotSkipped(bytes32 indexed aggRequestId, uint256 pollIndex, uint8 reason)",
+  // a seat that cannot evaluate declines; half of the K seats declining alike ends the round
+  "event Declined(bytes32 indexed aggRequestId, uint256 pollIndex, uint8 blame, uint16 mode)",
+  "event DeclineQuorum(bytes32 indexed aggRequestId, uint8 blame, uint16 mode)",
 ];
 // The arbiter pool is the aggregator's ledger entry ethOwed(address(0)): the
 // forfeits are RequesterRefunded with requester = address(0), and RoundCancelled.
@@ -1993,7 +1997,8 @@ class VerdiktaService {
     let draw = null, promoteTx = null, settleTx = null, beaconStage = false, scoringReverted = false;
     const beaconPayments = [], refunds = [], commitPayments = [], poolPayments = [];
     let cancelledWei = null;
-    const lateBySlot = {}, skipBySlot = {}, bonusBySlot = {};
+    const lateBySlot = {}, skipBySlot = {}, bonusBySlot = {}, declineBySlot = {};
+    let declineQuorum = null;
     for (const log of logs) {
       let p;
       try { p = iface.parseLog({ topics: log.topics, data: log.data }); } catch { continue; }
@@ -2016,6 +2021,16 @@ class VerdiktaService {
           entry.detail = `${fmt(a.amount)} ETH to ${a.payee}`;
           break;
         case 'CommitReceived': entry.detail = `slot ${a.pollIndex}`; break;
+        case 'Declined': {
+          const d = { blame: Number(a.blame), mode: Number(a.mode) };
+          declineBySlot[Number(a.pollIndex)] = d;
+          entry.detail = `slot ${a.pollIndex} cannot evaluate: blames ${DECLINE_BLAME[d.blame] ?? d.blame}, mode ${d.mode}${DECLINE_MODES[d.mode] ? ` (${DECLINE_MODES[d.mode]})` : ''}`;
+          break;
+        }
+        case 'DeclineQuorum':
+          declineQuorum = { blame: Number(a.blame), mode: Number(a.mode) };
+          entry.detail = `half of the seats declined alike: blames ${DECLINE_BLAME[declineQuorum.blame] ?? declineQuorum.blame}, mode ${declineQuorum.mode}${DECLINE_MODES[declineQuorum.mode] ? ` (${DECLINE_MODES[declineQuorum.mode]})` : ''}. The round is over${declineQuorum.blame === 2 ? '; the unspent prepay goes to the arbiter pool' : ''}`;
+          break;
         case 'CommitWindowClosed': entry.detail = `close block ${a.closeBlock}`; break;
         case 'CommitPhaseComplete':
           promoteTx = log.transactionHash;
@@ -2167,7 +2182,7 @@ class VerdiktaService {
     const slots = rawSlots.map((s, n) => {
       const flags = decodeSlotFlags(s.flags);
       const expected = settlePhase != null
-        ? slotOutcome({ settlePhase, commits: roundInfo.commits, M, K: rawSlots.length, flags: s.flags, qcode: s.qcode, points })
+        ? slotOutcome({ settlePhase, commits: roundInfo.commits, M, K: rawSlots.length, flags: s.flags, qcode: s.qcode, points, declineQuorum: !!declineQuorum })
         : null;
       return {
         slot: s.index,
@@ -2183,6 +2198,7 @@ class VerdiktaService {
         quality: QCODE_NAMES[s.qcode] || null,
         committedAt: s.committedAt || null,
         skipped: skipBySlot[s.index] || null,
+        decline: declineBySlot[s.index] || null,   // { blame, mode } when the seat declined
         expected,
         // null until settled; then { scored, quality, timeliness, blockedUntil?, offenses? } or { skippedFrozen: true }
         actual: actualByKey ? (actualByKey[s.key.toLowerCase()] || { scored: false }) : null,
@@ -2208,6 +2224,7 @@ class VerdiktaService {
       points,
       settlement: { settled: !!settleTx, txHash: settleTx, settlePhase, note: settleNote },
       fulfillment,
+      declineQuorum,   // null, or { blame, mode }: half of the seats declined alike
       outcome: d.label,
       outcomeKind: d.kind,
       failStage: d.failStage,

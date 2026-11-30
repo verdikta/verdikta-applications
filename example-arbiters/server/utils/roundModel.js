@@ -19,7 +19,12 @@ const PHASE_NAMES = Object.freeze({
   0: 'unknown', 1: 'draw', 2: 'beacons', 3: 'commit', 4: 'closing', 5: 'reveal',
   6: 'final', 7: 'settled', 8: 'failed', 9: 'cancelled',
 });
-const SLOT = Object.freeze({ DISPATCHED: 1, COMMITTED: 2, PROMOTED: 4, REVEALED: 8, COUNTED: 16 });
+// CLUSTER: counted and in the result's cluster. DECLINED: answered the commit request with a decline
+// ("I cannot evaluate this": blame 0 nobody, 1 the question, 2 the submitted material; and a mode).
+const SLOT = Object.freeze({ DISPATCHED: 1, COMMITTED: 2, PROMOTED: 4, REVEALED: 8, COUNTED: 16, CLUSTER: 32, DECLINED: 64 });
+const DECLINE_BLAME = Object.freeze({ 0: 'nobody', 1: 'the question (the first CID)', 2: 'the submitted material' });
+// the arbiter adapter's modes (external-adapter/src/utils/decline.js); the aggregator only compares them
+const DECLINE_MODES = Object.freeze({ 1: 'unreachable', 2: 'too large to download' });
 const QCODE_NAMES = Object.freeze({ 0: null, 1: 'close', 2: 'off', 3: 'far' });
 const SKIP_REASONS = Object.freeze({
   1: 'operator owner() call failed',
@@ -37,6 +42,8 @@ function decodeSlotFlags(flags) {
     promoted: (f & SLOT.PROMOTED) !== 0,
     revealed: (f & SLOT.REVEALED) !== 0,
     counted: (f & SLOT.COUNTED) !== 0,
+    inCluster: (f & SLOT.CLUSTER) !== 0,
+    declined: (f & SLOT.DECLINED) !== 0,
   };
 }
 
@@ -199,7 +206,7 @@ function describeRound({ phase, failedPhase = null, slots = [], M, N, fulfilled 
  *   frozenSkip: the keeper skips this outcome (OutcomeSkippedFrozen) if the
  *   arbiter was frozen at the round end — true only for a scored slot without a commit.
  */
-function slotOutcome({ settlePhase, commits, M, K, flags, qcode = 0, points }) {
+function slotOutcome({ settlePhase, commits, M, K, flags, qcode = 0, points, declineQuorum = false }) {
   const f = decodeSlotFlags(flags);
   const ph = Number(settlePhase);
   const failed = ph !== PHASE.FINAL;
@@ -210,7 +217,8 @@ function slotOutcome({ settlePhase, commits, M, K, flags, qcode = 0, points }) {
     // committed (ReputationAggregator.settle; review 2026-11-26 #7; half of M until 2026-11-28,
     // which a requester could shape: K 50, M 2 let one junk commit charge the other 49)
     const c = Number(commits);
-    if (f.dispatched && !f.committed && c < Number(M) && 2 * c >= Number(K)) code = CODE.NOCOMMIT_FAILED;
+    // ... and not after a decline quorum (half of the seats declined alike): that failure is the request's
+    if (f.dispatched && !f.committed && c < Number(M) && 2 * c >= Number(K) && !declineQuorum) code = CODE.NOCOMMIT_FAILED;
   } else if (ph === PHASE.CLOSING) {
     code = CODE.NONE;   // enough commits arrived; nobody promoted, so nobody failed to deliver
   } else if (f.promoted) {
@@ -254,6 +262,7 @@ function slotOutcome({ settlePhase, commits, M, K, flags, qcode = 0, points }) {
 }
 
 module.exports = {
+  DECLINE_BLAME, DECLINE_MODES,
   PHASE,
   PHASE_NAMES,
   SLOT,

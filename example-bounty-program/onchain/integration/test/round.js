@@ -127,6 +127,12 @@ class RoundDriver {
     return rcpt;
   }
 
+  /** The seat answers its commit request with a decline: [blame, mode]. */
+  async decline(round, slot, blame, mode) {
+    const s = round.slots[slot];
+    return (await H.fulfil(s.commitReq, s.arb.node, [blame, mode], "")).wait();
+  }
+
   async closeCommits(round) {
     const rcpt = this.log("closeCommits (records C)", await (await this.agg.closeCommits(round.aggId)).wait());
     round.closing = true;

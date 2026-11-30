@@ -145,7 +145,9 @@ contract BountyEscrow {
     /// @notice The read-only extension of this contract (see BountyEscrowLens): the
     ///         convenience views that no longer fit in this bytecode — getSubmissions,
     ///         getBounties, getOracleResult, nextAction, prepareCutoff, canBeClosed,
-    ///         isAcceptingSubmissions, getEffectiveBountyStatus, startValue. They are still callable AT
+    ///         isAcceptingSubmissions, getEffectiveBountyStatus, startValue, the getters of the
+    ///         constants below (MAX_ROUNDS() and the rest) and the raw `bounties(id)` /
+    ///         `subs(id, id)` getters. They are still callable AT
     ///         THIS ADDRESS with the merged ABI (see fallback); this getter only exists so a
     ///         block explorer or a curious caller can find the verified lens source.
     ///         Created once, in the constructor. No setter, no owner, no upgrade path.
@@ -157,8 +159,10 @@ contract BountyEscrow {
     ///         operates the implementation itself.
     EvaluationWallet public immutable walletImplementation;
 
-    Bounty[] public bounties;
-    mapping(uint256 => Submission[]) public subs;
+    /// @dev Private: read with getBounty / getSubmission. The lens answers `bounties(id)` and
+    ///      `subs(id, id)` (the fields as separate values) from those.
+    Bounty[] private bounties;
+    mapping(uint256 => Submission[]) private subs;
 
     /// @notice Pull-payment ledger. ETH owed to an address whose direct payment couldn't be
     ///         delivered (e.g. a contract that rejects ETH). Lets resolution/close-out never
@@ -201,13 +205,13 @@ contract BountyEscrow {
     ///      "evaluation slots full - retry later" while the bounty is at the cap; nothing
     ///      else is affected (prepare, finalize, closeFailedRound and close all still work).
     ///      Counts rounds in flight only, not submissions awaiting a re-run.
-    uint256 public constant MAX_ACTIVE_EVALUATIONS = 64;
+    uint256 internal constant MAX_ACTIVE_EVALUATIONS = BountyRules.MAX_ACTIVE_EVALUATIONS;
 
     /// @notice Item 12's re-run limits: at most MAX_ROUNDS rounds per submission (the first plus 5
     ///         re-runs), each re-run started within RERUN_WINDOW of the previous round resolving and
     ///         before the submission deadline. Otherwise the submission fails with its bond returned.
-    uint256 public constant MAX_ROUNDS = 6;
-    uint256 public constant RERUN_WINDOW = 2 hours;
+    uint256 internal constant MAX_ROUNDS = BountyRules.MAX_ROUNDS;
+    uint256 internal constant RERUN_WINDOW = BountyRules.RERUN_WINDOW;
 
     /// @notice Cap on PREPARED submissions (in any state) per bounty — WINDOWED bounties ONLY.
     /// @dev Windowed bounties order submissions by index and honour an earlier submission's
@@ -223,34 +227,34 @@ contract BountyEscrow {
     ///      nothing on-chain (off-chain indexers should page with getSubmissionsPage). A full
     ///      windowed bounty only rejects NEW prepares; existing submissions still resolve
     ///      and the creator can still close at the deadline.
-    uint256 public constant MAX_SUBMISSIONS_PER_BOUNTY = 128;
+    uint256 internal constant MAX_SUBMISSIONS_PER_BOUNTY = BountyRules.MAX_SUBMISSIONS_PER_BOUNTY;
 
     /// @notice Accepted length range for CID strings (evaluation package and work product).
     /// @dev CIDv0 is exactly 46 chars; base32 CIDv1 is typically 59. The upper bound matches
     ///      the aggregator's own MAX_CID_LENGTH. See _isValidCid for the character rule.
-    uint256 public constant MIN_CID_LENGTH = 46;
-    uint256 public constant MAX_CID_LENGTH = 100;
+    uint256 internal constant MIN_CID_LENGTH = BountyRules.MIN_CID_LENGTH;
+    uint256 internal constant MAX_CID_LENGTH = BountyRules.MAX_CID_LENGTH;
 
     /// @notice Bounds on creator-chosen oracle settings, checked at createBounty so a bad
     ///         bounty fails at creation instead of stranding hunters at start time.
     /// @dev The aggregator/keeper themselves require estimatedBaseCost < maxFee and
     ///      scaling >= 1, clamp maxFee to the aggregator ceiling, and would panic on
     ///      alpha > 1000 or overflow on an astronomically large scaling factor.
-    uint256 public constant MAX_ALPHA = 1000;
-    uint256 public constant MAX_FEE_SCALING_FACTOR = 1000;
+    uint256 internal constant MAX_ALPHA = BountyRules.MAX_ALPHA;
+    uint256 internal constant MAX_FEE_SCALING_FACTOR = BountyRules.MAX_FEE_SCALING_FACTOR;
 
     /// @notice The addendum text forwarded to the aggregator: always empty.
     /// @dev It is appended to the query the arbiters see — a free-text channel into the
     ///      prompt. The creator's evaluation package is the whole query; nothing else may
     ///      be added by either party.
-    string public constant ADDENDUM = "";
+    string internal constant ADDENDUM = "";
 
     /// @notice Score semantics. Each arbiter's FUND score is on 0..SCORE_SCALE (outcome 1 of
     ///         [DONT_FUND, FUND]; any other result shape is no result); the threshold is
     ///         0..100, so a score counts when score >= threshold x SCORE_DIVISOR. See BountyRules —
     ///         the single interpreter used by finalize, the sibling scans and the lens.
-    uint256 public constant SCORE_SCALE = BountyRules.SCORE_SCALE;
-    uint256 public constant SCORE_DIVISOR = BountyRules.SCORE_DIVISOR;
+    uint256 internal constant SCORE_SCALE = BountyRules.SCORE_SCALE;
+    uint256 internal constant SCORE_DIVISOR = BountyRules.SCORE_DIVISOR;
 
     /// @notice Gas forwarded to a recipient when the escrow pays out directly (_payOrCredit).
     /// @dev Payouts, refunds and bounty closes send ETH with `call{gas: PAYOUT_GAS_LIMIT}`.
@@ -261,7 +265,7 @@ contract BountyEscrow {
     ///      wallets are paid directly; a recipient that needs more, or fails, is credited to
     ///      `withdrawable` and claims via withdraw() with full gas, exactly as a recipient
     ///      that rejects ETH is today. Deliberately a constant: this contract has no owner.
-    uint256 public constant PAYOUT_GAS_LIMIT = 120_000;
+    uint256 internal constant PAYOUT_GAS_LIMIT = BountyRules.PAYOUT_GAS_LIMIT;
 
     /// @notice Gas forwarded to the EvaluationWallet for the INLINE prepay recovery at the end
     ///         of finalizeSubmission / closeFailedRound (wallet → aggregator withdrawEth →
@@ -274,7 +278,7 @@ contract BountyEscrow {
     ///      enough to emit RefundDeferred and return — so the whole resolution would revert
     ///      anyway. With the cap, the worst case is a bounded amount of wasted gas and a
     ///      deferred refund. The retry path, recoverLeftoverEth(), forwards full gas.
-    uint256 public constant INLINE_REFUND_GAS_LIMIT = 200_000;
+    uint256 internal constant INLINE_REFUND_GAS_LIMIT = BountyRules.INLINE_REFUND_GAS_LIMIT;
 
     // Non-reentrancy guard (1 = unlocked, 2 = locked).
     uint256 private _lock = 1;
@@ -463,38 +467,35 @@ contract BountyEscrow {
 
         // The uint128 casts are safe: msg.value == max(payments), so both payments and the
         // escrowed amount are bounded by the ETH actually sent (far below 2^128 wei).
-        bounties.push(Bounty({
-            creator: msg.sender,
-            evaluationCid: p.evaluationCid,
-            requestedClass: p.requestedClass,
-            threshold: p.threshold,
-            payoutWei: uint128(msg.value),
-            createdAt: uint64(block.timestamp),
-            submissionDeadline: p.submissionDeadline,
-            status: BountyStatus.Open,
-            winner: address(0),
-            submissions: 0,
-            targetHunter: p.targetHunter,
-            creatorDeterminationPayment: uint128(p.creatorDeterminationPayment),
-            arbiterDeterminationPayment: uint128(p.arbiterDeterminationPayment),
-            creatorAssessmentWindowSize: p.creatorAssessmentWindowSize,
-            oracle: o,
-            juryK: j.K,
-            juryM: j.M,
-            juryN: j.N,
-            juryP: j.P,
-            juryTimeout: j.timeout,
-            quota: p.quota,
-            forfeitLine: p.forfeitLine,
-            bond: uint128(p.bond),
-            outcomes: p.outcomes
-        }));
+        // A new entry starts zeroed (status Open, no winner, no submissions): only the rest is written.
+        Bounty storage b = bounties.push();
+        b.creator = msg.sender;
+        b.evaluationCid = p.evaluationCid;
+        b.requestedClass = p.requestedClass;
+        b.threshold = p.threshold;
+        b.payoutWei = uint128(msg.value);
+        b.createdAt = uint64(block.timestamp);
+        b.submissionDeadline = p.submissionDeadline;
+        b.targetHunter = p.targetHunter;
+        b.creatorDeterminationPayment = uint128(p.creatorDeterminationPayment);
+        b.arbiterDeterminationPayment = uint128(p.arbiterDeterminationPayment);
+        b.creatorAssessmentWindowSize = p.creatorAssessmentWindowSize;
+        b.oracle = o;
+        b.juryK = j.K;
+        b.juryM = j.M;
+        b.juryN = j.N;
+        b.juryP = j.P;
+        b.juryTimeout = j.timeout;
+        b.quota = p.quota;
+        b.forfeitLine = p.forfeitLine;
+        b.bond = uint128(p.bond);
+        b.outcomes = p.outcomes;
 
         bountyId = bounties.length - 1;
         // The budget, quoted from the stored bounty (its oracle settings are already within the
         // ceiling, so the effective ones are the creator's). maxTotalFee reverts if beacons are
         // asked for and the aggregator has none.
-        uint256 budget = _prepay(bounties[bountyId]);
+        uint256 budget = _prepay(b);
         require(budget > 0 && budget <= type(uint88).max, "bad budget");
         emit BountyCreated(
             bountyId,
@@ -516,7 +517,7 @@ contract BountyEscrow {
     /// @param bountyId The bounty to close
     function closeExpiredBounty(uint256 bountyId) external nonReentrant {
         Bounty storage b = _mustBounty(bountyId);
-        require(b.status == BountyStatus.Open, "bounty not open");
+        _requireOpen(b);
         require(block.timestamp >= b.submissionDeadline, "deadline not passed");
 
         // No submission may be in evaluation or awaiting a re-run (O(1) — the pending list is empty).
@@ -563,7 +564,7 @@ contract BountyEscrow {
         string calldata hunterCid
     ) internal returns (uint256 submissionId, address evalWallet, uint256 ethMaxBudget) {
         Bounty storage b = _mustBounty(bountyId);
-        require(b.status == BountyStatus.Open, "bounty not open");
+        _requireOpen(b);
         require(block.timestamp < b.submissionDeadline, "deadline passed");
         if (b.targetHunter != address(0)) {
             require(msg.sender == b.targetHunter, "bounty is targeted");
@@ -640,11 +641,10 @@ contract BountyEscrow {
     ///      evaluation or in its own open window, or the SAME hunter's in evaluation (their
     ///      live claim to the arbiter rate) — see _hasEarlierUnresolvedSubmission
     function creatorApproveSubmission(uint256 bountyId, uint256 submissionId) external nonReentrant {
-        Bounty storage b = _mustBounty(bountyId);
-        Submission storage s = _mustSubmission(bountyId, submissionId);
+        (Bounty storage b, Submission storage s) = _load(bountyId, submissionId);
 
         require(msg.sender == b.creator, "only creator");
-        require(b.status == BountyStatus.Open, "bounty not open");
+        _requireOpen(b);
         require(s.status == SubmissionStatus.PendingCreatorApproval, "not pending creator approval");
         require(block.timestamp <= s.creatorWindowEnd, "window expired");
         require(
@@ -653,22 +653,9 @@ contract BountyEscrow {
         );
 
         uint256 pay = b.creatorDeterminationPayment;
-        uint256 refund = b.payoutWei - pay;
-
-        b.payoutWei = 0;
-        b.status = BountyStatus.Awarded;
-        b.winner = s.hunter;
-        s.status = SubmissionStatus.PassedPaid;
         s.finalizedAt = uint64(block.timestamp);
-
         emit CreatorApproved(bountyId, submissionId, s.hunter, pay);
-        emit PayoutSent(bountyId, s.hunter, pay);
-        _payOrCredit(s.hunter, pay);
-
-        if (refund > 0) {
-            emit CreatorRefunded(bountyId, b.creator, refund);
-            _payOrCredit(b.creator, refund);
-        }
+        _award(b, s, bountyId, pay);
     }
 
     /// @notice STEP 2: Fund and start the Verdikta evaluation by attaching ETH.
@@ -687,10 +674,9 @@ contract BountyEscrow {
     /// @dev The round still has to be drawn: drawJury(bountyId, submissionId), by anyone, from two
     ///      blocks after this one (twice for a beacon bounty).
     function startPreparedSubmission(uint256 bountyId, uint256 submissionId) external payable nonReentrant {
-        Bounty storage b = _mustBounty(bountyId);
-        Submission storage s = _mustSubmission(bountyId, submissionId);
+        (Bounty storage b, Submission storage s) = _load(bountyId, submissionId);
 
-        require(b.status == BountyStatus.Open, "bounty not open");
+        _requireOpen(b);
 
         bool fromCreatorWindow = s.status == SubmissionStatus.PendingCreatorApproval;
 
@@ -716,9 +702,7 @@ contract BountyEscrow {
     ///         values are in (the first starts the beacon stage). The aggregator's own checks apply
     ///         (TooEarly, WrongPhase, DrawExpired after a day).
     function drawJury(uint256 bountyId, uint256 submissionId) external nonReentrant {
-        _mustBounty(bountyId);
-        Submission storage s = _mustSubmission(bountyId, submissionId);
-        require(s.status == SubmissionStatus.PendingVerdikta, "not pending");
+        (, Submission storage s) = _loadPending(bountyId, submissionId);
         EvaluationWallet(payable(s.evalWallet)).drawJury();
     }
 
@@ -735,9 +719,7 @@ contract BountyEscrow {
     ///      the result is kept). See _hasEarlierPendingByOther for why.
     /// @dev Can be called even after deadline (for submissions made before deadline)
     function finalizeSubmission(uint256 bountyId, uint256 submissionId) external nonReentrant {
-        Bounty storage b = _mustBounty(bountyId);
-        Submission storage s = _mustSubmission(bountyId, submissionId);
-        require(s.status == SubmissionStatus.PendingVerdikta, "not pending");
+        (Bounty storage b, Submission storage s) = _loadPending(bountyId, submissionId);
 
         BountyRules.Verdict memory v = BountyRules.judge(
             aggregator, s.verdiktaAggId, b.threshold, b.quota, b.forfeitLine, b.outcomes
@@ -761,7 +743,6 @@ contract BountyEscrow {
 
         if (v.outcome == BountyRules.Outcome.Pass) {
             _removePending(bountyId, submissionId);
-            bool paid = false;
             if (b.status == BountyStatus.Open) {
                 // Pay only with priority. If a lower-index submission by another hunter still holds
                 // priority, REVERT rather than writing a terminal status: this one stays
@@ -772,29 +753,17 @@ contract BountyEscrow {
                     !_hasEarlierPendingByOther(bountyId, submissionId),
                     "earlier submission pending - retry after it resolves"
                 );
-                uint256 pay = b.arbiterDeterminationPayment;
-                uint256 refund = b.payoutWei - pay;
-                b.payoutWei = 0;
-                b.status = BountyStatus.Awarded;
-                b.winner = s.hunter;
-                s.status = SubmissionStatus.PassedPaid;
-                paid = true;
-                emit SubmissionFinalized(bountyId, submissionId, true, true, v.acceptance, v.rejection, cids);
-                emit PayoutSent(bountyId, s.hunter, pay);
-                _payOrCredit(s.hunter, pay);
-                if (refund > 0) {
-                    emit CreatorRefunded(bountyId, b.creator, refund);
-                    _payOrCredit(b.creator, refund);
-                }
+                _emitFinalized(s, bountyId, submissionId, true, true, cids);
+                _award(b, s, bountyId, b.arbiterDeterminationPayment);
             } else {
                 s.status = SubmissionStatus.PassedUnpaid;      // bounty already awarded or closed
-                emit SubmissionFinalized(bountyId, submissionId, true, false, v.acceptance, v.rejection, cids);
+                _emitFinalized(s, bountyId, submissionId, true, false, cids);
             }
             _returnBond(bountyId, submissionId);
         } else if (v.outcome == BountyRules.Outcome.HardFail) {
             _removePending(bountyId, submissionId);
             s.status = SubmissionStatus.Failed;
-            emit SubmissionFinalized(bountyId, submissionId, false, false, v.acceptance, v.rejection, cids);
+            _emitFinalized(s, bountyId, submissionId, false, false, cids);
             uint256 bond = s.bondHeld;
             if (bond > 0) {
                 s.bondHeld = 0;
@@ -803,7 +772,7 @@ contract BountyEscrow {
             }
         } else {
             // SoftFail, or a result of an unexpected shape (NoResult)
-            _awaitRerun(b, s, bountyId, submissionId, v.outcome == BountyRules.Outcome.NoResult, cids);
+            _awaitRerun(b, s, bountyId, submissionId, v.outcome == BountyRules.Outcome.NoResult, cids, true);
         }
         _refundLeftoverEth(bountyId, submissionId);
     }
@@ -822,9 +791,7 @@ contract BountyEscrow {
     ///      unspent prepay to the committers or the aggregator's arbiter pool rather than back (a
     ///      refund would be a free re-roll); whatever came back is returned to the funder.
     function closeFailedRound(uint256 bountyId, uint256 submissionId) external nonReentrant {
-        Bounty storage b = _mustBounty(bountyId);
-        Submission storage s = _mustSubmission(bountyId, submissionId);
-        require(s.status == SubmissionStatus.PendingVerdikta, "not pending");
+        (Bounty storage b, Submission storage s) = _loadPending(bountyId, submissionId);
         IVerdiktaAggregator agg = aggregator;
         bytes32 aggId = s.verdiktaAggId;
 
@@ -832,9 +799,9 @@ contract BountyEscrow {
         try agg.settle(aggId) {} catch { /* ignore */ }
         try agg.cancelUnsealed(aggId) {} catch { /* ignore */ }
 
-        (, bool ok) = agg.getResult(aggId);
-        require(!ok, "result available - use finalizeSubmission");
+        // a round has a result exactly in phases 6 (final) and 7 (settled), so the phase says both
         (uint8 phase, , , , , , , , , , , ) = agg.getRoundInfo(aggId);
+        require(phase != BountyRules.PH_FINAL && phase != BountyRules.PH_SETTLED, "result available - use finalizeSubmission");
         require(phase == BountyRules.PH_FAILED || phase == BountyRules.PH_CANCELLED, "round still open");
 
         _inFlight[bountyId] -= 1;
@@ -842,7 +809,12 @@ contract BountyEscrow {
         s.rejection = 0;
         s.passCount = 0;
         s.finalizedAt = uint64(block.timestamp);
-        _awaitRerun(b, s, bountyId, submissionId, true, "");
+        // Half of the jury declined, all blaming the hunter's work for the same reason (it could not
+        // be fetched, say): this submission is over, with no re-run, and the aggregator has kept the
+        // unspent prepay. Otherwise a hunter could keep its work offline whenever it disliked the
+        // seats drawn and try again for the base fees (jury shopping). The bond is returned.
+        (, uint8 blame, ) = agg.getDecline(aggId);   // 0 without a quorum
+        _awaitRerun(b, s, bountyId, submissionId, true, blame == 2 ? "WORK_UNAVAILABLE" : "", blame != 2);
         _refundLeftoverEth(bountyId, submissionId);
     }
 
@@ -853,11 +825,10 @@ contract BountyEscrow {
     ///         bounty is Open and fewer than MAX_ROUNDS rounds have run. A re-run never reopens a
     ///         creator window. Draw it with drawJury like the first round.
     function rerunSubmission(uint256 bountyId, uint256 submissionId) external payable nonReentrant {
-        Bounty storage b = _mustBounty(bountyId);
-        Submission storage s = _mustSubmission(bountyId, submissionId);
+        (Bounty storage b, Submission storage s) = _load(bountyId, submissionId);
         require(s.status == SubmissionStatus.AwaitingRerun, "not awaiting rerun");
         require(msg.sender == s.hunter || msg.sender == s.bondFunder, "only hunter or funder");
-        require(b.status == BountyStatus.Open, "bounty not open");
+        _requireOpen(b);
         require(block.timestamp <= s.rerunDeadline, "rerun window closed");
         require(s.rounds < MAX_ROUNDS, "rerun limit reached");
         _startRound(b, s, bountyId, submissionId, msg.value);
@@ -867,8 +838,7 @@ contract BountyEscrow {
     ///         bounty is no longer Open, or the deadline has passed), returning its bond. Anyone
     ///         may call; it frees the submission's place in the payout queue.
     function expireRerun(uint256 bountyId, uint256 submissionId) external nonReentrant {
-        Bounty storage b = _mustBounty(bountyId);
-        Submission storage s = _mustSubmission(bountyId, submissionId);
+        (Bounty storage b, Submission storage s) = _load(bountyId, submissionId);
         require(s.status == SubmissionStatus.AwaitingRerun, "not awaiting rerun");
         require(
             block.timestamp > s.rerunDeadline || b.status != BountyStatus.Open ||
@@ -877,7 +847,7 @@ contract BountyEscrow {
         );
         _removePending(bountyId, submissionId);
         s.status = SubmissionStatus.Failed;
-        emit SubmissionFinalized(bountyId, submissionId, false, false, s.acceptance, s.rejection, "RERUN_EXPIRED");
+        _emitFinalized(s, bountyId, submissionId, false, false, "RERUN_EXPIRED");
         _returnBond(bountyId, submissionId);
     }
 
@@ -1043,11 +1013,12 @@ contract BountyEscrow {
         uint256 bountyId,
         uint256 submissionId,
         bool noResult,
-        string memory justificationCids
+        string memory justificationCids,
+        bool rerunnable
     ) private {
         uint256 until = block.timestamp + RERUN_WINDOW;
         if (until >= b.submissionDeadline) until = uint256(b.submissionDeadline) - 1;
-        if (b.status == BountyStatus.Open && s.rounds < MAX_ROUNDS && until >= block.timestamp) {
+        if (rerunnable && b.status == BountyStatus.Open && s.rounds < MAX_ROUNDS && until >= block.timestamp) {
             s.status = SubmissionStatus.AwaitingRerun;
             s.rerunDeadline = uint64(until);
             emit RerunAwaited(bountyId, submissionId, s.rounds, s.passCount, noResult, uint64(until));
@@ -1055,8 +1026,8 @@ contract BountyEscrow {
         }
         _removePending(bountyId, submissionId);
         s.status = SubmissionStatus.Failed;
-        emit SubmissionFinalized(
-            bountyId, submissionId, false, false, s.acceptance, s.rejection,
+        _emitFinalized(
+            s, bountyId, submissionId, false, false,
             noResult && bytes(justificationCids).length == 0 ? "NO_RESULT" : justificationCids
         );
         _returnBond(bountyId, submissionId);
@@ -1254,15 +1225,9 @@ contract BountyEscrow {
     ///      recovers ETH that reaches the wallet AFTER resolution. Reverts from the wallet or
     ///      aggregator are NOT swallowed here, so a caller can see why a retry failed.
     function recoverLeftoverEth(uint256 bountyId, uint256 submissionId) external nonReentrant {
-        _mustBounty(bountyId);
-        Submission storage s = _mustSubmission(bountyId, submissionId);
-        require(
-            s.status == SubmissionStatus.Failed ||
-            s.status == SubmissionStatus.PassedPaid ||
-            s.status == SubmissionStatus.PassedUnpaid ||
-            s.status == SubmissionStatus.AwaitingRerun,
-            "not resolved"
-        );
+        (, Submission storage s) = _load(bountyId, submissionId);
+        // Failed (2), PassedPaid (3), PassedUnpaid (4) or AwaitingRerun (6): bits 2, 3, 4 and 6
+        require((0x5c >> uint8(s.status)) & 1 != 0, "not resolved");
         require(s.funder != address(0), "never started");
         uint256 refunded = EvaluationWallet(payable(s.evalWallet)).refundLeftoverEth();
         require(refunded > 0, "nothing to recover");
@@ -1309,6 +1274,49 @@ contract BountyEscrow {
     {
         require(submissionId < subs[bountyId].length, "bad submissionId");
         return subs[bountyId][submissionId];
+    }
+
+    function _load(uint256 bountyId, uint256 submissionId)
+        private view returns (Bounty storage b, Submission storage s)
+    {
+        b = _mustBounty(bountyId);
+        s = _mustSubmission(bountyId, submissionId);
+    }
+
+    /// @dev _load, for a submission with a round in flight.
+    function _loadPending(uint256 bountyId, uint256 submissionId)
+        private view returns (Bounty storage b, Submission storage s)
+    {
+        (b, s) = _load(bountyId, submissionId);
+        require(s.status == SubmissionStatus.PendingVerdikta, "not pending");
+    }
+
+    function _requireOpen(Bounty storage b) private view {
+        require(b.status == BountyStatus.Open, "bounty not open");
+    }
+
+    /// @dev Award the bounty to submission `s`: pay its hunter `pay` and return the rest of the
+    ///      escrowed amount to the creator. The caller has emitted its own event first.
+    function _award(Bounty storage b, Submission storage s, uint256 bountyId, uint256 pay) private {
+        uint256 refund = b.payoutWei - pay;
+        address hunter = s.hunter;
+        b.payoutWei = 0;
+        b.status = BountyStatus.Awarded;
+        b.winner = hunter;
+        s.status = SubmissionStatus.PassedPaid;
+        emit PayoutSent(bountyId, hunter, pay);
+        _payOrCredit(hunter, pay);
+        if (refund > 0) {
+            emit CreatorRefunded(bountyId, b.creator, refund);
+            _payOrCredit(b.creator, refund);
+        }
+    }
+
+    /// @dev SubmissionFinalized with the submission's stored scores (the caller has written them).
+    function _emitFinalized(
+        Submission storage s, uint256 bountyId, uint256 submissionId, bool passed, bool paid, string memory cids
+    ) private {
+        emit SubmissionFinalized(bountyId, submissionId, passed, paid, s.acceptance, s.rejection, cids);
     }
 
     function _max(uint256 a, uint256 b) internal pure returns (uint256) {

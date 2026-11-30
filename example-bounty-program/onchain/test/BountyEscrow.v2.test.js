@@ -573,6 +573,65 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
     });
   });
 
+  // Owner decision 2026-11-28 (second review, jury shopping): an arbiter that cannot evaluate
+  // declines with a blame (0 nobody, 1 the creator's package, 2 the hunter's work) and a mode; when
+  // half of the seats give the same answer the round is over at once.
+  describe("a decline quorum (half of the jury cannot evaluate, for the same reason)", function () {
+    async function declined(blame, mode = 7) {
+      const f = await loadFixture(fixture);
+      const { bountyId } = await createBounty(f);
+      const { submissionId, aggId } = await submit(f, bountyId);
+      await mine(2);
+      await f.escrow.drawJury(bountyId, submissionId);
+      expect(await f.escrow.nextAction(bountyId, submissionId)).to.equal("AWAIT_ORACLE");
+      await f.agg.scriptDeclineQuorum(aggId, blame, mode);
+      expect([...(await f.agg.getDecline(aggId))]).to.deep.equal([true, BigInt(blame), BigInt(mode)]);
+      // over at once: no waiting for the round's timeout
+      expect(await f.escrow.nextAction(bountyId, submissionId)).to.equal("CLOSE_FAILED");
+      return { f, bountyId, submissionId, aggId };
+    }
+
+    it("blaming the hunter's work: the submission fails for good, the bond is returned, the unspent prepay is not", async function () {
+      const { f, bountyId, submissionId, aggId } = await declined(2);
+      const poolBefore = await f.agg.ethOwed(ethers.ZeroAddress);
+      const tx = f.escrow.connect(f.other).closeFailedRound(bountyId, submissionId);
+      await expect(tx).to.emit(f.escrow, "SubmissionFinalized")
+        .withArgs(bountyId, submissionId, false, false, 0, 0, "WORK_UNAVAILABLE");
+      await expect(tx).to.emit(f.escrow, "BondReturned");
+      await expect(tx).to.not.emit(f.escrow, "RerunAwaited");
+      // (what still comes back is the requester's own draw reward, not the unspent prepay)
+      const sub = await f.escrow.getSubmission(bountyId, submissionId);
+      expect(sub.status).to.equal(2n);                                        // Failed
+      expect(sub.bondHeld).to.equal(0n);
+      expect(await f.agg.ethOwed(ethers.ZeroAddress)).to.be.greaterThan(poolBefore);   // kept for the arbiter pool
+      expect(await f.agg.isFailed(aggId)).to.equal(true);
+      await expect(f.escrow.connect(f.hunter).rerunSubmission(bountyId, submissionId)).to.be.revertedWith("not awaiting rerun");
+      expect(await f.escrow.nextAction(bountyId, submissionId)).to.equal("DONE");
+    });
+
+    for (const [blame, who] of [[1, "the creator's package"], [0, "nobody"]]) {
+      it(`blaming ${who}: no result as before: the submission may re-run and the prepay comes back`, async function () {
+        const { f, bountyId, submissionId } = await declined(blame);
+        const tx = f.escrow.connect(f.other).closeFailedRound(bountyId, submissionId);
+        await expect(tx).to.emit(f.escrow, "RerunAwaited");
+        await expect(tx).to.emit(f.escrow, "EthRefunded");
+        const sub = await f.escrow.getSubmission(bountyId, submissionId);
+        expect(sub.status).to.equal(6n);                                      // AwaitingRerun
+        expect(sub.bondHeld).to.equal(BOND);
+      });
+    }
+
+    it("a failed submission frees the queue: a later submission is paid", async function () {
+      const { f, bountyId, submissionId } = await declined(2);
+      const later = await submit(f, bountyId, f.hunter2);
+      await runRound(f, bountyId, later.submissionId, mix(4, 4));
+      await expect(f.escrow.finalizeSubmission(bountyId, later.submissionId))
+        .to.be.revertedWith("earlier submission pending - retry after it resolves");
+      await f.escrow.closeFailedRound(bountyId, submissionId);
+      await expect(f.escrow.finalizeSubmission(bountyId, later.submissionId)).to.emit(f.escrow, "PayoutSent");
+    });
+  });
+
   // Review 2026-11-26 #19 (accepted limitation): the escrow stores a jury the aggregator's live,
   // owner-set limits refuse; hunters check the terms first, through juryProblem, and nextAction
   // never names a start or re-run the aggregator would refuse.

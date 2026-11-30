@@ -17,6 +17,9 @@ const AGGREGATOR_ABI = [
   'function getSlot(bytes32 aggId, uint256 i) view returns (tuple(address oracle, uint96 fee, bytes32 key, address payee, uint40 committedAt, uint8 flags, uint8 qcode, bytes32 commitHash))',
   'function getJury(bytes32 aggId) view returns (uint8 K, uint8 M, uint8 N, uint8 P, uint40 timeout)',
   'function isFailed(bytes32 aggId) view returns (bool)',
+  // half of the K seats declined to evaluate with the same blame (0 nobody, 1 the question, 2 the
+  // submitted work) and mode: the round is over at once
+  'function getDecline(bytes32 aggId) view returns (bool quorum, uint8 blame, uint16 mode)',
   'function roundCount() view returns (uint256)',
   // moving a round (anyone)
   'function sealSeed(bytes32 aggId)',

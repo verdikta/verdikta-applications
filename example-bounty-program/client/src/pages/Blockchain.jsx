@@ -1127,7 +1127,7 @@ submission-package.zip
               <tr>
                 <td><code>2</code></td>
                 <td>Failed</td>
-                <td><code>REJECTED</code> (failureReason e.g. <code>NO_RESULT</code>, <code>RERUN_EXPIRED</code>)</td>
+                <td><code>REJECTED</code> (failureReason e.g. <code>NO_RESULT</code>, <code>RERUN_EXPIRED</code>, <code>WORK_UNAVAILABLE</code>)</td>
               </tr>
               <tr>
                 <td><code>3</code></td>

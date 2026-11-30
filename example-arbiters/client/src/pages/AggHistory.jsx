@@ -469,7 +469,9 @@ function AggHistory() {
                     <td title={slot.paid ? undefined : `Skipped at the draw: the fee (${slot.fee} ETH) was not paid`}>
                       {slot.paid ? `${slot.fee}${slot.bonus ? ` + ${slot.bonus}` : ''}` : 'not paid'}
                     </td>
-                    <BoolCell value={slot.committed} />
+                    {slot.decline ? (
+                      <td title={`This seat answered that it could not evaluate. Blame: ${['nobody', 'the question (the first CID)', 'the submitted material'][slot.decline.blame] ?? slot.decline.blame}; mode ${slot.decline.mode} (the arbiter code's own number: 1 unreachable, 2 too large to download). Half of the seats declining alike ends the round.`}>declined {slot.decline.blame}/{slot.decline.mode}</td>
+                    ) : <BoolCell value={slot.committed} />}
                     <BoolCell value={slot.promoted} />
                     <BoolCell value={slot.revealed} />
                     <BoolCell value={slot.counted} />

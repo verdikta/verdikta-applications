@@ -329,6 +329,34 @@ describe("BountyEscrow x real v2 aggregator", function () {
     await lens(scn, "expired", b, s, "DONE");
   });
 
+  it("4c. half of the jury declines blaming the hunter's work: over at once, submission Failed, bond back, prepay kept (jury shopping)", async () => {
+    const scn = "4c decline quorum";
+    const { b, evalCid } = await createBounty();
+    const { s, aggId } = await prepareStart(b, evalCid);
+    const round = { aggId, slots: {}, drv: drvFor() };
+    await mine(1);
+    await draw(round, b, s, "drawJury (small K=6)");
+    for (const x of [0, 1]) await round.drv.decline(round, x, 2, 1);
+    await lens(scn, "2 of 6 declined", b, s, "AWAIT_ORACLE");
+    await round.drv.decline(round, 2, 2, 1);
+    expect([...(await agg.getDecline(aggId))]).to.deep.equal([true, 2n, 1n]);
+    await lens(scn, "3 of 6 declined: no waiting for the timeout", b, s, "CLOSE_FAILED");
+    const hb = await ethers.provider.getBalance(hunter.address);
+    const i0 = await agg.getRoundInfo(aggId);
+    const rc = await sendExact("closeFailedRound (decline quorum, K=6)", escrow.connect(other), "closeFailedRound", [b, s]);
+    const fin = rc.logs.map((l) => { try { return escrow.interface.parseLog(l); } catch { return null; } }).find((x) => x && x.name === "SubmissionFinalized");
+    const sub = await escrow.getSubmission(b, s);
+    const delta = (await ethers.provider.getBalance(hunter.address)) - hb;
+    results[scn] = { status: sub.status, bondHeld: sub.bondHeld, hunterGot: delta, unspentPrepay: i0[4] - i0[5] - i0[7], reason: fin.args[6] };
+    expect(fin.args[6]).to.equal("WORK_UNAVAILABLE");
+    expect(sub.status).to.equal(2n);                 // Failed, for good
+    expect(sub.bondHeld).to.equal(0n);
+    // the bond and the escrow's own draw reward come back; the unspent prepay does not
+    expect(delta).to.equal(BOND + i0[7]);
+    expect((await agg.getRoundInfo(aggId))[0]).to.equal(8n);
+    await lens(scn, "failed", b, s, "DONE");
+  });
+
   it("4b. M commits but never closed/promoted: closeFailedRound -> prepay shared by the committers, bond kept", async () => {
     const scn = "4b M commits unpromoted";
     const { b, evalCid } = await createBounty();

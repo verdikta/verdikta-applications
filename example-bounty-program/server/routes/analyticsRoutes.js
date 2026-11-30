@@ -593,7 +593,7 @@ function submissionBucket(sub, round = null) {
   if (status === 'awaiting_rerun' || onChain === 'awaitingrerun' || status === 'soft_fail_pending_finalization') return 'awaitingRerun';
   if (status === 'no_result_pending_close' || status === 'timeout') return 'noResult';
   if (status === 'failed' || status === 'rejected' || onChain === 'failed') {
-    return sub.failureReason === 'NO_RESULT' || sub.failureReason === 'RERUN_EXPIRED' ? 'noResult' : 'hardFail';
+    return ['NO_RESULT', 'RERUN_EXPIRED', 'WORK_UNAVAILABLE'].includes(sub.failureReason) ? 'noResult' : 'hardFail';
   }
   if (status === 'rejected_pending_finalization') return 'hardFail';
   if (status === 'accepted_pending_claim') return 'passPending';

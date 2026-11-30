@@ -955,6 +955,10 @@ Outcome (Q-of-N, judged by the contract). Each juror's score is compared with th
   soft_fail  R..Q-1: the submission awaits a re-run (AwaitingRerun), keeping its place and bond
   hard_fail  < R: Failed, the bond goes to the creator
   no_result  the round got no usable result: closeFailedRound, then it may re-run like a soft fail
+             (unless half of the jury could not fetch or read YOUR WORK, all for the same reason:
+             then the submission fails for good as WORK_UNAVAILABLE, with no re-run, the bond
+             returned and the unspent oracle prepay kept. Keep the work pinned and reachable
+             from the start of the round until it is finalized.)
 /finalize returns oracleResult { acceptance, rejection, outcome, passCount, quota, forfeitLine,
 passed, threshold, effect }; read outcome, not the mean score.
 
@@ -1147,7 +1151,7 @@ REJECTED_PENDING_FINALIZATION     | PendingVerdikta (1, hard fail)  | /finalize
 NO_RESULT_PENDING_CLOSE           | PendingVerdikta (1, no result)  | /close-failed (then re-run)
 AWAITING_RERUN                    | AwaitingRerun (6)               | /rerun (within 2 h) or /expire-rerun after it
 APPROVED                          | PassedPaid (3) / PassedUnpaid (4) | Done (payment sent if PassedPaid)
-REJECTED                          | Failed (2)                      | Done (failureReason NO_RESULT or RERUN_EXPIRED when no score failed it)
+REJECTED                          | Failed (2)                      | Done (failureReason NO_RESULT, RERUN_EXPIRED or WORK_UNAVAILABLE when no score failed it)
 `;
 
   res.type('text/plain').send(text);
@@ -1878,7 +1882,7 @@ router.get('/api/docs', (req, res) => {
           'NO_RESULT_PENDING_CLOSE': 'PendingVerdikta (1), the round ended (or must end) with no result — call closeFailedRound (/close-failed); the submission then awaits a re-run',
           'AWAITING_RERUN': 'AwaitingRerun (6) — may re-run (/rerun, hunter or bond funder, attach requiredPrepay) until rerunDeadline (2 h, up to 6 rounds); after it anyone may /expire-rerun (bond returned)',
           'APPROVED': 'PassedPaid (3) — done, payment sent (PassedUnpaid (4): passed after the bounty was awarded or closed)',
-          'REJECTED': 'Failed (2) — done. failureReason NO_RESULT (no usable result and no re-run possible) or RERUN_EXPIRED (a re-run not taken in time) when no score failed it'
+          'REJECTED': 'Failed (2) — done. failureReason NO_RESULT (no usable result and no re-run possible) RERUN_EXPIRED (a re-run not taken in time) or WORK_UNAVAILABLE (half of the jury could not fetch or read the submitted work, all for the same reason: final, no re-run, the bond is returned and the unspent oracle prepay is NOT refunded; keep the work pinned and reachable from the moment you start) when no score failed it'
         }
       },
       windowedBounties: {

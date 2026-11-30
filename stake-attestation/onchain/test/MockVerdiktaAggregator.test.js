@@ -124,7 +124,7 @@ describe("MockVerdiktaAggregator (v2)", function () {
       });
       const fns = iface.fragments.filter((f) => f.type === "function");
       expect(fns.map((f) => f.name).sort()).to.deep.equal([
-        "beacons", "cancelUnsealed", "closeCommits", "drawJury", "ethOwed", "getEvaluation", "getJury",
+        "beacons", "cancelUnsealed", "closeCommits", "drawJury", "ethOwed", "getDecline", "getEvaluation", "getJury",
         "getOutcomeScores", "getResult", "getRoundInfo", "isFailed", "maxJury", "maxOracleFee", "maxTimeout", "maxTotalFee", "promote",
         "requestAIEvaluationWithApproval", "sealSeed", "settle", "withdrawEth",
       ]);

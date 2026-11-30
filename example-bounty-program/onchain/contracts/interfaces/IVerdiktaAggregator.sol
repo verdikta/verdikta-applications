@@ -139,6 +139,14 @@ interface IVerdiktaAggregator {
 
     function isFailed(bytes32 aggId) external view returns (bool);
 
+    /// @notice Whether half of the round's K seats declined to evaluate with the same blame and mode,
+    ///         and which. An arbiter that cannot evaluate answers its commit request with a decline:
+    ///         blame 0 nobody's (or its own side), 1 the question (the request's first CID), 2 the
+    ///         submitted material (the other CIDs); mode is the arbiter code's own number for what
+    ///         went wrong. On a quorum the round is over (settle is due at once, and it fails); with
+    ///         blame 2 the unspent prepay goes to the arbiter pool, not back to the requester.
+    function getDecline(bytes32 aggId) external view returns (bool quorum, uint8 blame, uint16 mode);
+
     /// @notice ETH (wei) credited to `account`: refunds, rewards and payments.
     function ethOwed(address account) external view returns (uint256);
 
@@ -166,6 +174,7 @@ interface IVerdiktaAggregator {
     event CommitPhaseComplete(bytes32 indexed aggRequestId, uint256 promoted);
     event FulfillAIEvaluation(bytes32 indexed aggRequestId, uint256[] aggregated, string justifications);
     event EvaluationFailed(bytes32 indexed aggRequestId, uint8 phase);
+    event DeclineQuorum(bytes32 indexed aggRequestId, uint8 blame, uint16 mode);
     event RoundSettled(bytes32 indexed aggRequestId, bool failed);
     /// @notice A never-drawn round cancelled: its whole prepay (`toPool`) went to the arbiter pool
     event RoundCancelled(bytes32 indexed aggRequestId, uint256 toPool);

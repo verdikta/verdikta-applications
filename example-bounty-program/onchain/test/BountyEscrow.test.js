@@ -4170,7 +4170,51 @@ describe("BountyEscrow", function () {
       // rule, bonds and re-runs: 22.9 KB, 2026-11-23; the per-bounty jury on one aggregator,
       // with startValue moved to the lens: 23.07 KB, 2026-11-24).
       // (the per-bounty answer shape and 2M > K, 2026-11-28: 23.4 KB; the margin asked for is 1,000 now)
+      // (the decline quorum in closeFailedRound, 2026-11-28: 23.69 KB, 889 B left)
+      // (the size pass of 2026-11-30: the constants' getters and the raw `bounties` / `subs` getters
+      //  moved to the lens, repeated code shared: 21.2 KB, about 3,400 B left)
       expect(EIP170_LIMIT - size).to.be.greaterThan(1000);
+    });
+
+    it("serves the constants and the raw bounties / subs getters from the lens, at the escrow address", async function () {
+      const { bountyEscrow, verdiktaAggregator, creator, hunter } =
+        await loadFixture(deployBountyEscrowFixture);
+      const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
+      const { submissionId } = await submitFull(bountyEscrow, verdiktaAggregator, hunter, bountyId);
+      const lens = await ethers.getContractAt("BountyEscrowLens", await bountyEscrow.lens());
+
+      const constants = {
+        MAX_ACTIVE_EVALUATIONS: 64n, MAX_ROUNDS: 6n, RERUN_WINDOW: 7200n, MAX_SUBMISSIONS_PER_BOUNTY: 128n,
+        MIN_CID_LENGTH: 46n, MAX_CID_LENGTH: 100n, MAX_ALPHA: 1000n, MAX_FEE_SCALING_FACTOR: 1000n,
+        SCORE_SCALE: 1_000_000n, SCORE_DIVISOR: 10_000n, PAYOUT_GAS_LIMIT: 120_000n,
+        INLINE_REFUND_GAS_LIMIT: 200_000n, ADDENDUM: "",
+      };
+      for (const [name, value] of Object.entries(constants)) {
+        expect(await bountyEscrow[name](), name).to.equal(value);
+        expect(await lens[name](), `${name} (lens)`).to.equal(value);
+      }
+
+      // the raw getters answer every field of getBounty / getSubmission, as separate values
+      const b = await bountyEscrow.getBounty(bountyId);
+      const flatB = await bountyEscrow.bounties(bountyId);
+      expect(flatB.length).to.equal(24);
+      expect(flatB.toArray(true)).to.deep.equal(b.toArray(true));
+      expect(flatB.creator).to.equal(creator.address);
+      expect(flatB.evaluationCid).to.equal(b.evaluationCid);
+      expect(flatB.oracle.maxOracleFee).to.equal(b.oracle.maxOracleFee);
+      expect(flatB.outcomes).to.equal(b.outcomes);
+      expect((await lens.bounties(bountyId)).toArray(true)).to.deep.equal(b.toArray(true));
+
+      const sub = await bountyEscrow.getSubmission(bountyId, submissionId);
+      const flatS = await bountyEscrow.subs(bountyId, submissionId);
+      expect(flatS.length).to.equal(17);
+      expect(flatS.toArray(true)).to.deep.equal(sub.toArray(true));
+      expect(flatS.hunter).to.equal(hunter.address);
+      expect(flatS.hunterCid).to.equal(sub.hunterCid);
+      expect(flatS.passCount).to.equal(sub.passCount);
+
+      await expect(bountyEscrow.bounties(bountyId + 1n)).to.be.revertedWith("bad bountyId");
+      await expect(bountyEscrow.subs(bountyId, submissionId + 1n)).to.be.revertedWith("bad submissionId");
     });
 
     it("creates the lens in the constructor, pointing back at the escrow (the aggregator is read from it)", async function () {

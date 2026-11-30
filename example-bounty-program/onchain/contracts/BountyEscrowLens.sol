@@ -50,6 +50,23 @@ contract BountyEscrowLens {
     /// @notice Page size cap for getBounties.
     uint256 public constant MAX_BATCH = 100;
 
+    /// @notice The escrow's constants (see BountyEscrow for what each one means). Their getters live
+    ///         here to keep the escrow's bytecode small; like every lens view they answer at the
+    ///         escrow's address.
+    uint256 public constant MAX_ACTIVE_EVALUATIONS = BountyRules.MAX_ACTIVE_EVALUATIONS;
+    uint256 public constant MAX_ROUNDS = BountyRules.MAX_ROUNDS;
+    uint256 public constant RERUN_WINDOW = BountyRules.RERUN_WINDOW;
+    uint256 public constant MAX_SUBMISSIONS_PER_BOUNTY = BountyRules.MAX_SUBMISSIONS_PER_BOUNTY;
+    uint256 public constant MIN_CID_LENGTH = BountyRules.MIN_CID_LENGTH;
+    uint256 public constant MAX_CID_LENGTH = BountyRules.MAX_CID_LENGTH;
+    uint256 public constant MAX_ALPHA = BountyRules.MAX_ALPHA;
+    uint256 public constant MAX_FEE_SCALING_FACTOR = BountyRules.MAX_FEE_SCALING_FACTOR;
+    uint256 public constant PAYOUT_GAS_LIMIT = BountyRules.PAYOUT_GAS_LIMIT;
+    uint256 public constant INLINE_REFUND_GAS_LIMIT = BountyRules.INLINE_REFUND_GAS_LIMIT;
+    uint256 public constant SCORE_SCALE = BountyRules.SCORE_SCALE;
+    uint256 public constant SCORE_DIVISOR = BountyRules.SCORE_DIVISOR;
+    string public constant ADDENDUM = "";
+
     /// @notice A submission's current round as the aggregator sees it, and what the escrow's rule
     ///         (BountyRules) makes of it.
     struct OracleResult {
@@ -77,6 +94,71 @@ contract BountyEscrowLens {
     }
 
     // ------------- Bounty views -------------
+
+    /// @notice The raw `bounties` getter (one entry, its fields as separate values): what the escrow's
+    ///         public array used to answer, kept here to save the escrow's bytecode. Same values as
+    ///         getBounty, without the wrapping struct.
+    function bounties(uint256 bountyId) external view returns (
+        address creator,
+        string memory evaluationCid,
+        uint64 requestedClass,
+        uint8 threshold,
+        uint128 payoutWei,
+        uint64 createdAt,
+        uint64 submissionDeadline,
+        BountyEscrow.BountyStatus status,
+        address winner,
+        uint64 submissions,
+        address targetHunter,
+        uint128 creatorDeterminationPayment,
+        uint128 arbiterDeterminationPayment,
+        uint64 creatorAssessmentWindowSize,
+        BountyEscrow.OracleParams memory oracle,
+        uint8 juryK,
+        uint8 juryM,
+        uint8 juryN,
+        uint8 juryP,
+        uint40 juryTimeout,
+        uint8 quota,
+        uint8 forfeitLine,
+        uint128 bond,
+        uint8 outcomes
+    ) {
+        _returnFlat(abi.encode(escrow.getBounty(bountyId)));
+    }
+
+    /// @notice The raw `subs` getter (one entry, its fields as separate values): what the escrow's
+    ///         public array used to answer, kept here to save the escrow's bytecode. Same values as
+    ///         getSubmission, without the wrapping struct.
+    function subs(uint256 bountyId, uint256 submissionId) external view returns (
+        address hunter,
+        string memory hunterCid,
+        address evalWallet,
+        bytes32 verdiktaAggId,
+        BountyEscrow.SubmissionStatus status,
+        uint8 acceptance,
+        uint8 rejection,
+        uint64 submittedAt,
+        uint64 finalizedAt,
+        uint96 ethMaxBudget,
+        uint64 creatorWindowEnd,
+        address funder,
+        address bondFunder,
+        uint96 bondHeld,
+        uint64 rerunDeadline,
+        uint8 rounds,
+        uint8 passCount
+    ) {
+        _returnFlat(abi.encode(escrow.getSubmission(bountyId, submissionId)));
+    }
+
+    /// @dev Return an ABI-encoded dynamic struct as its fields: the same bytes without the leading
+    ///      offset word (inside the struct, offsets count from its own start).
+    function _returnFlat(bytes memory enc) private pure {
+        assembly ("memory-safe") {
+            return(add(enc, 64), sub(mload(enc), 32))
+        }
+    }
 
     /// @notice Get the effective status of a bounty for frontend display
     /// @dev Returns: "OPEN", "EXPIRED", "AWARDED", or "CLOSED"
@@ -111,7 +193,7 @@ contract BountyEscrowLens {
         if (b.status != BountyEscrow.BountyStatus.Open) return false;
         if (block.timestamp > _prepareCutoff(b)) return false;
         if (b.creatorAssessmentWindowSize > 0 &&
-            escrow.submissionCount(bountyId) >= escrow.MAX_SUBMISSIONS_PER_BOUNTY()) return false;
+            escrow.submissionCount(bountyId) >= MAX_SUBMISSIONS_PER_BOUNTY) return false;
         return true;
     }
 
@@ -295,7 +377,7 @@ contract BountyEscrowLens {
             if (!open || block.timestamp >= b.submissionDeadline) return "DEAD";
             if (_anyPassing(bountyId, b, agg, type(uint256).max)) return "DEAD";
             if (bytes(_juryProblem(b, agg)).length != 0) return "DEAD";   // the aggregator refuses the jury
-            if (escrow.activeEvaluations(bountyId) >= escrow.MAX_ACTIVE_EVALUATIONS()) return "AWAIT_SLOT";
+            if (escrow.activeEvaluations(bountyId) >= MAX_ACTIVE_EVALUATIONS) return "AWAIT_SLOT";
             return "START";
         }
         if (st == BountyEscrow.SubmissionStatus.PendingVerdikta) {
@@ -313,10 +395,10 @@ contract BountyEscrowLens {
             if (block.timestamp > s.rerunDeadline || !open || block.timestamp >= b.submissionDeadline) {
                 return "EXPIRE_RERUN";
             }
-            if (s.rounds >= escrow.MAX_ROUNDS()) return "EXPIRE_RERUN";   // unreachable: never awaits then
+            if (s.rounds >= MAX_ROUNDS) return "EXPIRE_RERUN";   // unreachable: never awaits then
             if (_anyPassing(bountyId, b, agg, submissionId)) return "AWAIT_EXPIRY";
             if (bytes(_juryProblem(b, agg)).length != 0) return "AWAIT_EXPIRY";   // a re-run would be refused
-            if (escrow.activeEvaluations(bountyId) >= escrow.MAX_ACTIVE_EVALUATIONS()) return "AWAIT_SLOT";
+            if (escrow.activeEvaluations(bountyId) >= MAX_ACTIVE_EVALUATIONS) return "AWAIT_SLOT";
             return "RERUN";
         }
         // Resolved: Failed / PassedPaid / PassedUnpaid

@@ -117,7 +117,7 @@ const SUBMISSION_STATUS_DESCRIPTIONS = {
   PassPending: 'The round passed (at least Q scores at the threshold); finalize pays it',
   AwaitingCreator: 'Waiting for the bounty creator\'s approval window',
   AwaitingRerun: 'Soft fail (R to Q-1 scores at the threshold), or a round with no result: may re-run within 2 hours, keeping its place and bond',
-  NoResult: 'No result: the round failed or was cancelled, or a re-run was not taken in time (RERUN_EXPIRED); the bond is returned',
+  NoResult: 'No result: the round failed or was cancelled, a re-run was not taken in time (RERUN_EXPIRED), or half of the jury could not fetch the submitted work (WORK_UNAVAILABLE: final, the oracle prepay is kept); the bond is returned',
   HardFail: 'Hard fail: fewer than R arbiter scores at the threshold; the bond went to the creator',
   Evaluating: 'The round is running (draw, commits, reveals) and has no result yet',
   Prepared: 'Prepared on-chain but not started',

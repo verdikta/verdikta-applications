@@ -3665,7 +3665,8 @@ router.get('/:jobId/submissions', async (req, res) => {
 
       // Failed: the escrow's marker says why (v2); older records fall back to zero scores and no justification
       if (status === 'failed' || status === 'rejected') {
-        if (sub.failureReason === 'NO_RESULT' || sub.failureReason === 'RERUN_EXPIRED') return 'NO_RESULT';
+        // WORK_UNAVAILABLE: half of the jury could not fetch the hunter's work (a decline quorum); final
+        if (sub.failureReason === 'NO_RESULT' || sub.failureReason === 'RERUN_EXPIRED' || sub.failureReason === 'WORK_UNAVAILABLE') return 'NO_RESULT';
         if (sub.failureReason === 'ORACLE_TIMEOUT') return 'TIMED_OUT';
         const hasZeroScores = (sub.acceptance === 0 || sub.acceptance == null) &&
                              (sub.rejection === 0 || sub.rejection == null);
@@ -7351,7 +7352,9 @@ router.post('/:jobId/submissions/:submissionId/refresh', async (req, res) => {
     let failureReason = null;
     if (statusIndex === 2) { // Failed/REJECTED
       const known = localSubmission?.failureReason;
-      failureReason = known === 'NO_RESULT' || known === 'RERUN_EXPIRED' ? known : 'EVALUATION_FAILED';
+      // WORK_UNAVAILABLE: half of the jury declined, all saying the hunter's work could not be
+      // evaluated for the same reason (unreachable, say): no re-run, and the unspent prepay is kept.
+      failureReason = known === 'NO_RESULT' || known === 'RERUN_EXPIRED' || known === 'WORK_UNAVAILABLE' ? known : 'EVALUATION_FAILED';
     }
     // v2: an undrawn or open round on an expired bounty is NOT failed — it still resolves (a
     // result, closeFailedRound, or cancellation after a day), and the deadline only stops new

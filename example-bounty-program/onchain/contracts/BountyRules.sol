@@ -30,6 +30,19 @@ library BountyRules {
     uint256 internal constant SCORE_SCALE = 1_000_000;
     uint256 internal constant SCORE_DIVISOR = 10_000;
 
+    // The escrow's limits (documented in BountyEscrow; published as getters by BountyEscrowLens,
+    // which the escrow serves at its own address).
+    uint256 internal constant MAX_ACTIVE_EVALUATIONS = 64;
+    uint256 internal constant MAX_ROUNDS = 6;
+    uint256 internal constant RERUN_WINDOW = 2 hours;
+    uint256 internal constant MAX_SUBMISSIONS_PER_BOUNTY = 128;
+    uint256 internal constant MIN_CID_LENGTH = 46;
+    uint256 internal constant MAX_CID_LENGTH = 100;
+    uint256 internal constant MAX_ALPHA = 1000;
+    uint256 internal constant MAX_FEE_SCALING_FACTOR = 1000;
+    uint256 internal constant PAYOUT_GAS_LIMIT = 120_000;
+    uint256 internal constant INLINE_REFUND_GAS_LIMIT = 200_000;
+
     // aggregator phases (IVerdiktaAggregator)
     uint8 internal constant PH_DRAW = 1;
     uint8 internal constant PH_BEACON = 2;

@@ -138,6 +138,7 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
         uint256[] aggregated;
         uint256 revealCount;
         string justifications;
+        uint32 declined;           // 0, or 1 + (blame | mode << 8): a decline quorum
         mapping(uint256 => uint256[]) reveals;
     }
     mapping(uint256 => Round) private _rounds;
@@ -195,6 +196,17 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
         r.beaconAnswers = answered;
         r.beaconsDone = deadlinePassed;
         if (answered >= r.beaconFees) r.anchor = uint40(block.timestamp);   // the quorum-th value's time
+    }
+
+    /// @notice Half of the K seats decline with the same blame and mode (fulfill's decline answer):
+    ///         the round is over, settle is due at once.
+    function scriptDeclineQuorum(bytes32 aggId, uint8 blame, uint16 mode) external {
+        Round storage r = _round(aggId);
+        if (r.phase != PH_COMMIT || block.timestamp > r.deadline || blame > 2) revert WrongPhase();
+        if (2 * uint256(r.commits) > r.k) revert Unreachable();   // the other half must be free to decline
+        r.declined = uint32(1 + (uint256(blame) | (uint256(mode) << 8)));
+        r.deadline = uint40(block.timestamp - 1);
+        emit DeclineQuorum(aggId, blame, mode);
     }
 
     /// @notice `count` more commits arrive (the M+-th closes the commit phase, as in fulfill).
@@ -421,7 +433,8 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
                 }
                 _refund(r, aggId, POOL);
             } else {
-                _refund(r, aggId, r.requester);
+                uint256 d = r.declined;
+                _refund(r, aggId, d != 0 && (d - 1) & 0xff == 2 ? POOL : r.requester);
             }
             emit EvaluationFailed(aggId, ph);
         }
@@ -480,6 +493,11 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
     {
         Round storage r = _rounds[uint256(aggId)];
         return (r.k, r.m, r.n, r.p, r.timeout);
+    }
+
+    function getDecline(bytes32 aggId) external view override returns (bool quorum, uint8 blame, uint16 mode) {
+        uint256 d = _rounds[uint256(aggId)].declined;
+        if (d != 0) return (true, uint8(d - 1), uint16((d - 1) >> 8));
     }
 
     function isFailed(bytes32 aggId) external view override returns (bool) {

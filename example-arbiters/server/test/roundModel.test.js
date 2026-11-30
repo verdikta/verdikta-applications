@@ -8,7 +8,9 @@ const M = 5, N = 4;
 const asSlots = (flags) => flags.map((f) => ({ flags: f }));
 
 test('decodeSlotFlags and mPlus', () => {
-  assert.deepEqual(decodeSlotFlags(D | C | P | R | CT), { dispatched: true, committed: true, promoted: true, revealed: true, counted: true });
+  assert.deepEqual(decodeSlotFlags(D | C | P | R | CT), { dispatched: true, committed: true, promoted: true, revealed: true, counted: true, inCluster: false, declined: false });
+  assert.equal(decodeSlotFlags(D | C | P | R | CT | 32).inCluster, true);   // in the result's cluster
+  assert.equal(decodeSlotFlags(D | 64).declined, true);                     // answered with a decline
   assert.equal(decodeSlotFlags(D).committed, false);
   assert.equal(mPlus(6, 5), 6);
   assert.equal(mPlus(8, 5), 7);
@@ -150,6 +152,11 @@ test('slotOutcome: commit phase charges a dispatched non-committer only with K/2
   assert.equal(nc.code, CODE.NOCOMMIT_FAILED);
   assert.equal(nc.tDelta, -pts.nocommit);
   assert.equal(nc.frozenSkip, true);   // no commit: skipped if frozen at the round end
+  // after a decline quorum the failure is the request's: nobody is charged
+  assert.equal(so({ settlePhase: PHASE.COMMIT, commits: 3, flags: D, declineQuorum: true }).scored, false);
+  assert.equal(so({ settlePhase: PHASE.COMMIT, commits: 3, flags: D | 64, declineQuorum: true }).scored, false);
+  // a lone decliner in a round that failed for lack of commits is a seat that did not commit
+  assert.equal(so({ settlePhase: PHASE.COMMIT, commits: 3, flags: D | 64 }).code, CODE.NOCOMMIT_FAILED);
   // a slot whose dispatch failed was never sent the job (review 2026-11-26 #7)
   assert.equal(so({ settlePhase: PHASE.COMMIT, commits: 3, flags: 0 }).scored, false);
   assert.match(so({ settlePhase: PHASE.COMMIT, commits: 3, flags: 0 }).note, /never dispatched/);

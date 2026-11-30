@@ -117,7 +117,7 @@ check warns, and refuses nothing, when report.md has no such section; commit say
 Exit codes:
   0  done
   1  refused or failed (check: its forecast short of a pass; maker request: the site refused the draft or its build)
-  2  usage error
+  2  usage error (maker request: also --send-again with nothing to send again)
   3  it needs --yes or --waive-appeal: read what it printed, then run it again with that flag
   4  still pending (a transaction, status --wait out of time, or maker request's build): run the same command again
   5  status --wait: the claim's round ended with no verdict, finalized or not yet: read what it printed

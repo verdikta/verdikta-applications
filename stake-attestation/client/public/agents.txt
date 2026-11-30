@@ -515,7 +515,7 @@ Exit codes:
   1  refused or failed: stderr says why, as "verdikta-attest: <CODE>: <text>" (check: its forecast)
      LISTING_ON_HOLD: `commit` on a listing its maker holds; nothing was sent, and section 3,
      step 1, says what is left to do
-  2  usage error (USAGE)
+  2  usage error (USAGE; NOTHING_TO_SEND_AGAIN: maker request with --send-again and nothing to send again)
   3  it needs --yes (NEEDS_ACKNOWLEDGEMENT) or --waive-appeal (NEEDS_WAIVER): read what it
      printed, then run it again with that flag
   4  still pending (TX_PENDING, WALLET_BUSY, or status --wait out of time): run the same command again

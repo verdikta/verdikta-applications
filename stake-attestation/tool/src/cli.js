@@ -302,7 +302,7 @@ function printRequest(print, r) {
     out(`The arguments of list() are saved (${LISTING_STATE_DIR}/list.json). ${r.listMatches ? 'They are the draft\'s, by the rule the listing page uses, the disclosure key included.' : `They are NOT the draft's: they differ in ${r.listDiffers.join(', ')}. Do not send them to the chain.`}`);
     const failed = `Baseline scan: it FAILED (${r.scanError ?? 'no code'})${r.findings === null ? ', and left no document' : `; its ${r.findings} findings are from what ran before it did, not from a whole scan`}`;
     out(r.scan === 'saved' ? `${r.scanStatus === 'ok' ? `Baseline scan: read for this wallet, ${r.findings} findings` : failed} (${LISTING_STATE_DIR}/scan.json). It is yours alone: the site shows it to nobody else.`
-      : r.scan === 'unread' ? 'Baseline scan: not read yet, since the time given to wait was over. Run request again to read it.' : `Baseline scan: none to read (${r.scan}).`);
+      : r.scan === 'unread' ? 'Baseline scan: not read yet: the site could not be asked, or the time given to wait was over. Run request again to read it.' : `Baseline scan: none to read (${r.scan}).`);
   }
 }
 

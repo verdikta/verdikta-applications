@@ -934,9 +934,9 @@ test('bounty 400: claims reveal in commit order, and the document says how to se
   const byName = new Map(callers);
   assert.match(byName.get('settle'), /emit StakeAttestation\.Settled\(claimId,/);
   assert.match(byName.get('expire'), /emit StakeAttestation\.Expired\(claimId,/);
-  // an abandoned claim ahead: anyone may expire it, the keeper only where that is turned on, and the tool has no verb
-  assert.match(flat, /A claim ahead of yours that its hunter abandons leaves the queue only when someone calls `expire\(claimId\)` on it, once its own deadline has passed \(steps 3, 5 and 6\): anyone may, the site's keeper does not unless its operator has turned that on, and `verdikta-attest` has no command for it\./);
-  assert.match(read('server', 'src', 'config.js'), /expire: onOff\(env, 'SA_KEEPER_EXPIRE', false\),/, 'the keeper expires claims only when set to');
+  // an abandoned claim ahead: anyone may expire it, the keeper does unless that is turned off, and the tool has no verb
+  assert.match(flat, /A claim ahead of yours that its hunter abandons leaves the queue only when someone calls `expire\(claimId\)` on it, once its own deadline has passed \(steps 3, 5 and 6\): anyone may, the site's keeper does unless its operator has turned that off, and `verdikta-attest` has no command for it\./);
+  assert.match(read('server', 'src', 'config.js'), /expire: onOff\(env, 'SA_KEEPER_EXPIRE', true\),/, 'the keeper expires claims unless set not to');
   assert.ok(!commands().includes('expire'), 'the tool has no expire command');
   assert.match(toolSrc('status.js'), /If that claim is abandoned, it leaves the queue only when someone calls expire on it after its own deadline: anyone may, and this tool has no command for it\./);
   // --json writes every bigint as a string of digits, so a deadline not yet set is "0", which is not falsy

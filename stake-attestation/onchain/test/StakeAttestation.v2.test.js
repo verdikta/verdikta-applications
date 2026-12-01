@@ -124,6 +124,8 @@ describe("StakeAttestation: the v2 aggregator", function () {
       ["P = 0", { ...SMALL, P: 0 }],
       ["P = 1 with N > 1", { ...SMALL, P: 1 }],
       ["N above 40", { K: 50, M: 45, N: 41, P: 17, timeout: 600 }],
+      // a verdict has six values; the aggregator keeps six of an answer only up to N = 27
+      ["N above 27", { K: 50, M: 38, N: 28, P: 17, timeout: 900 }],
       ["a zero timeout", { ...SMALL, timeout: 0 }],
       // review 2026-11-28: more than half of the seats must be promoted (2M > K), as the aggregator requires
       ["half of its seats or fewer promoted (K 12, M 6)", { K: 12, M: 6, N: 4, P: 3, timeout: 300 }],

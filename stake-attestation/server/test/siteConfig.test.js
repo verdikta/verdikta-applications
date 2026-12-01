@@ -31,7 +31,7 @@ test('a deployment: its address, chain, start block and the indexer\'s defaults'
   assert.ok(path.isAbsolute(c.chain.dataDir));
   assert.equal(c.keeper.enabled, true);
   assert.equal(c.keeper.keyEnv, 'SA_KEEPER_PRIVATE_KEY');
-  assert.equal(c.keeper.expire, false);
+  assert.equal(c.keeper.expire, true);
   assert.deepEqual(c.archives.gateways, []);
 });
 
@@ -136,7 +136,7 @@ test('no price boost by default: the site sets no fee floor, and the class prese
 test('the oracle jury: Small by default, SA_ORACLE_JURY for every listing, refused as list() refuses it', () => {
   const base = { SA_ATTESTATION_TRUST: 'dev', SA_CHAIN_ID: '31337', SA_PINNING: 'mock' };
   const plain = loadConfig(base);
-  assert.deepEqual(plain.oracle.jury, { K: 6, M: 5, N: 4, P: 3, timeout: 300 });
+  assert.deepEqual(plain.oracle.jury, { K: 6, M: 5, N: 4, P: 3, timeout: 900 });
   assert.equal(plain.oracleJuryFixed, false);
   const fixed = loadConfig({ ...base, SA_ORACLE_JURY: '12, 9, 7, 5, 900' });
   assert.deepEqual(fixed.oracle.jury, { K: 12, M: 9, N: 7, P: 5, timeout: 900 });
@@ -148,7 +148,7 @@ test('the oracle jury: Small by default, SA_ORACLE_JURY for every listing, refus
     ['6,5,4,3,0', /timeout/],
     ['6,5,4,5,300', /K >= M >= N >= P >= 1/],
     ['6,7,4,3,300', /K >= M >= N >= P >= 1/],
-    ['50,45,41,3,300', /N is at most 40/],
+    ['50,45,41,3,300', /N is at most 27/],
     ['6,5,4,1,300', /P is at least 2 unless N is 1/],
     ['256,5,4,3,300', /K is a whole number/],
   ]) {

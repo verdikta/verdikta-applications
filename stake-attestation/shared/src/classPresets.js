@@ -9,7 +9,8 @@
  * checks it at list (checkJury below, the same rules); the aggregator checks its live limits per
  * request (K <= maxJury and the keeper's shortlist, T+ < timeout <= maxTimeout and one day).
  *
- * What a listing takes from a class: the jury and withBeacons (listingOracleOf). The other fields
+ * What a listing takes from a class: the jury's K, M, N and P, and withBeacons (listingOracleOf; the
+ * round timeout is the listing's own, LISTING_ROUND_TIMEOUT below). The other fields
  * are the bounty program's and stay here only so the copies are equal: quota and forfeitLine are
  * BountyEscrow's Q-of-N rule (a listing settles one round's result), bondUsd and offeredUpToUsd are a
  * bounty's (a listing's hunter bond is the maker's, in the signed spec), and feeFloorUsd is a USD
@@ -63,25 +64,40 @@ export const LISTING_CLASSES = Object.freeze(CLASS_PRESETS.filter((c) => c.key !
 /** The class a listing gets when its request names none. */
 export const DEFAULT_LISTING_CLASS = 'small';
 
-/** The largest N the contract takes (ClaimLogic.setOracle, as the aggregator's AggregatorLib.checkJury). */
-export const MAX_COUNTED = 40;
+/**
+ * The largest N the contract takes (ClaimLogic.setOracle). The aggregator's own limit is 40, but it
+ * keeps six values of a reveal only up to N = 27 (one above it), and a listing's verdict has six.
+ */
+export const MAX_COUNTED = 27;
 
 export function presetByKey(key) {
   return CLASS_PRESETS.find((c) => c.key === key) || null;
 }
 
 /**
+ * The round timeout of a listing's jury, in seconds from the draw. A listing takes its class's K, M,
+ * N and P but not its timeout: the presets' 300 s (Jumbo 600 s) are for the bounty program's text
+ * evaluations, while a code-review evaluation has one deadline of 780 s from receipt (the arbiter's
+ * CODE_REVIEW_DEADLINE_MS) inside a job of 840 s, and a node sees the request up to about 30 s after
+ * the draw. The aggregator drops a commit that lands after the timeout, so with 300 s every claim
+ * whose jurors ran the sandbox and the jury ended with no result (review 2026-12-01). 900 s is the
+ * design's figure (BUILD_PLAN, G2) and what the end-to-end run has always used.
+ */
+export const LISTING_ROUND_TIMEOUT = 900;
+
+/**
  * What a listing of class `key` sets in its oracle settings: { jury: { K, M, N, P, timeout }, withBeacons }.
+ * The timeout is LISTING_ROUND_TIMEOUT, or the class's own when that is longer.
  * @throws {Error} for a class listings do not offer
  */
 export function listingOracleOf(key) {
   if (!LISTING_CLASSES.includes(key)) throw new Error(`unknown listing class: ${key}`);
   const c = presetByKey(key);
-  return { jury: { ...c.jury }, withBeacons: c.withBeacons };
+  return { jury: { ...c.jury, timeout: Math.max(c.jury.timeout, LISTING_ROUND_TIMEOUT) }, withBeacons: c.withBeacons };
 }
 
 /**
- * What ClaimLogic.setOracle refuses as "bad jury" (K >= M >= N >= P >= 1, 2M > K, N <= 40, P >= 2 unless N = 1, a
+ * What ClaimLogic.setOracle refuses as "bad jury" (K >= M >= N >= P >= 1, 2M > K, N <= 27, P >= 2 unless N = 1, a
  * timeout above 0), and what the ABI cannot hold (each count a uint8, the timeout a uint40): a sentence, or
  * null for a jury the contract takes. The aggregator's live limits (maxJury, the keeper's shortlist,
  * T+ < timeout <= maxTimeout and one day) are checked by each request, not here.

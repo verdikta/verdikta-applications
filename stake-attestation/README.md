@@ -959,11 +959,13 @@ and `HOME` (`SA_BUILDER_BUILD_ENV`, `SA_BUILDER_SIGN_ENV`, never one of the serv
 variables), the build queue, and the oracle parameters (`SA_ORACLE_*`; the class is common's
 `code-standard`). A listing's jury is its class preset's unless `SA_ORACLE_JURY="K,M,N,P,timeout"`
 gives every listing one jury (for a chain whose arbiters cannot seat the presets, or a longer
-round; the end-to-end run sets 6,5,4,3,900); it is checked as `list()` checks it. The presets'
-timeouts are the bounty program's (300 s, Jumbo 600 s, from the draw), while an arbiter's job may take
-up to 840 s on a code-review evaluation (the arbiter's `chainlink-node/basicJobSpec`): commits are
-taken until the deadline, so a claim whose jurors run longer than the timeout ends with no result.
-`SA_ORACLE_JURY` sets a longer timeout, up to the aggregator's `maxTimeout` (3,600 s by default) and never above one day (86,400 s). `SA_ORACLE_BEACONS=on`
+round; the end-to-end run sets 6,5,4,3,900); it is checked as `list()` checks it. A listing takes its
+class's K, M, N and P but not its timeout: the presets' timeouts are the bounty program's (300 s,
+Jumbo 600 s, from the draw), while an arbiter's job may take up to 840 s on a code-review evaluation
+(the arbiter's `chainlink-node/basicJobSpec`), and commits are taken only until the deadline. So every
+listing's round timeout is 900 s (`LISTING_ROUND_TIMEOUT` in `shared/src/classPresets.js`); the
+aggregator's `maxTimeout` must allow it (3,600 s by default).
+`SA_ORACLE_JURY` sets another timeout, up to the aggregator's `maxTimeout` (3,600 s by default) and never above one day (86,400 s). `SA_ORACLE_BEACONS=on`
 asks for beacons on every listing; off, only a class that asks for them (Jumbo) has them. A credential is named by its variable and read when it is used, so the
 parsed config holds none.
 
@@ -1116,7 +1118,9 @@ broadcast transaction cannot be recalled, so a confirm is sent only two keeper c
 plus poll interval, 150 s each with the defaults) and two minutes before the deadline, and one still
 pending within one cycle and two minutes of it is replaced by a transfer to itself at once, whatever
 its age (`confirmMargins`, `server/src/site/keeper.js`); and
-`expire` only with `SA_KEEPER_EXPIRE=on`. On the v2 aggregator a request only escrows the prepay, so
+`expire` unless `SA_KEEPER_EXPIRE=off` (it is on by default: the keeper is the only part of the product
+that sends `expire`, and a claim waiting for it holds its bond and blocks its listing's later claims and
+the maker's `close`). On the v2 aggregator a request only escrows the prepay, so
 the keeper also drives every round in flight (a Revealed claim's round, a Disputed claim's
 dispute-panel round; `SA_KEEPER_ROUNDS=off` turns this off), after the claim's own calls: `drawJury(claimId)`
 on the contract from block B+2 (twice with beacons: the stage, then the jury once the quorum is in),
@@ -1843,8 +1847,8 @@ never its value.
   another in commit order has no reveal deadline on-chain until it heads the listing's queue: `status` names the claim it
   waits for (`waitsFor`, the listing's `headClaim` when it is another claim), in its fix window and after a release, and
   prints no deadline until the chain has one. It also says that an abandoned claim ahead leaves the queue only when
-  someone calls `expire` on it: the tool has no verb for that, and the site's keeper expires claims only with
-  `SA_KEEPER_EXPIRE=on`.
+  someone calls `expire` on it: the tool has no verb for that, and the site's keeper expires claims unless
+  `SA_KEEPER_EXPIRE=off`.
 - **`status`** reads a judged claim's reason from the first block of its justification only (`Execution evidence v1`); jury text
   after it can say anything, and is not read. It shows the settlement safeguards (errata E7-E9), each from the lens: the appeal
   window (`appealDeadline`), the dispute-panel round's kind and result, a confirmation's window (`confirmWindow`), an appeal's

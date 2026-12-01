@@ -273,7 +273,7 @@ each deadline of your claim and what comes next.
    yours waits for, and until it is settled or expired `reveal` refuses with OUT_OF_ORDER and
    pins nothing. A claim ahead of yours that its hunter abandons leaves the queue only when
    someone calls `expire(claimId)` on it, once its own deadline has passed (steps 3, 5 and 6):
-   anyone may, the site's keeper does not unless its operator has turned that on, and
+   anyone may, the site's keeper does unless its operator has turned that off, and
    `verdikta-attest` has no command for it. With --json, `status` gives `waitsFor` (that claim's
    id, or null) and `times`, each id and time as a string of digits: `discloseDeadline` is your
    own deadline to disclose (step 3), met once `disclosed` is true; `revealableAt` is the end of

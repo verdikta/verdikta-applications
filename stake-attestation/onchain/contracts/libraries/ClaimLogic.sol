@@ -136,7 +136,8 @@ library ClaimLogic {
     ///         and writes only `l.oracle`.
     ///         The v2 terms: the fee floor fits a uint96 (the aggregator keeps a juror's fee in
     ///         one), the jury follows the aggregator's structural rules (K >= M >= N >= P >= 1,
-    ///         N <= 40, P >= 2 unless N = 1, a timeout above 0; maxJury, the keeper's shortlist and
+    ///         N <= 27 (a verdict has six values, and the aggregator keeps six of a reveal only up
+    ///         to N = 27: above it one, which is never a verdict), P >= 2 unless N = 1, a timeout above 0; maxJury, the keeper's shortlist and
     ///         the timeout bounds are left to each request), and each round's escrow,
     ///         maxTotalFee(fee, floor, withBeacons, K, P), must quote (it
     ///         reverts for a beacon request while the aggregator has no beacon contract), be above
@@ -157,7 +158,7 @@ library ClaimLogic {
         require(o.minOracleFee <= type(uint96).max, "bad fee floor");
         IVerdiktaAggregator.Jury calldata j = o.jury;
         require(
-            j.P != 0 && j.P <= j.N && j.N <= j.M && j.M <= j.K && j.M > j.K / 2 && j.N <= 40 &&
+            j.P != 0 && j.P <= j.N && j.N <= j.M && j.M <= j.K && j.M > j.K / 2 && j.N <= 27 &&
                 (j.P != 1 || j.N == 1) && j.timeout != 0,
             "bad jury"
         );

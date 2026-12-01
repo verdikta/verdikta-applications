@@ -58,7 +58,7 @@ describe('POST /api/listings, then GET /api/listings/:id', () => {
     assert.deepEqual(Object.keys(view.list.params.oracle).sort(), ['alpha', 'disputeMaxOracleFee', 'estimatedBaseCost', 'jury', 'maxFeeBasedScaling', 'maxOracleFee', 'minOracleFee', 'requestedClass', 'withBeacons']);
     // no class named: Small's jury, no beacons
     assert.equal(view.juryClass, 'small');
-    assert.deepEqual(view.list.params.oracle.jury, { K: 6, M: 5, N: 4, P: 3, timeout: 300 });
+    assert.deepEqual(view.list.params.oracle.jury, { K: 6, M: 5, N: 4, P: 3, timeout: 900 });
     assert.equal(view.list.params.oracle.withBeacons, false);
     assert.equal(view.list.params.oracle.requestedClass, String(codeReview.CODE_CLASSES['code-standard'].classId));
     assert.match(view.artifactHash, /^0x[0-9a-f]{64}$/);
@@ -69,9 +69,9 @@ describe('POST /api/listings, then GET /api/listings/:id', () => {
   // oracle terms (Jumbo's beacons on), and an operator's SA_ORACLE_JURY sets every listing's jury instead.
   test('the request\'s jury class sets the listing\'s jury and beacon flag', async () => {
     for (const [juryClass, jury, withBeacons] of [
-      ['medium', { K: 8, M: 5, N: 4, P: 3, timeout: 300 }, false],
-      ['large', { K: 21, M: 16, N: 13, P: 10, timeout: 300 }, false],
-      ['jumbo', { K: 50, M: 38, N: 27, P: 17, timeout: 600 }, true],
+      ['medium', { K: 8, M: 5, N: 4, P: 3, timeout: 900 }, false],
+      ['large', { K: 21, M: 16, N: 13, P: 10, timeout: 900 }, false],
+      ['jumbo', { K: 50, M: 38, N: 27, P: 17, timeout: 900 }, true],
     ]) {
       const s = await api({ builder: fakeBuilder() });
       const { res, json } = await submit(s, { ...listingRequest(), juryClass });

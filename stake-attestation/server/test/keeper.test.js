@@ -148,12 +148,12 @@ describe('finalize and settle when due', () => {
 });
 
 describe('expire', () => {
-  test('is left alone by default', async () => {
+  test('is left alone with SA_KEEPER_EXPIRE=off', async () => {
     const ctx = await chainContext();
     const { listingId } = await listing(ctx);
     const claimId = await commit(ctx, ctx.hunters[0], listingId);
     await increaseTime(ctx, HOUR + 1);
-    const site = siteFor(ctx);
+    const site = siteFor(ctx, { env: { SA_KEEPER_EXPIRE: 'off' } });
     try {
       assert.deepEqual((await cycle(site)).sent, []);
       assert.equal(await stateOf(ctx, claimId), 'Committed');
@@ -162,11 +162,13 @@ describe('expire', () => {
     }
   });
 
-  test('with SA_KEEPER_EXPIRE=on, an undisclosed claim is expired once the disclose window is over', async () => {
+  // on by default since 2026-12-01: nothing else in the product sends expire, and an unexpired claim
+  // holds its bond and blocks its listing's later claims and the maker's close
+  test('by default, an undisclosed claim is expired once the disclose window is over', async () => {
     const ctx = await chainContext();
     const { listingId } = await listing(ctx);
     const claimId = await commit(ctx, ctx.hunters[0], listingId);
-    const site = siteFor(ctx, { env: { SA_KEEPER_EXPIRE: 'on' } });
+    const site = siteFor(ctx);
     try {
       assert.deepEqual((await cycle(site)).sent, [], 'the disclose window is open');
       await increaseTime(ctx, HOUR + 1);

@@ -1,6 +1,8 @@
 // The keeper (node P4b1, erratum E4): the aggregator never calls back, so the site calls
 // finalize(claimId) once a claim's round is over, settle(claimId) once a judged claim may settle,
-// and, with SA_KEEPER_EXPIRE=on, expire(claimId) once a claim nobody can advance may be expired.
+// and expire(claimId) once a claim nobody can advance may be expired (SA_KEEPER_EXPIRE=off turns
+// that off; it is on by default because the client and the tool have no way to send expire, and an
+// unexpired claim keeps its bond, stops every later claim's reveal and stops the maker's close).
 // Erratum E9 (node P18): it also calls confirm(claimId) on a Judged claim that awaits the dispute
 // panel's confirmation, while the lens's confirmWindow is open (and not in its last minutes: see
 // CONFIRM_MARGIN_SECONDS), and again after a round with no verdict until the deadline

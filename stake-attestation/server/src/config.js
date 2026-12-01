@@ -112,7 +112,9 @@
 //   SA_KEEPER_REPLACE_AFTER_MS     a transaction still pending after this is re-sent at its nonce
 //                                  with higher fees (180000)
 //   SA_KEEPER_MAX_FEE_PER_GAS_WEI  the most the keeper pays per gas (10000000000, 10 gwei)
-//   SA_KEEPER_EXPIRE               off (default) | on: also expire claims nobody can advance
+//   SA_KEEPER_EXPIRE               on (default) | off: also expire claims nobody can advance. Nothing
+//                                  else in the product sends expire, and a claim that waits for it
+//                                  holds its bond and blocks its listing's queue and close
 //   SA_KEEPER_CONFIRM              on (default) | off: call confirm on a claim that awaits the dispute
 //                                  panel's confirmation (erratum E9; the listing's escrow pays it)
 //   SA_KEEPER_ROUNDS               on (default) | off: drive the v2 aggregator's rounds in flight:
@@ -212,7 +214,7 @@ function serviceUrl(env, name, fallback) {
 
 /**
  * SA_ORACLE_JURY, "K,M,N,P,timeout", as list() stores it ({ K, M, N, P, timeout }), or null when unset. The
- * contract's check (ClaimLogic.setOracle: K >= M >= N >= P >= 1, 2M > K, N <= 40, P >= 2 unless N = 1, a timeout above
+ * contract's check (ClaimLogic.setOracle: K >= M >= N >= P >= 1, 2M > K, N <= 27, P >= 2 unless N = 1, a timeout above
  * 0); the aggregator's live limits (maxJury, the keeper's shortlist, T+ < timeout <= maxTimeout and one day) are each
  * request's.
  */
@@ -400,7 +402,7 @@ function keeperConfig(env) {
     txTimeoutMs: integer(env, 'SA_KEEPER_TX_TIMEOUT_MS', 120000, { min: 1 }),
     replaceAfterMs: integer(env, 'SA_KEEPER_REPLACE_AFTER_MS', 180000),
     maxFeePerGasWei: wei(env, 'SA_KEEPER_MAX_FEE_PER_GAS_WEI', '10000000000'),
-    expire: onOff(env, 'SA_KEEPER_EXPIRE', false),
+    expire: onOff(env, 'SA_KEEPER_EXPIRE', true),
     confirm: onOff(env, 'SA_KEEPER_CONFIRM', true),
     rounds: onOff(env, 'SA_KEEPER_ROUNDS', true),
     withdrawMinWei: wei(env, 'SA_KEEPER_WITHDRAW_MIN_WEI', '100000000000000'),

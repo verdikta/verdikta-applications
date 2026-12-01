@@ -174,7 +174,7 @@ test('a maker lists and funds a repository version: server validation, report, l
   expect(l.lowestClassCounted).toBe(3n); // MEDIUM
   expect([l.fixWindow, l.disputeWindow, l.disclosureGrace, l.revealWindow]).toEqual([14n * DAY, 72n * HOUR, 48n * HOUR, 7n * DAY]);
   expect([...l.allowlist]).toEqual([stack.accounts.hunter]);
-  expect([l.oracle.jury.K, l.oracle.jury.M, l.oracle.jury.N, l.oracle.jury.P, l.oracle.jury.timeout]).toEqual([6n, 5n, 4n, 3n, 300n]);
+  expect([l.oracle.jury.K, l.oracle.jury.M, l.oracle.jury.N, l.oracle.jury.P, l.oracle.jury.timeout]).toEqual([6n, 5n, 4n, 3n, 900n]);
   expect(l.oracle.withBeacons).toBe(false);
   expect(l.valueAtRiskUsd).toBe(1250000n);
   expect([...l.knownIssueIds]).toEqual([`0x${knownIssueId.slice('sha256:'.length)}`]);

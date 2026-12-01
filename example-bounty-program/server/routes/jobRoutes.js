@@ -321,9 +321,13 @@ function parseJuryOverride(v) {
  * live limits (K <= maxJury and the keeper's shortlist, T+ < timeout <= maxTimeout and <= 1 day) are checked
  * separately when it can be read; each request checks them again.
  */
-function juryRuleError(j) {
+function juryRuleError(j, outcomes = 2) {
   if (!j || typeof j !== 'object') return 'jury is missing';
   const { K, M, N, P, timeout } = j;
+  // the aggregator keeps one value of each reveal above N = 27: only a one-number bounty can use such a jury
+  if (Number(outcomes) !== 1 && N > 27) {
+    return `jury ${K}/${M}/${N}/${P}: N above 27 needs outcomes = 1 (the aggregator keeps one value per answer above N = 27, so a two-value bounty would never get a result; contract: "bad jury")`;
+  }
   if (!(P >= 1 && P <= N && N <= M && M <= K && 2 * M > K && N <= 40 && (P !== 1 || N === 1))) {
     return `jury ${K}/${M}/${N}/${P} must satisfy K >= M >= N >= P >= 1, 2M > K, N <= 40 and P >= 2 unless N = 1 (contract: "bad jury")`;
   }
@@ -372,7 +376,7 @@ function resolveDecisionSettings(body = {}, { bountyUsd = null, ethUsd = null } 
   const { jury, quota, forfeitLine } = fromPreset;
   const outcomes = body.outcomes === undefined || body.outcomes === null || body.outcomes === '' ? preset.outcomes : Number(body.outcomes);
   if (outcomes !== 1 && outcomes !== 2) throw new Error('outcomes must be 1 (one number, the FUND score) or 2 ([DONT_FUND, FUND]) (contract: "bad outcomes")');
-  const juryErr = juryRuleError(jury);
+  const juryErr = juryRuleError(jury, outcomes);
   if (juryErr) throw new Error(juryErr);
   if (quota < 1 || forfeitLine > quota) throw new Error('quota must be at least 1 and forfeitLine at most quota (contract: "bad quota")');
   if (quota > jury.N) throw new Error(`quota ${quota} exceeds the jury's N (${jury.N}) (contract: "bad quota")`);

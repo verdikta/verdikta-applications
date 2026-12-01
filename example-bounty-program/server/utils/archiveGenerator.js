@@ -57,13 +57,26 @@ function buildEvaluationQuery({ workProductType, jobTitle, jobDescription, rubri
 function toOneOutcomeQuery(text) {
   const out = text
     .replace(/Provide scores for two outcomes:\n- DONT_FUND: The work product should NOT receive payment\n- FUND: The work product SHOULD receive payment/g,
-      'Provide ONE score, FUND, on a 0-100 scale: how fully the work product SHOULD receive payment (0 = it should not, 100 = it fully should). Give no other outcome.')
+      'Provide ONE number, FUND: how fully the work product SHOULD receive payment. The rules below work FUND out on a 0-100 scale (0 = it should not, 100 = it fully should); the score you REPORT is FUND x 10,000, an integer from 0 to 1,000,000 (see THE SCORE YOU REPORT below). Give no other outcome.')
     .replace(/DONT_FUND\s*=\s*100,\s*FUND\s*=\s*0/g, 'FUND = 0')
     .replace(/FUND\s*=\s*100,\s*DONT_FUND\s*=\s*0/g, 'FUND = 100')
     .replace(/^[ \t]*Set DONT_FUND = 100 - FUND\.\n/gm, '')
-    .replace(/FINAL SCORES: DONT_FUND=XX(\.X)?, FUND=(XX(?:\.X)?)/g, 'FINAL SCORE: FUND=$2');
-  return out;
+    .replace(/FINAL SCORES: DONT_FUND=XX(\.X)?, FUND=(XX(?:\.X)?)/g, 'FINAL SCORE: FUND=$2, reported score = FUND x 10,000');
+  // The answer's scale. An arbiter takes a one-number score as given, from 0 to 1,000,000, and never
+  // rescales it ("what 0 and 1,000,000 mean is stated in the request"), and the escrow compares it to
+  // threshold x 10,000. Until 2026-12-01 this text asked only for the 0-100 FUND, so a model that
+  // followed it answered 72 for 72%, which the escrow read as 0.0072%: every submission hard-failed.
+  const tail = 'The submitted work product will be provided in the next section.';
+  if (!out.endsWith(tail)) throw new Error('one-number query: the template no longer ends as expected');
+  return out.slice(0, -tail.length) + ONE_NUMBER_SCALE + '\n\n' + tail;
 }
+
+const ONE_NUMBER_SCALE = `=== THE SCORE YOU REPORT ===
+
+Your answer is ONE integer from 0 to 1,000,000. It is FUND, worked out on the 0-100 scale as described above, multiplied by 10,000:
+  0 means FUND = 0 (the work product should not receive payment); 1,000,000 means FUND = 100 (it fully should).
+  For example FUND = 72.4 is reported as 724000, FUND = 100 as 1000000, and FUND = 0 as 0.
+Do NOT report the 0-100 number itself: a reported 72 means 0.0072 out of 100, not 72 out of 100.`;
 
 /** Whether the fixed protocol text of a one-number query still names DONT_FUND (a builder bug). */
 function oneOutcomeTemplateIsClean() {

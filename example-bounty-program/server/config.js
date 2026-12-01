@@ -111,6 +111,11 @@ const config = {
   // commits, promote, close failed rounds, expire re-runs). Optional: without it every step stays
   // available to anyone through the calldata endpoints. Keep it in the secrets file, not .env.
   keeperPrivateKey: process.env.KEEPER_PRIVATE_KEY || '',
+  // Seconds between the keeper's own passes over the rounds in flight (SyncService.keeperTick). It
+  // runs apart from the event sync: a round with an absent juror needs closeCommits and then promote
+  // within about 145 s of T+, which a slow or backed-off sync cycle used to miss.
+  keeperIntervalSeconds: /^\d+$/.test(process.env.KEEPER_INTERVAL_SECONDS || '') && parseInt(process.env.KEEPER_INTERVAL_SECONDS, 10) >= 1
+    ? parseInt(process.env.KEEPER_INTERVAL_SECONDS, 10) : 10,
 
   // IPFS settings
   ipfsGateway: process.env.IPFS_GATEWAY || 'https://ipfs.io',

@@ -81,6 +81,18 @@ describe('RoundKeeper', () => {
     expect(calls).toHaveLength(2);
   });
 
+  // tend is called by the sync's hot poll and by the keeper's own loop (SyncService.keeperTick)
+  test('two callers at once send a step once', async () => {
+    const { keeper, calls } = makeKeeper();
+    const [a, b] = await Promise.all([
+      keeper.tend(1, 0, { nextAction: 'DRAW', phase: 1 }),
+      keeper.tend(1, 0, { nextAction: 'DRAW', phase: 1 }),
+    ]);
+    expect([a.sent, b.sent].sort()).toEqual([false, true]);
+    expect([a.reason, b.reason]).toContain('in_flight');
+    expect(calls.filter((c) => c.method === 'drawJury' && c.kind !== 'estimate')).toHaveLength(1);
+  });
+
   test('withdraws its own rewards from the aggregator when it owes them', async () => {
     const owing = makeKeeper({ owed: 5n });
     expect(await owing.keeper.withdrawRewards()).toHaveLength(1);

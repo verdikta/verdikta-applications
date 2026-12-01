@@ -6,7 +6,7 @@
  */
 
 const { ethers } = require('ethers');
-const { ContractService, BOUNTY_ESCROW_ABI } = require('../utils/contractService');
+const { ContractService, BOUNTY_ESCROW_ABI, isRangeTooWide } = require('../utils/contractService');
 
 const ADDRESS = '0x' + '11'.repeat(20);
 const iface = new ethers.Interface(BOUNTY_ESCROW_ABI);
@@ -62,5 +62,55 @@ describe('ContractService.getEventsSince', () => {
     const getLogs = jest.fn(async () => []);
     expect(await serviceWith(getLogs).getEventsSince(200, 199)).toEqual([]);
     expect(getLogs).not.toHaveBeenCalled();
+  });
+  // Review 2026-12-01: sepolia.base.org answered any range over 200 blocks with -32614. The chunk
+  // was fixed at 10,000, so a sync more than 200 blocks (40 s) behind failed every cycle for good.
+  test('a provider with a smaller cap: the range shrinks to what it names, and the sync catches up', async () => {
+    const calls = [];
+    const getLogs = jest.fn(async (f) => {
+      calls.push(f);
+      if (f.toBlock - f.fromBlock + 1 > 200) {
+        const e = new Error('could not coalesce error');
+        e.error = { code: -32614, message: 'eth_getLogs is limited to a 200 range' };
+        throw e;
+      }
+      return [closedLog(calls.length, f.fromBlock)];
+    });
+    const svc = serviceWith(getLogs);
+    const events = await svc.getEventsSince(1000, 1000 + 1204);
+    const ok = calls.filter((c) => c.toBlock - c.fromBlock + 1 <= 200);
+    expect(calls.length - ok.length).toBe(1);                       // one refusal, then the named size
+    expect(ok[0].fromBlock).toBe(1000);
+    expect(ok[ok.length - 1].toBlock).toBe(2204);
+    for (let i = 1; i < ok.length; i++) expect(ok[i].fromBlock).toBe(ok[i - 1].toBlock + 1);
+    expect(events).toHaveLength(ok.length);
+    // the smaller size is kept: the next call does not probe 10,000 again
+    getLogs.mockClear();
+    await svc.getEventsSince(3000, 3399);
+    expect(getLogs).toHaveBeenCalledTimes(2);
+  });
+
+  test('a provider that names no size: the range halves until it is accepted', async () => {
+    const getLogs = jest.fn(async (f) => {
+      if (f.toBlock - f.fromBlock + 1 > 700) throw new Error('query exceeds max block range');
+      return [];
+    });
+    const svc = serviceWith(getLogs);
+    await svc.getEventsSince(0, 9_999);
+    expect(svc._logChunk).toBe(625);                                // 10,000 -> 5,000 -> 2,500 -> 1,250 -> 625
+    const sent = getLogs.mock.calls.map(([f]) => f).filter((f) => f.toBlock - f.fromBlock + 1 <= 700);
+    expect(sent[0].fromBlock).toBe(0);
+    expect(sent[sent.length - 1].toBlock).toBe(9_999);
+  });
+
+  test('any other error is thrown as before, and so is a refused one-block range', async () => {
+    await expect(serviceWith(jest.fn(async () => { throw new Error('boom'); })).getEventsSince(1, 50)).rejects.toThrow('boom');
+    const always = jest.fn(async () => { throw new Error('eth_getLogs is limited to a 0 range'); });
+    await expect(serviceWith(always).getEventsSince(7, 7)).rejects.toThrow(/limited to/);
+    expect(isRangeTooWide(new Error('range 957167 exceeds limit of 10000'))).toBe(10000);
+    expect(isRangeTooWide(new Error('eth_getLogs is limited to a 200 range'))).toBe(200);
+    expect(isRangeTooWide(new Error('query returned more than 10000 results'))).toBe(true);
+    expect(isRangeTooWide(new Error('429 Too Many Requests'))).toBe(false);
+    expect(isRangeTooWide(new Error('execution reverted'))).toBe(false);
   });
 });

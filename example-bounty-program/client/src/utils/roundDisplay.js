@@ -24,6 +24,31 @@ export const ROUND_ACTION_LABELS = {
   DEAD: 'Cannot proceed',
 };
 
+/** The lens's nextAction values that are a call someone can send now to move a submission on. */
+export const ROUND_STEPS = Object.freeze(['DRAW', 'CLOSE_COMMITS', 'PROMOTE', 'FINALIZE', 'CLOSE_FAILED', 'EXPIRE_RERUN', 'RECOVER_REFUND']);
+
+/**
+ * Is a submission still unresolved ON CHAIN (its round in flight or awaiting a re-run, or the lens
+ * naming a step for it)? Such a submission holds its hunter's bond and unspent oracle prepay, and
+ * only its own calls (finalizeSubmission, closeFailedRound, expireRerun, the round steps) release
+ * them: the contract takes them whatever the bounty's state.
+ */
+export function unresolvedOnChain(submission, roundState) {
+  const s = submission?.onChainStatus;
+  return s === 'PendingVerdikta' || s === 'AwaitingRerun' || ROUND_STEPS.includes(roundState?.nextAction);
+}
+
+/**
+ * Should a submission's actions be hidden because its bounty is over (CLOSED or AWARDED)? Not while
+ * the submission is unresolved on chain. The page used to hide every action on an awarded bounty, so
+ * a hunter whose round finished after another submission won had no button to get the bond and the
+ * unspent prepay back (review 2026-12-01).
+ */
+export function submissionActionsLocked(bountyStatus, submission, roundState) {
+  const over = bountyStatus === 'CLOSED' || bountyStatus === 'AWARDED';
+  return over && !unresolvedOnChain(submission, roundState);
+}
+
 /** A jury { K, M, N, P, timeout } as numbers, or null (records from before item 15 stored an index). */
 export function juryOf(j) {
   if (!j || typeof j !== 'object' || !(Number(j.K) > 0)) return null;

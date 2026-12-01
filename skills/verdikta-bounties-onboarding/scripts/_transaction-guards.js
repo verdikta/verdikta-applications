@@ -131,6 +131,7 @@ export function decisionTerms(config) {
   // builds the evaluation package to ask for that many, and the escrow reads any other length as no result.
   const outcomes = uint(config.outcomes ?? merged.outcomes ?? 2, 'outcomes', 2n);
   if (outcomes !== 1n && outcomes !== 2n) throw new Error('outcomes must be 1 (one number, the FUND score) or 2 ([DONT_FUND, FUND]) (contract: "bad outcomes")');
+  if (outcomes !== 1n && N > 27n) throw new Error(`jury ${K}/${M}/${N}/${P}: N above 27 needs outcomes = 1 (the aggregator keeps one value per answer above N = 27; contract: "bad jury")`);
   return { bountyClass: preset.key, className: preset.name, outcomes, jury, quota, forfeitLine, bond: priced(config.bond, preset.bondUsd, 'bond'), minOracleFee: priced(o.minOracleFee, preset.feeFloorUsd, 'fee floor'), withBeacons };
 }
 /** The /jobs/create fields for decisionTerms: every one explicit (wei as decimal strings). */

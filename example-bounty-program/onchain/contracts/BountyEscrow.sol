@@ -440,7 +440,7 @@ contract BountyEscrow {
 
         // Oracle settings: reject anything the aggregator/keeper would reject at start.
         // The jury: the aggregator's structural rules (AggregatorLib.checkJury: K >= M >= N >= P >= 1,
-        // 2M > K, N <= 40, P >= 2 unless N = 1), so a bad jury is
+        // 2M > K, N <= 40 and N <= 27 unless the answer is one number, P >= 2 unless N = 1), so a bad jury is
         // refused here rather than at the first start. Its live limits (maxJury, the keeper's
         // shortlist, T+ < timeout <= maxTimeout) are owner-set and checked by each request.
         IVerdiktaAggregator.Jury memory j = p.jury;
@@ -466,6 +466,10 @@ contract BountyEscrow {
         // score (1; the aggregator keeps one value only on its largest juries). A round's result of any
         // other length is no result (BountyRules).
         require(p.outcomes == 1 || p.outcomes == 2, "bad outcomes");
+        // Above N = 27 the aggregator keeps ONE value of each reveal (its _maxLen: 20 values up to
+        // N = 13, 6 up to 27, 1 above), so a two-value bounty with such a jury would read every round
+        // as no result, each re-run costing its hunter the fees (review 2026-12-01).
+        require(p.outcomes == 1 || j.N <= 27, "bad jury");
 
         // The uint128 casts are safe: msg.value == max(payments), so both payments and the
         // escrowed amount are bounded by the ETH actually sent (far below 2^128 wei).

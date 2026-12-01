@@ -61,6 +61,9 @@ class RoundKeeper {
     this.now = now;
     this.inFlight = new Map();          // `${bountyId}:${submissionId}:${action}:${phase}` -> { hash, at }
     this.attempts = new Map();          // `${bountyId}:${submissionId}:${aggId}:${action}` -> { count, first }
+    this.busy = new Set();              // keys being simulated or sent right now (tend is called from two loops)
+    this.lastPassAt = 0;                // ms: the keeper loop's last completed pass (SyncService.keeperTick)
+    this.lastSendError = null;          // { at, action, error } of the last refused broadcast
     this.lastBalanceCheck = 0;
     this.lastWithdraw = 0;
     this.sent = 0;
@@ -92,7 +95,19 @@ class RoundKeeper {
     const attemptKey = `${bountyId}:${submissionId}:${state.aggId || ''}:${action}`;
     const attempts = this.attempts.get(attemptKey);
     if (attempts && attempts.count >= MAX_SENDS_PER_STEP) return { action, sent: false, reason: 'send_cap_reached' };
+    // The sync's hot poll and the keeper's own loop both call tend: while one of them is between its
+    // simulation and its broadcast, the other must not send the same step.
+    if (this.busy.has(key)) return { action, sent: false, reason: 'in_flight' };
+    this.busy.add(key);
+    try {
+      return await this._send(spec, key, attemptKey, attempts, bountyId, submissionId, state);
+    } finally {
+      this.busy.delete(key);
+    }
+  }
 
+  async _send(spec, key, attemptKey, attempts, bountyId, submissionId, state) {
+    const action = state.nextAction;
     let contract;
     if (spec.target === 'escrow') {
       contract = this.cs.contract.connect(this.signer);
@@ -131,6 +146,7 @@ class RoundKeeper {
       this.logger.info('[keeper] sent', { bountyId, submissionId, action, hash: tx.hash });
       return { action, sent: true, hash: tx.hash };
     } catch (err) {
+      this.lastSendError = { at: this.now(), action, error: String(err.shortMessage || err.message).slice(0, 200) };
       this.logger.warn('[keeper] send failed', { bountyId, submissionId, action, error: err.shortMessage || err.message });
       return { action, sent: false, reason: 'send_failed' };
     }

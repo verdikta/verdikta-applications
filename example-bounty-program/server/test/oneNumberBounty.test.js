@@ -28,10 +28,34 @@ describe('one-number bounties', () => {
     expect(primaryQuery.outcomes).toEqual(['FUND']);
     expect(manifest.juryParameters.NUMBER_OF_OUTCOMES).toBe(1);
     expect(primaryQuery.query).not.toMatch(/DONT_FUND/);
-    expect(primaryQuery.query).toMatch(/Provide ONE score, FUND/);
-    expect(primaryQuery.query).toMatch(/FINAL SCORE: FUND=XX\.X/);
+    expect(primaryQuery.query).toMatch(/Provide ONE number, FUND/);
+    expect(primaryQuery.query).toMatch(/FINAL SCORE: FUND=XX\.X, reported score = FUND x 10,000/);
     expect(primaryQuery.query).toMatch(/-> FUND = 0/);                        // the must-pass override
     expect(archiveGenerator.oneOutcomeTemplateIsClean()).toBe(true);           // every variant of the template
+  });
+
+  // An arbiter takes a one-number score as given on 0..1,000,000 and the escrow compares it to
+  // threshold x 10,000, so the query must say that scale: a query that asked only for the 0-100 FUND
+  // made every literal answer (72 for 72%) a hard fail.
+  it('a one-number query states the 0 to 1,000,000 reporting scale, in every variant of the template', () => {
+    const base = { rubricCid: CID, jobTitle: 'T', jobDescription: 'D', outcomes: 1 };
+    const variants = [
+      undefined,                                                              // the fallback query
+      criteria,
+      criteria.filter((c) => c.must === true),
+      criteria.filter((c) => !c.must),
+    ];
+    for (const rubricCriteria of variants) {
+      if (rubricCriteria && rubricCriteria.length === 0) continue;
+      const q = archiveGenerator.evaluationPackageFiles({ ...base, rubricCriteria }).primaryQuery.query;
+      expect(q).toMatch(/ONE integer from 0 to 1,000,000/);
+      expect(q).toMatch(/FUND = 72\.4 is reported as 724000/);
+      expect(q).toMatch(/Do NOT report the 0-100 number itself/);
+      expect(q.endsWith('The submitted work product will be provided in the next section.')).toBe(true);
+      expect(q.indexOf('THE SCORE YOU REPORT')).toBeGreaterThan(q.indexOf('SCORING RULES'));
+    }
+    const two = archiveGenerator.evaluationPackageFiles({ ...base, outcomes: 2, rubricCriteria: criteria }).primaryQuery.query;
+    expect(two).not.toMatch(/1,000,000|THE SCORE YOU REPORT/);                  // two-outcome text is unchanged
   });
 
   it('the default is the two-outcome package, unchanged', () => {

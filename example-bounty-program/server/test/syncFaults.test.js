@@ -127,6 +127,89 @@ describe('a restart keeps tending the rounds in flight', () => {
   });
 });
 
+// Review 2026-12-01 (servers under failure): the keeper's set of rounds was loaded from the records
+// only on a process's first cycle, and the keeper ran only inside the sync cycle.
+describe('the keeper keeps every round in flight, and has its own loop', () => {
+  const pending = (id) => ({ submissionId: id, status: 'PENDING_EVALUATION', onChainStatus: 'PendingVerdikta', verdiktaAggId: OLD });
+  const keeperStub = (tended, answer = () => ({ sent: false })) => ({
+    prune() {}, housekeeping: async () => {}, lastPassAt: 0, sent: 0, lastSendError: null,
+    tend: async (b, s, st) => { tended.push([b, s, st.nextAction, st.aggId]); return answer(st); },
+  });
+
+  test('a bounty dropped from the hot set (a payout, a close) is tended again on the next cycle while a round on it is in flight', async () => {
+    global.__chain = chain({ head: 1000, count: 1 });
+    global.__chain.round = { nextAction: 'DRAW', phase: 1, phaseName: 'Requested' };
+    mockStore = { jobs: [{ jobId: 0, contractAddress: '0xescrow', syncedFromBlockchain: true, submissions: [pending(1)] }], nextId: 1,
+      syncState: { lastSyncedBlock: 990, lastKnownBountyCount: 1, version: 2 } };
+    const svc = new SyncService();
+    const tended = [];
+    svc.roundKeeper = keeperStub(tended);
+    await svc.syncNow();
+    expect(tended).toHaveLength(1);
+    svc.hotBountyIds.delete(0);              // what PayoutSent and BountyClosed do to the whole bounty
+    await svc.syncNow();
+    expect(tended).toHaveLength(2);          // before: never again until a restart
+    expect(svc.hotBountyIds.has(0)).toBe(true);
+    expect([...svc.keeperTargets.keys()]).toEqual(['0:1']);
+  });
+
+  test('keeperTick tends the rounds on record without a sync cycle, also while the sync keeps failing', async () => {
+    global.__chain = chain({ head: 1000, count: 1 });
+    global.__chain.round = { nextAction: 'PROMOTE', phase: 3, phaseName: 'Closing' };
+    global.__chain.chainAggId = NEW;
+    global.__chain.getBlockNumber = jest.fn(async () => { throw new Error('RPC down'); });
+    mockStore = { jobs: [{ jobId: 4, contractAddress: '0xescrow', syncedFromBlockchain: true, submissions: [pending(2), { submissionId: 3, status: 'APPROVED', onChainStatus: 'PassedPaid', verdiktaAggId: OLD }] }], nextId: 5,
+      syncState: { lastSyncedBlock: 990, lastKnownBountyCount: 1, version: 2 } };
+    const svc = new SyncService();
+    const tended = [];
+    svc.roundKeeper = keeperStub(tended);
+    await svc.syncNow();                     // fails before the hot poll
+    expect(svc.syncErrors).toBe(1);
+    expect(tended).toEqual([]);
+    await svc.keeperTick();
+    expect(tended).toEqual([[4, 2, 'PROMOTE', NEW]]);     // only the round in flight, at the chain's round id
+    expect(svc.roundKeeper.lastPassAt).toBeGreaterThan(0);
+    expect(svc.getStatus().keeper).toMatchObject({ enabled: true, roundsWatched: 1 });
+  });
+
+  test('closeCommits is followed by promote in the same pass once its transaction is mined', async () => {
+    global.__chain = chain({ head: 1000, count: 1 });
+    const states = [{ nextAction: 'CLOSE_COMMITS', phase: 2 }, { nextAction: 'PROMOTE', phase: 3 }];
+    global.__chain.getRoundState = jest.fn(async () => states.shift() || { nextAction: 'AWAIT_REVEALS', phase: 4 });
+    global.__chain.chainAggId = NEW;
+    global.__chain.provider = { waitForTransaction: jest.fn(async () => ({ status: 1 })) };
+    mockStore = { jobs: [{ jobId: 0, contractAddress: '0xescrow', submissions: [pending(0)] }], nextId: 1 };
+    const svc = new SyncService();
+    const tended = [];
+    svc.roundKeeper = keeperStub(tended, (st) => ({ sent: true, action: st.nextAction, hash: '0xh' }));
+    await svc.keeperTick();
+    expect(tended.map((t) => t[2])).toEqual(['CLOSE_COMMITS', 'PROMOTE']);
+    expect(global.__chain.provider.waitForTransaction).toHaveBeenCalledWith('0xh', 1, expect.any(Number));
+  });
+
+  test('a pass that is still running is not started again, and no keeper key means no pass', async () => {
+    global.__chain = chain();
+    let release;
+    global.__chain.getRoundState = jest.fn(() => new Promise((r) => { release = () => r({ nextAction: 'DRAW', phase: 1 }); }));
+    mockStore = { jobs: [{ jobId: 0, contractAddress: '0xescrow', submissions: [pending(0)] }], nextId: 1 };
+    const svc = new SyncService();
+    const tended = [];
+    svc.roundKeeper = keeperStub(tended);
+    const first = svc.keeperTick();
+    await new Promise((r) => setImmediate(r));
+    await svc.keeperTick();                  // returns at once
+    expect(global.__chain.getRoundState).toHaveBeenCalledTimes(1);
+    release();
+    await first;
+    expect(tended).toHaveLength(1);
+
+    const off = new SyncService();           // config.keeperPrivateKey is '' here
+    await off.keeperTick();
+    expect(off.roundKeeper).toBeNull();
+    expect(off.getStatus().keeper).toEqual({ enabled: false, configured: false });
+  });
+});
+
 describe('the keeper sends a beacon round\'s second draw without waiting out the first one\'s in-flight window', () => {
   const { RoundKeeper, IN_FLIGHT_MS } = require('../utils/roundKeeper');
   test('DRAW in the beacon phase is a new step, not a resend of the first DRAW', async () => {

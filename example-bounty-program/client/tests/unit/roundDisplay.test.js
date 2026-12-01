@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
   getSubmissionStatusLabel, isSubmissionOnChain, isSubmissionPending, isAwaitingRerun, roundVerdict,
 } from '../../src/utils/statusDisplay.js';
-import { jobDecision, fmtEth, ROUND_ACTION_LABELS, MAX_ROUNDS, RERUN_WINDOW_SECONDS } from '../../src/utils/roundDisplay.js';
+import { jobDecision, fmtEth, ROUND_ACTION_LABELS, MAX_ROUNDS, RERUN_WINDOW_SECONDS, ROUND_STEPS, submissionActionsLocked, unresolvedOnChain } from '../../src/utils/roundDisplay.js';
 
 test('v2 statuses have their own labels and count as on-chain', () => {
   assert.equal(getSubmissionStatusLabel('SOFT_FAIL_PENDING_FINALIZATION'), 'Soft Fail — Pending Finalization');
@@ -57,4 +57,25 @@ test('roundVerdict follows the Q-of-N outcome, never the aggregate score (review
   assert.equal(roundVerdict('ACCEPTED_PENDING_CLAIM', { outcome: 'soft_fail' }), 'soft_fail');
   assert.equal(roundVerdict('REJECTED_PENDING_FINALIZATION', { outcome: 'not_ready' }), 'hard_fail');
   assert.equal(roundVerdict('Prepared', { outcome: 'no_result' }), null);
+});
+
+// Review 2026-12-01: once a bounty was Awarded the page hid every action, so a hunter whose round
+// finished after another submission won could not finalize it: bond and unspent prepay stayed held.
+test('a finished bounty keeps a submission\'s actions while it is unresolved on chain', () => {
+  const pending = { onChainStatus: 'PendingVerdikta', status: 'ACCEPTED_PENDING_CLAIM' };
+  assert.equal(submissionActionsLocked('AWARDED', pending, { nextAction: 'FINALIZE' }), false);
+  assert.equal(submissionActionsLocked('AWARDED', pending, undefined), false);                      // round state not read yet
+  assert.equal(submissionActionsLocked('CLOSED', { onChainStatus: 'AwaitingRerun' }, { nextAction: 'EXPIRE_RERUN' }), false);
+  // a stale local record: the lens still names a step
+  assert.equal(submissionActionsLocked('AWARDED', { onChainStatus: 'PassedUnpaid' }, { nextAction: 'RECOVER_REFUND' }), false);
+  for (const step of ROUND_STEPS) assert.equal(unresolvedOnChain({}, { nextAction: step }), true, step);
+  // resolved on chain: nothing left to do, as before
+  for (const s of ['PassedPaid', 'PassedUnpaid', 'Failed', 'Prepared']) {
+    assert.equal(submissionActionsLocked('AWARDED', { onChainStatus: s }, { nextAction: 'DONE' }), true, s);
+    assert.equal(submissionActionsLocked('CLOSED', { onChainStatus: s }, { nextAction: 'DEAD' }), true, s);
+  }
+  // an open bounty never locks
+  assert.equal(submissionActionsLocked('OPEN', { onChainStatus: 'Failed' }, { nextAction: 'DONE' }), false);
+  assert.equal(submissionActionsLocked('EXPIRED', pending, { nextAction: 'FINALIZE' }), false);
+  for (const step of ROUND_STEPS) assert.ok(ROUND_ACTION_LABELS[step], step);
 });

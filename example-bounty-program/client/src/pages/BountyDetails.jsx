@@ -47,7 +47,7 @@ import {
 } from '../utils/statusDisplay';
 import JustificationDisplay from '../components/JustificationDisplay';
 import RoundPanel from '../components/RoundPanel';
-import { ROUND_ACTION_LABELS, fmtEth, jobDecision } from '../utils/roundDisplay';
+import { ROUND_ACTION_LABELS, fmtEth, jobDecision, submissionActionsLocked } from '../utils/roundDisplay';
 import { formatUsd, fetchEthUsdPrice } from '../utils/usd';
 import { CREATOR_TRUST, requiresCreatorTrust, bondForfeitNotice } from '../../../shared/creatorTrust.js';
 import './BountyDetails.css';
@@ -3620,6 +3620,9 @@ function SubmissionCard({
   toast,
 }) {
   const bountyTerminal = bountyStatus === 'CLOSED' || bountyStatus === 'AWARDED';
+  // Actions stay available on a finished bounty while this submission is unresolved on chain: it
+  // still holds its hunter's bond and unspent prepay, and only its own calls release them.
+  const actionsLocked = submissionActionsLocked(bountyStatus, submission, roundState);
   const isPending = isPendingStatus(submission.status);
   const isOnChain = isSubmissionOnChain(submission.status);
   const isPrepared = submission.status === 'Prepared' || submission.status === 'PREPARED';
@@ -3659,7 +3662,7 @@ function SubmissionCard({
   // v2: closing a failed round (and every other round step) is offered by RoundPanel only
   // when the lens's nextAction names it; finalize is hidden while CLOSE_FAILED is the step.
   const canTimeout = isOnChain && roundState?.nextAction === 'CLOSE_FAILED';
-  const showRoundPanel = !bountyTerminal && (isOnChain || isSubmissionOnChain(submission.onChainStatus)) && !isPendingCreatorApproval;
+  const showRoundPanel = !actionsLocked && (isOnChain || isSubmissionOnChain(submission.onChainStatus)) && !isPendingCreatorApproval;
   // Only allow finalize for on-chain submissions (not Prepared)
   const canFinalize = isOnChain && !isPolling;
   const hasEvalReady = evaluationResult?.ready;
@@ -4113,7 +4116,22 @@ function SubmissionCard({
       )}
 
       {/* Stale submission notice when bounty is already closed/awarded */}
-      {isPending && bountyTerminal && (
+      {bountyTerminal && !actionsLocked && (
+        <div style={{
+          marginTop: '0.75rem',
+          padding: '0.5rem',
+          backgroundColor: '#fff3e0',
+          border: '1px solid #ffcc80',
+          borderRadius: '4px',
+          fontSize: '0.85rem',
+          color: '#6d4c00'
+        }}>
+          The bounty has already been {bountyStatus === 'AWARDED' ? 'awarded' : 'closed'}, so this submission
+          cannot win it. Its evaluation is still open on-chain and holds the hunter&rsquo;s bond and unspent
+          oracle prepay: finish it with the steps below to get them back. Anyone may send these steps.
+        </div>
+      )}
+      {isPending && actionsLocked && (
         <div style={{
           marginTop: '0.75rem',
           padding: '0.5rem',
@@ -4127,8 +4145,8 @@ function SubmissionCard({
         </div>
       )}
 
-      {/* Action buttons for pending submissions (hidden if bounty is already closed/awarded) */}
-      {isPending && !isPendingCreatorApproval && !bountyTerminal && walletState.isConnected && !isPolling && (
+      {/* Action buttons for pending submissions (hidden on a closed/awarded bounty once the submission is resolved on chain) */}
+      {isPending && !isPendingCreatorApproval && !actionsLocked && walletState.isConnected && !isPolling && (
         <div style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
 
           {/* Show Finalize ONLY if on-chain and (evaluation is ready OR timeout not yet available) */}
@@ -4194,8 +4212,8 @@ function SubmissionCard({
         />
       )}
 
-      {/* Claim/Finalize button for submissions awaiting on-chain finalization (hidden if bounty terminal) */}
-      {needsFinalization && !bountyTerminal && walletState.isConnected && (
+      {/* Claim/Finalize button for submissions awaiting on-chain finalization (kept on a finished bounty while unresolved on chain) */}
+      {needsFinalization && !actionsLocked && walletState.isConnected && (
         <div style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
           <div style={{
             padding: '0.75rem',

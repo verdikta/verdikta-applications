@@ -440,6 +440,9 @@ class ContractService {
     if (!(jury.P <= jury.N && jury.N <= jury.M && jury.M <= jury.K && 2 * jury.M > jury.K && jury.N <= 40 && (jury.P !== 1 || jury.N === 1))) {
       throw new Error(`Jury ${jury.K}/${jury.M}/${jury.N}/${jury.P} must satisfy K >= M >= N >= P >= 1, 2M > K, N <= 40 and P >= 2 unless N = 1`);
     }
+    if (Number(decision.outcomes ?? 2) !== 1 && jury.N > 27) {
+      throw new Error(`Jury ${jury.K}/${jury.M}/${jury.N}/${jury.P}: N above 27 needs a one-number answer (outcomes = 1); the aggregator keeps one value per answer above N = 27`);
+    }
     if (!Number.isInteger(quota) || quota < 1 || quota > 255) throw new Error('Quota (Q) must be an integer of at least 1');
     if (!Number.isInteger(forfeitLine) || forfeitLine < 0 || forfeitLine > quota) throw new Error('Forfeit line (R) must be an integer between 0 and Q');
     if (quota > jury.N) throw new Error(`Quota (Q = ${quota}) is above this jury's size N = ${jury.N}`);

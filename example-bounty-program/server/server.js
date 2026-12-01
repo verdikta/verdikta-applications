@@ -283,12 +283,29 @@ app.use(receiptRoutes);
 app.use(classRoutes);
 
 // Health check endpoint
+// The process answers, so the HTTP status is always 200; `status` says whether the parts that keep
+// rounds moving are working, for a monitor to alert on. Until 2026-12-01 this always said healthy,
+// also with the event sync failing for hours or the round keeper stopped (a keeper outage of 27
+// minutes forfeits the prepay of every round started in it).
 app.get('/health', (req, res) => {
-  res.json({
-    status: 'healthy',
-    timestamp: new Date().toISOString(),
-    version: require('./package.json').version
-  });
+  const body = { status: 'healthy', timestamp: new Date().toISOString(), version: require('./package.json').version };
+  if (process.env.USE_BLOCKCHAIN_SYNC === 'true') {
+    try {
+      const s = require('./utils/syncService').getSyncService().getStatus();
+      const problems = [];
+      if (s.consecutiveErrors >= 3) problems.push(`the event sync has failed ${s.consecutiveErrors} times in a row`);
+      if (s.keeper.enabled && s.keeper.secondsSinceLastPass !== null && s.keeper.secondsSinceLastPass > 120) {
+        problems.push(`the round keeper last completed a pass ${s.keeper.secondsSinceLastPass} s ago`);
+      }
+      if (s.keeper.enabled && s.keeper.lastSendError && Date.now() - Date.parse(s.keeper.lastSendError.at) < 10 * 60_000) {
+        problems.push(`the round keeper could not send ${s.keeper.lastSendError.action}: ${s.keeper.lastSendError.error}`);
+      }
+      body.sync = { consecutiveErrors: s.consecutiveErrors, lastSyncTime: s.lastSyncTime };
+      body.keeper = s.keeper;
+      if (problems.length) { body.status = 'degraded'; body.problems = problems; }
+    } catch { /* the sync service is not started yet */ }
+  }
+  res.json(body);
 });
 
 // --- Temp-directory diagnostics (place ABOVE error handlers and 404) ---

@@ -550,6 +550,9 @@ function syncHead(head, cursor) {
   return Math.max(Number(head) - conf, Number(cursor) || 0);
 }
 
+// How long a keeper pass waits for its closeCommits to be mined before sending promote in the same pass.
+const KEEPER_FOLLOW_UP_MS = 15_000;
+
 class SyncService {
   constructor(intervalMinutes = 2) {
     this.intervalMs = intervalMinutes * 60 * 1000;
@@ -567,6 +570,13 @@ class SyncService {
     // Moves rounds along (draw, close, promote, close failed, expire re-run) when a keeper key is
     // configured; undefined until first use, null without a key (see utils/roundKeeper.js).
     this.roundKeeper = undefined;
+    // The keeper's own loop (keeperTick): the rounds it tends, as the last sync cycle left them
+    // (`${bountyId}:${submissionId}` -> { bountyId, submissionId, aggId }), its timer and its guard.
+    this.keeperTargets = new Map();
+    this._keeperTargetsLoaded = false;
+    this.keeperTimer = null;
+    this._keeperBusy = false;
+    this.keeperIntervalMs = (config.keeperIntervalSeconds || 10) * 1000;
     this._staleCheckDone = false;
     // Note: chain-fields heal (Phase D.6) and submission-level heal (D.7) both
     // run every sync cycle and gate on per-record sentinels rather than a
@@ -601,10 +611,23 @@ class SyncService {
     };
     // First run fires immediately; subsequent runs are scheduled by tick().
     this.syncTimer = setTimeout(tick, 0);
+
+    // The round keeper has its own, shorter, steadier loop: see keeperTick.
+    const keeperLoop = async () => {
+      if (this._stopped) return;
+      try { await this.keeperTick(); } catch (err) { logger.warn('[keeper] pass failed', { error: err.message }); }
+      if (this._stopped) return;
+      this.keeperTimer = setTimeout(keeperLoop, this.keeperIntervalMs);
+    };
+    this.keeperTimer = setTimeout(keeperLoop, this.keeperIntervalMs);
   }
 
   stop() {
     this._stopped = true;
+    if (this.keeperTimer) {
+      clearTimeout(this.keeperTimer);
+      this.keeperTimer = null;
+    }
     if (this.syncTimer) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;
@@ -620,8 +643,99 @@ class SyncService {
       intervalMinutes: this.intervalMs / 60000,
       consecutiveErrors: this.syncErrors,
       nextDelayMs: this._computeNextDelay(),
-      hotBountyCount: this.hotBountyIds.size
+      hotBountyCount: this.hotBountyIds.size,
+      keeper: this.keeperStatus()
     };
+  }
+
+  /** What a monitor needs to know about the round keeper: is it on, when did it last pass, what failed. */
+  keeperStatus() {
+    const k = this.roundKeeper;
+    if (!k) return { enabled: false, configured: Boolean(config.keeperPrivateKey) };
+    return {
+      enabled: true,
+      roundsWatched: this.keeperTargets.size,
+      lastPassAt: k.lastPassAt ? new Date(k.lastPassAt).toISOString() : null,
+      secondsSinceLastPass: k.lastPassAt ? Math.round((Date.now() - k.lastPassAt) / 1000) : null,
+      sent: k.sent,
+      lastSendError: k.lastSendError ? { ...k.lastSendError, at: new Date(k.lastSendError.at).toISOString() } : null
+    };
+  }
+
+  /** The round keeper, made on first use: null without a key. */
+  async _ensureKeeper(contractService) {
+    if (this.roundKeeper === undefined) {
+      this.roundKeeper = createRoundKeeper(contractService, config.keeperPrivateKey);
+      if (this.roundKeeper) logger.info('[keeper] round keeper enabled', { address: await this.roundKeeper.address() });
+    }
+    return this.roundKeeper;
+  }
+
+  /** The rounds the keeper's loop tends, from the records: every submission with a round in flight. */
+  _setKeeperTargets(storage, currentContract) {
+    const targets = new Map();
+    for (const job of storage.jobs || []) {
+      if ((job.contractAddress || '').toLowerCase() !== currentContract) continue;
+      for (const sub of job.submissions || []) {
+        if (!needsHotPoll(sub)) continue;
+        const aggId = sub.verdiktaAggId;
+        if (!aggId || aggId === ethers.ZeroHash) continue;
+        targets.set(`${job.jobId}:${sub.submissionId}`, { bountyId: job.jobId, submissionId: sub.submissionId, aggId });
+      }
+    }
+    this.keeperTargets = targets;
+    this._keeperTargetsLoaded = true;
+  }
+
+  /**
+   * One pass of the round keeper over the rounds in flight, on its own timer (keeperIntervalMs).
+   *
+   * Until 2026-12-01 the keeper ran only inside the sync cycle's hot poll, after the event handlers.
+   * Anything slow there delayed it: IPFS reads for a new bounty (60 s measured with unresponsive
+   * gateways), per-cycle work that grows with history, and above all the cycle's backoff after any
+   * error (up to 10 minutes). A round with an absent juror needs closeCommits after T+ and then
+   * promote before its deadline, about 145 s on a Small jury, so those rounds ended with no result.
+   * This pass reads only the escrow's lens (and the chain's round id for aggregator steps): no
+   * events, no IPFS, no storage write. The sync cycle still tends too; RoundKeeper.tend sends a
+   * step once whichever loop reaches it first.
+   *
+   * closeCommits is followed by promote in the same pass when its transaction is mined within a few
+   * seconds, instead of a whole interval later.
+   */
+  async keeperTick() {
+    if (this._keeperBusy) return;
+    this._keeperBusy = true;
+    try {
+      const contractService = getContractService();
+      const keeper = await this._ensureKeeper(contractService);
+      if (!keeper) return;
+      if (!this._keeperTargetsLoaded) {
+        // before the first sync cycle of this process has finished (or while it keeps failing)
+        this._setKeeperTargets(await jobStorage.readStorageStrict(), jobStorage.getCurrentContractAddress());
+      }
+      keeper.prune();
+      for (const t of [...this.keeperTargets.values()]) {
+        if (this._stopped) return;
+        try {
+          for (let step = 0; step < 2; step++) {
+            const state = await contractService.getRoundState(t.bountyId, t.submissionId);
+            if (state.error) break;
+            const aggId = await this._roundAggId(contractService, t.bountyId, { submissionId: t.submissionId, verdiktaAggId: t.aggId }, state);
+            const r = await keeper.tend(t.bountyId, t.submissionId, { ...state, aggId });
+            if (!r.sent || r.action !== 'CLOSE_COMMITS') break;
+            // promote is due as soon as closeCommits is mined (Base: a second or two)
+            const receipt = await contractService.provider.waitForTransaction(r.hash, 1, KEEPER_FOLLOW_UP_MS).catch(() => null);
+            if (!receipt) break;
+          }
+        } catch (err) {
+          logger.debug('[keeper] round check failed', { bountyId: t.bountyId, submissionId: t.submissionId, error: err.message });
+        }
+      }
+      await keeper.housekeeping();
+      keeper.lastPassAt = Date.now();
+    } finally {
+      this._keeperBusy = false;
+    }
   }
 
   /**
@@ -838,15 +952,18 @@ class SyncService {
     // memory and is otherwise filled only by events: a restarted process (a crash, a deploy) would
     // neither poll nor keep any round already in flight until another event for its bounty arrived,
     // so an undrawn round could reach cancelUnsealed (its prepay to the arbiter pool) and a closed
-    // one go unpromoted. The first cycle of a process loads it from the records.
-    if (!this._hotSetLoaded) {
-      for (const job of storage.jobs) {
-        if ((job.contractAddress || '').toLowerCase() !== currentContract) continue;
-        if ((job.submissions || []).some(needsHotPoll)) this.hotBountyIds.add(job.jobId);
-      }
-      this._hotSetLoaded = true;
+    // one go unpromoted. So every cycle adds, from the records, each bounty with a round in flight
+    // (a pass over memory, no chain read). Loading it only on a process's first cycle left two holes
+    // until the next restart (review 2026-12-01): a bounty recorded by the gap fill below after its
+    // BountyCreated read failed never entered the set, and PayoutSent / BountyClosed drop the whole
+    // bounty while other submissions' rounds on it are still in flight (their hunters need them
+    // finished to get the bond and the unspent prepay back).
+    for (const job of storage.jobs) {
+      if ((job.contractAddress || '').toLowerCase() !== currentContract) continue;
+      if ((job.submissions || []).some(needsHotPoll)) this.hotBountyIds.add(job.jobId);
     }
     await this._pollHotBounties(storage, currentContract, contractService);
+    this._setKeeperTargets(storage, currentContract);   // what the keeper's own loop tends until the next cycle
 
     // Phase D: bountyCount check — fill any gaps from 0 to bountyCount. Read at the cursor's block:
     // a count from a node behind it (a load-balanced RPC) would make the stale check below orphan
@@ -1789,10 +1906,7 @@ class SyncService {
   // ==========================================================================
 
   async _pollHotBounties(storage, currentContract, contractService) {
-    if (this.roundKeeper === undefined) {
-      this.roundKeeper = createRoundKeeper(contractService, config.keeperPrivateKey);
-      if (this.roundKeeper) logger.info('[keeper] round keeper enabled', { address: await this.roundKeeper.address() });
-    }
+    await this._ensureKeeper(contractService);
     if (this.hotBountyIds.size === 0) return;
 
     const zeroHash = ethers.ZeroHash;

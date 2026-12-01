@@ -140,6 +140,9 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       ["a jury with P = 0", { jury: { ...SMALL, P: 0 } }, "bad jury"],
       ["a jury with P = 1 and N > 1", { jury: { ...SMALL, P: 1 }, quota: 1, forfeitLine: 1 }, "bad jury"],
       ["a jury with N above 40", { jury: { K: 50, M: 45, N: 41, P: 17, timeout: 600 } }, "bad jury"],
+      // the aggregator keeps one value of each answer above N = 27, so two values need N <= 27
+      ["a two-value answer with N above 27", { jury: { K: 50, M: 38, N: 28, P: 17, timeout: 600 }, quota: 17, forfeitLine: 12, outcomes: 2 }, "bad jury"],
+      ["a two-value answer with N = 40", { jury: { K: 50, M: 45, N: 40, P: 17, timeout: 600 }, quota: 17, forfeitLine: 12, outcomes: 2 }, "bad jury"],
       // review 2026-11-28: more than half of the seats must be promoted (2M > K), as the aggregator requires
       ["a jury that promotes half of its seats or fewer (K 12, M 6)", { jury: { K: 12, M: 6, N: 4, P: 3, timeout: 300 } }, "bad jury"],
       ["a jury of many seats and M = 2", { jury: { K: 50, M: 2, N: 2, P: 2, timeout: 300 }, quota: 2, forfeitLine: 1 }, "bad jury"],
@@ -646,7 +649,7 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       ["timeout 0", { ...SMALL, timeout: 0 }, "timeout at or below tPlus"],
       ["timeout at T+", { ...SMALL, timeout: 155 }, "timeout at or below tPlus"],
       ["timeout above maxTimeout", { ...SMALL, timeout: 7200 }, "timeout above maxTimeout"],
-      ["K above maxJury", { K: 60, M: 40, N: 40, P: 3, timeout: 300 }, "K above maxJury"],
+      ["K above maxJury", { K: 60, M: 40, N: 27, P: 3, timeout: 300 }, "K above maxJury"],
     ]) {
       it(`${label}: named, a prepared submission is DEAD, and its start is refused`, async function () {
         const f = await loadFixture(fixture);
@@ -788,6 +791,11 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
         await expect(f.escrow.connect(f.creator).createBounty(p, { value: BOUNTY })).to.be.revertedWith("bad outcomes");
       }
       expect((await f.escrow.getBounty((await createBounty(f, { outcomes: 1 })).bountyId)).outcomes).to.equal(1n);
+      // a jury that counts more than 27 answers is for one-number bounties only (the aggregator keeps
+      // one value of each answer above N = 27)
+      const big = { jury: { K: 50, M: 45, N: 40, P: 17, timeout: 600 }, quota: 17, forfeitLine: 12 };
+      expect((await f.escrow.getBounty((await createBounty(f, { ...big, outcomes: 1 })).bountyId)).juryN).to.equal(40n);
+      await expect(createBounty(f, { ...big, outcomes: 2 })).to.be.revertedWith("bad jury");
       expect((await f.escrow.getBounty((await createBounty(f)).bountyId)).outcomes).to.equal(2n);
     });
 

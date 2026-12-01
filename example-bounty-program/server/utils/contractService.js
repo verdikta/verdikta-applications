@@ -12,8 +12,41 @@ const { fundedBountyWei } = require('./bountyAmounts');
 const { AGGREGATOR_ABI, PHASES, OUTCOMES, SUBMISSION_STATUSES } = require('./aggregatorAbi');
 const logger = require('./logger');
 
-// Largest block range per eth_getLogs call (Infura and public Base RPCs reject more).
-const GET_LOGS_MAX_BLOCKS = 10_000;
+// Largest block range per eth_getLogs call to start from (GET_LOGS_MAX_BLOCKS). Providers differ and
+// change their caps: on 2026-12-01 sepolia.base.org refused anything over 200 blocks (40 s of Base
+// Sepolia), so a sync that fell further behind than that failed every cycle and never caught up, and
+// the round keeper with it. getEventsSince therefore shrinks the range when the provider says it is
+// too wide (isRangeTooWide) and keeps the smaller size for the life of the process.
+const GET_LOGS_MAX_BLOCKS = (() => {
+  const v = parseInt(process.env.GET_LOGS_MAX_BLOCKS, 10);
+  return Number.isInteger(v) && v >= 1 ? v : 10_000;
+})();
+
+const RPC_TIMEOUT_MS = (() => {
+  const v = parseInt(process.env.RPC_TIMEOUT_MS, 10);
+  return Number.isInteger(v) && v >= 1000 ? v : 30_000;
+})();
+
+/** The text of a provider error, wherever ethers put it. */
+function errorText(error) {
+  return [error?.message, error?.shortMessage, error?.error?.message, error?.info?.error?.message, error?.info?.responseBody]
+    .filter((x) => typeof x === 'string').join(' | ');
+}
+
+/**
+ * Did the provider refuse an eth_getLogs call for its block range (or for too many results)? Returns
+ * the range it says it allows when it names one, true when it names none, false for any other error.
+ */
+function isRangeTooWide(error) {
+  const text = errorText(error);
+  const code = error?.error?.code ?? error?.info?.error?.code;
+  const hit = code === -32614 || code === -32005 ||
+    /limited to a \d+ range|exceeds? (the )?limit of \d+|block range|range (is )?too (large|wide)|exceed(s|ed)? (the )?(max(imum)?|allowed)[^|]*(range|blocks)|too many blocks|more than \d+ results|response size (exceeded|is too large)|log response size/i.test(text);
+  if (!hit) return false;
+  const m = /limited to a (\d+) range|exceeds? (?:the )?limit of (\d+)|(?:max(?:imum)?|up to)[^|\d]{0,40}?(\d[\d,]*) ?-?blocks?/i.exec(text);
+  const allowed = m ? parseInt((m[1] || m[2] || m[3]).replace(/,/g, ''), 10) : NaN;
+  return Number.isInteger(allowed) && allowed >= 1 ? allowed : true;
+}
 
 // BountyEscrow ABI: the merged escrow + lens ABI generated from the contracts
 // (onchain/abi/BountyEscrow.json, scripts/build-merged-abi.js). One source for every tuple, so a
@@ -155,7 +188,11 @@ const RESOLVE_GAS_NOTE = 'closeFailedRound may need >1.5M gas: it settles the ro
 
 class ContractService {
   constructor(providerUrl, contractAddress) {
-    this.provider = new ethers.JsonRpcProvider(providerUrl);
+    // ethers waits 300 s for an answer by default. One hung request then held the sync cycle, or
+    // the keeper's pass, for five minutes: longer than a round's whole commit window.
+    const request = new ethers.FetchRequest(providerUrl);
+    request.timeout = RPC_TIMEOUT_MS;
+    this.provider = new ethers.JsonRpcProvider(request);
     this.contract = new ethers.Contract(contractAddress, BOUNTY_ESCROW_ABI, this.provider);
     this.contractAddress = contractAddress;
     this._iface = new ethers.Interface(BOUNTY_ESCROW_ABI);
@@ -215,9 +252,24 @@ class ContractService {
    */
   async getEventsSince(fromBlock, toBlock) {
     const logs = [];
-    for (let start = fromBlock; start <= toBlock; start += GET_LOGS_MAX_BLOCKS) {
-      const end = Math.min(toBlock, start + GET_LOGS_MAX_BLOCKS - 1);
-      logs.push(...await this._getLogsWithRetry({ address: this.contractAddress, fromBlock: start, toBlock: end }));
+    if (!this._logChunk) this._logChunk = GET_LOGS_MAX_BLOCKS;
+    for (let start = fromBlock; start <= toBlock;) {
+      const end = Math.min(toBlock, start + this._logChunk - 1);
+      try {
+        logs.push(...await this._getLogsWithRetry({ address: this.contractAddress, fromBlock: start, toBlock: end }));
+        start = end + 1;
+      } catch (error) {
+        // The provider allows less than this range: shrink it (to what it names, else by half) and
+        // ask again from the same block. A one-block range that is still refused is a real error.
+        const allowed = isRangeTooWide(error);
+        const span = end - start + 1;
+        if (!allowed || span <= 1) throw error;
+        const next = Math.max(1, Math.min(allowed === true ? Math.floor(span / 2) : allowed, span - 1));
+        logger.warn('getEventsSince: the provider refused the block range; using a smaller one from now on', {
+          was: this._logChunk, now: next, fromBlock: start, toBlock: end, error: errorText(error).slice(0, 200)
+        });
+        this._logChunk = next;
+      }
     }
 
     const events = [];
@@ -663,6 +715,7 @@ module.exports = {
   capGas,
   getContractService,
   ContractService,
+  isRangeTooWide,
   normalizeOracleSettings,
   normalizeDecisionSettings,
   normalizeJury,

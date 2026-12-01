@@ -106,9 +106,12 @@ function RegisterArbiterSection({
             the operator contract. Fill the fields or import a previously downloaded backup. This
             stakes {stakeRequirement ? Number(stakeRequirement) : 'the required'}&nbsp;wVDKA (the
             keeper&rsquo;s stake requirement). The site registers without a health hash chain, so
-            the arbiter stays frozen until its node&rsquo;s health job re-syncs (automatic, about a
-            minute after the job runs); registering from the node with <code>register-oracle.sh</code>{' '}
-            avoids that step.
+            the arbiter stays frozen until its node&rsquo;s health job re-syncs. That job does not
+            exist yet for an arbiter registered here: afterwards, run <code>register-oracle.sh</code>{' '}
+            on the node once (it skips the registration and creates the health job; the re-sync then
+            takes about a minute). Until you do, the arbiter stays frozen and is never selected.
+            Registering from the node with <code>register-oracle.sh</code> in the first place avoids
+            the extra step.
           </p>
 
           <div className="register-import">

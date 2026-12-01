@@ -74,7 +74,9 @@ export function buildDescriptor({ network, keeperAddress, operator, owner, jobId
       'Editable fields: operator, jobId, fee (ETH decimal), classes (1-5 integers). ' +
       'Importing this on the My Arbiters "Register an arbiter" section registers it with the v2 ' +
       'ReputationKeeper, staking the current stake requirement. The site registers with an empty ' +
-      'hash-chain head, so the arbiter stays frozen until its node health job re-syncs. ' +
+      'hash-chain head, so the arbiter stays frozen until its node answers a health call: run ' +
+      'register-oracle.sh on the node once afterwards (it creates the health job for this job id; ' +
+      'without that job nothing answers and the arbiter stays frozen). ' +
       'A previously registered (operator, jobId) keeps its scores and offenses.',
     network,
     keeperAddress,
@@ -215,7 +217,7 @@ export const REASON_TEXT = {
   understaked: 'Under-staked: its stake is below the keeper\'s requirement, so it is not selected. Top up the stake.',
   understakedUnflagged: 'Its stake is below the keeper\'s current requirement, but it is still selected: the keeper only re-checks the stake when it changes (a top-up or a burn). Top up before then.',
   feeAboveMax: 'Fee above the aggregator\'s maximum oracle fee: no request can select it. Lower the fee.',
-  resyncing: 'Frozen until its node re-syncs: registered without a hash-chain head (or its chain was lost). The node\'s health job re-syncs on its own within a minute or so of running, then answers a health call.',
+  resyncing: 'Frozen until its node re-syncs: registered without a hash-chain head (or its chain was lost). The node\'s health job for this job id re-syncs within a minute or so of running, then answers a health call. An arbiter registered from this site has no health job until register-oracle.sh is run on the node (it skips the registration and creates the job): until then it stays frozen.',
   frozen: 'Frozen: a health call went unanswered past the deadline. It is selectable again once its node answers.',
   callPending: 'A health call is waiting for its node\'s answer.',
   lowScore: 'A score is low: one far reveal (quality −major) or one failed round without a commit (timeliness −nocommit) would reach 0 and block it.',

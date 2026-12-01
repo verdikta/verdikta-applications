@@ -784,7 +784,7 @@ function MyArbiters() {
                             {badgeLabel(job)}
                           </span>
                           {(job.statusReasons || []).includes('resyncing') && (
-                            <div className="status-note">Not selectable until its node&rsquo;s health job re-syncs (automatic once the node runs).</div>
+                            <div className="status-note">Not selectable until its node&rsquo;s health job re-syncs. If you registered it from this site, run <code>register-oracle.sh</code> on the node once to create that job; with the job in place the re-sync is automatic.</div>
                           )}
                           {(job.statusReasons || []).includes('blocked') && job.blockedUntil > now && (
                             <div className="status-note">Blocked until {fmtDate(job.blockedUntil)}</div>

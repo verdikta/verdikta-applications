@@ -39,11 +39,12 @@ export function ResyncNotice({ done = false }) {
         {done ? 'Registered, but the arbiter is ' : 'After registering, the arbiter is '}
         <strong>frozen and will not be selected</strong> until its node is running and has
         re-synced its health hash chain. A browser can&rsquo;t hold that chain, so the site
-        registers without one; the node&rsquo;s health job sets up a fresh chain and answers a
-        health call on its own, usually within a minute or so of the job running. My Arbiters shows
-        it as &ldquo;Frozen (re-syncing)&rdquo; until then. Alternatively, register from the node
-        with <code>register-oracle.sh</code> (verdikta-arbiter installer), which creates the chain
-        and the health job.
+        registers without one, and <strong>the node has no health job for this arbiter yet</strong>.
+        Run <code>register-oracle.sh</code> (verdikta-arbiter installer) on the node once: it skips
+        the registration and creates the health job, which sets up a fresh chain and answers a
+        health call, usually within a minute or so. Until you run it nothing answers, and My
+        Arbiters keeps showing &ldquo;Frozen (re-syncing)&rdquo;. Registering from the node with
+        that script in the first place creates the chain and the health job in one step.
       </span>
     </div>
   );

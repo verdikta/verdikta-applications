@@ -47,9 +47,9 @@ import {
 } from '../utils/statusDisplay';
 import JustificationDisplay from '../components/JustificationDisplay';
 import RoundPanel from '../components/RoundPanel';
-import { ROUND_ACTION_LABELS, fmtEth } from '../utils/roundDisplay';
+import { ROUND_ACTION_LABELS, fmtEth, jobDecision } from '../utils/roundDisplay';
 import { formatUsd, fetchEthUsdPrice } from '../utils/usd';
-import { CREATOR_TRUST, requiresCreatorTrust } from '../../../shared/creatorTrust.js';
+import { CREATOR_TRUST, requiresCreatorTrust, bondForfeitNotice } from '../../../shared/creatorTrust.js';
 import './BountyDetails.css';
 
 // ============================================================================
@@ -2445,6 +2445,19 @@ function BountyDetails({ walletState }) {
           </div>
         </section>
       )}
+
+      {/* Hunter bond: a hard fail pays it to the creator (shared/creatorTrust.js) */}
+      {(() => {
+        const dec = jobDecision(job);
+        const notice = bondForfeitNotice({ bondWei: dec.bondWei, forfeitLine: dec.forfeitLine, N: dec.N });
+        if (!notice) return null;
+        return (
+          <section className="bond-notice" role="note" style={{ backgroundColor: '#fffbeb', border: '1px solid #d97706', borderRadius: 8, padding: '0.75rem 1rem', marginBottom: '1rem', color: '#78350f', fontSize: '0.9rem' }}>
+            <p style={{ margin: 0, fontWeight: 600 }}>Hunter bond: {fmtEth(dec.bondWei)} ETH. {notice.label}</p>
+            <p style={{ margin: '0.35rem 0 0 0' }}>{notice.text}</p>
+          </section>
+        );
+      })()}
 
       {/* Windowed Bounty Notice */}
       {job?.creatorAssessmentWindowSize > 0 && (

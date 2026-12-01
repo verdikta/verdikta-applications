@@ -54,4 +54,30 @@ function creatorTrustNotice(job) {
     : null;
 }
 
-module.exports = { CREATOR_TRUST, requiresCreatorTrust, creatorTrustNotice };
+/**
+ * Where a forfeited hunter bond goes: to the bounty's CREATOR (owner decision 2026-11-30, review
+ * 2026-11-28: not to the arbiters, which would give those who judge the work a reason, or the look of
+ * one, to fail it; and not burned). The creator therefore gains when a hunter hard-fails, and the
+ * protection is that everything the creator set is public before a hunter commits: the rubric, the
+ * threshold, the jury, the forfeit line and the bond. So it is said wherever a hunter decides.
+ * `forfeitLine` (R) and `N` come from the bounty's decision settings; either may be null.
+ */
+function bondForfeitText({ forfeitLine, N } = {}) {
+  const line = forfeitLine != null && Number(forfeitLine) > 0
+    ? `fewer than ${Number(forfeitLine)}${N != null ? ` of the ${Number(N)}` : ''} arbiters score your work at the threshold`
+    : 'the jury hard-fails your work';
+  return `If ${line} (a hard fail), your bond goes to this bounty's creator. Every other outcome returns it. ` +
+    'The creator chose the rubric, the threshold, the jury, this line and the bond, and all of them are shown ' +
+    'here: read them before you submit, because a bounty written to fail honest work pays its creator.';
+}
+
+/** `{ code, label, text }` for a bounty with a hunter bond, or null without one. `bondWei` as a string or number. */
+function bondForfeitNotice({ bondWei, forfeitLine, N } = {}) {
+  let bonded = false;
+  try { bonded = BigInt(bondWei || 0) > 0n; } catch { bonded = false; }
+  return bonded
+    ? { code: 'BOND_FORFEIT_TO_CREATOR', label: 'A hard fail pays your bond to the creator', text: bondForfeitText({ forfeitLine, N }) }
+    : null;
+}
+
+module.exports = { CREATOR_TRUST, requiresCreatorTrust, creatorTrustNotice, bondForfeitText, bondForfeitNotice };

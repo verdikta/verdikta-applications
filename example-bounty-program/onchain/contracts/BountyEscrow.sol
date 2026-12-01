@@ -774,6 +774,11 @@ contract BountyEscrow {
             }
             _returnBond(bountyId, submissionId);
         } else if (v.outcome == BountyRules.Outcome.HardFail) {
+            // The forfeited bond goes to the CREATOR (owner decision 2026-11-30, review 2026-11-28): not
+            // to the arbiter pool, which would give those who judge the work a reason, or the look of
+            // one, to fail it. A creator so gains from a hard fail; a hunter's protection is that the
+            // rubric, threshold, jury, forfeit line and bond are all public before it commits (the
+            // website and API say so with the terms: shared/creatorTrust.js, bondForfeitNotice).
             _removePending(bountyId, submissionId);
             s.status = SubmissionStatus.Failed;
             _emitFinalized(s, bountyId, submissionId, false, false, cids);

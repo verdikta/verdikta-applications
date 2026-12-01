@@ -25,3 +25,12 @@ test('the list, the bounty page, the submit page and the create form all show th
   assert.ok(read('BountyDetails.jsx').includes('payment not guaranteed'));
   assert.ok(CREATOR_TRUST.label.length > 0);
 });
+
+test('the bounty page and the submit page say that a hard fail pays the bond to the creator', () => {
+  const { bondForfeitNotice } = require('../../../shared/creatorTrust.js');
+  assert.match(bondForfeitNotice({ bondWei: '1', forfeitLine: 2, N: 4 }).text, /fewer than 2 of the 4 arbiters.*creator/);
+  assert.equal(bondForfeitNotice({ bondWei: '0' }), null);
+  for (const page of ['BountyDetails.jsx', 'SubmitWork.jsx']) {
+    assert.ok(read(page).includes('bondForfeitNotice('), `${page} does not show the bond notice`);
+  }
+});

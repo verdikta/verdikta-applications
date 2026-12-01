@@ -4,7 +4,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { CREATOR_TRUST, requiresCreatorTrust, creatorTrustNotice } = require('../../shared/creatorTrust');
+const { CREATOR_TRUST, requiresCreatorTrust, creatorTrustNotice, bondForfeitNotice } = require('../../shared/creatorTrust');
 
 const HUNTER = `0x${'1'.repeat(40)}`;
 const ZERO = `0x${'0'.repeat(40)}`;
@@ -42,5 +42,27 @@ describe('creator trust (open bounty with a creator approval window)', () => {
     expect(agents).toMatch(/REQUIRES TRUST IN THE CREATOR/);
     expect(agents).toMatch(/creatorTrustRequired === true/);
     expect(agents).toMatch(/CREATOR_TRUST_REQUIRED/);
+  });
+});
+
+describe('the hunter bond: a hard fail pays it to the creator', () => {
+  test('a bounty with a bond says where it goes and on what line; one without says nothing', () => {
+    const n = bondForfeitNotice({ bondWei: '2000000000000000', forfeitLine: 8, N: 13 });
+    expect(n.code).toBe('BOND_FORFEIT_TO_CREATOR');
+    expect(n.text).toMatch(/fewer than 8 of the 13 arbiters/);
+    expect(n.text).toMatch(/goes to this bounty's creator/);
+    expect(n.text).toMatch(/read them before you submit/);
+    expect(bondForfeitNotice({ bondWei: 5, forfeitLine: null }).text).toMatch(/the jury hard-fails your work/);
+    expect(bondForfeitNotice({ bondWei: '0', forfeitLine: 1, N: 4 })).toBeNull();
+    expect(bondForfeitNotice({})).toBeNull();
+    expect(bondForfeitNotice({ bondWei: 'not a number' })).toBeNull();
+  });
+
+  test('the API and the agent documentation carry it', () => {
+    const routes = fs.readFileSync(path.join(__dirname, '../routes/jobRoutes.js'), 'utf8');
+    expect((routes.match(/bondNotice: jobBondNotice\(job\)/g) || []).length).toBe(4);   // details, submit flow, both prepares
+    const agents = fs.readFileSync(path.join(__dirname, '../routes/agentRoutes.js'), 'utf8');
+    expect(agents).toMatch(/BOND_FORFEIT_TO_CREATOR/);
+    expect(agents).toMatch(/The creator gains when you hard-fail/);
   });
 });

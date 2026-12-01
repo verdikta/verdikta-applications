@@ -23,7 +23,7 @@ import { apiService } from '../services/api';
 import { getContractService } from '../services/contractService';
 import { fmtEth, jobDecision, MAX_ROUNDS } from '../utils/roundDisplay';
 import { config, currentNetwork } from '../config';
-import { CREATOR_TRUST, requiresCreatorTrust } from '../../../shared/creatorTrust.js';
+import { CREATOR_TRUST, requiresCreatorTrust, bondForfeitNotice } from '../../../shared/creatorTrust.js';
 import {
   BountyStatus,
   getBountyStatusLabel,
@@ -728,6 +728,17 @@ function SubmitWork({ walletState }) {
         </div>
       )}
 
+      {(() => {
+        const notice = bondForfeitNotice({ bondWei: decision.bondWei, forfeitLine: decision.forfeitLine, N: decision.N });
+        if (!notice) return null;
+        return (
+          <div className="alert bond-notice" role="note" style={{ backgroundColor: '#fffbeb', border: '1px solid #d97706', borderRadius: 8, padding: '0.75rem 1rem', marginBottom: '1rem', color: '#78350f', fontSize: '0.9rem' }}>
+            <h3 style={{ marginTop: 0 }}>Hunter bond: {fmtEth(decision.bondWei)} ETH. {notice.label}</h3>
+            <p style={{ marginBottom: 0 }}>{notice.text}</p>
+          </div>
+        );
+      })()}
+
       {isWindowed && (
         <div className="alert alert-info windowed-info-panel">
           <h3>
@@ -741,7 +752,7 @@ function SubmitWork({ walletState }) {
           <p>
             If they don't approve within the window, AI evaluation becomes available. You (or anyone) can trigger it
             from this bounty's details page after the window expires. Triggering AI evaluation attaches
-            {' '}{startCostText}: the unspent prepay is refunded, and the bond comes back unless the jury hard-fails the work.
+            {' '}{startCostText}: the unspent prepay is refunded, and the bond comes back unless the jury hard-fails the work, in which case it goes to the creator.
           </p>
           <p>
             <strong>You will not be asked to fund the evaluation at submit time.</strong> Only ETH for gas is needed right now.

@@ -961,7 +961,10 @@ seed block was never stored, or a day after its start if it was (sealed but neve
 Outcome (Q-of-N, judged by the contract). Each juror's score is compared with the threshold:
   pass       >= Q scores at the threshold: paid (subject to payout priority), bond returned
   soft_fail  R..Q-1: the submission awaits a re-run (AwaitingRerun), keeping its place and bond
-  hard_fail  < R: Failed, the bond goes to the creator
+  hard_fail  < R: Failed, the bond goes to the CREATOR (bondNotice, code BOND_FORFEIT_TO_CREATOR, in
+             GET /api/jobs/:id). The creator gains when you hard-fail, and chose the rubric, the
+             threshold, the jury, R and the bond: all are public, so read them before you start.
+             A bounty written to fail honest work pays its creator; nobody refunds that bond.
   no_result  the round got no usable result: closeFailedRound, then it may re-run like a soft fail
              (unless half of the jury could not fetch or read YOUR WORK, all for the same reason:
              then the submission fails for good as WORK_UNAVAILABLE, with no re-run, the bond

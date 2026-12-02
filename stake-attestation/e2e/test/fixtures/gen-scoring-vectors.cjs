@@ -114,6 +114,9 @@ async function main() {
   for (const packed of [
     `QmUpload:${salt32}`, `Qm:with:colons:${salt32}`, `x:${salt32.toUpperCase()}`, `:${salt32}`, `QmUpload:${salt32.slice(1)}`,
     `QmUpload:${salt32}0`, `QmUpload-${salt32}`, `QmUpload:${salt32.slice(0, 31)}g`, '', 'QmUpload:be4cdf395cfcfd8b385f',
+    // the CID is letters and digits only (dispatcher review 2026-12-02)
+    `bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi:${salt32}`, `QmA,QmB:${salt32}`, `Qm Upload:${salt32}`,
+    `Qm/Upload:${salt32}`, `Qm_Upload:${salt32}`, `Qm\u00e9:${salt32}`, `Qm\u0000:${salt32}`, `azAZ09:${salt32}`,
   ]) {
     const [ok, cid, salt] = await agg.parseCidSalt(packed);
     parseCidSalt.push({ packed, ok, cid, salt: salt.toString() });

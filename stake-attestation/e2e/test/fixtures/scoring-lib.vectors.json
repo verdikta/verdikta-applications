@@ -2,7 +2,7 @@
  "source": {
   "repository": "verdikta-dispatcher",
   "branch": "beacon",
-  "commit": "caf8bdbbeb9d141b516e17167702c375def1e839",
+  "commit": "ab84ae7fbd65c42162d65b0dd5a84e43137700de",
   "files": [
    "reputationBasedAggregator/contracts/ScoringLib.sol",
    "reputationBasedAggregator/contracts/AggregatorLib.sol"
@@ -2802,9 +2802,9 @@
   },
   {
    "packed": "Qm:with:colons:be4cdf395cfcfd8b385f0123456789ab",
-   "ok": true,
-   "cid": "Qm:with:colons",
-   "salt": "252952461282508007924049634023812073899"
+   "ok": false,
+   "cid": "",
+   "salt": "0"
   },
   {
    "packed": "x:BE4CDF395CFCFD8B385F0123456789AB",
@@ -2853,6 +2853,54 @@
    "ok": false,
    "cid": "",
    "salt": "0"
+  },
+  {
+   "packed": "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi:be4cdf395cfcfd8b385f0123456789ab",
+   "ok": true,
+   "cid": "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+   "salt": "252952461282508007924049634023812073899"
+  },
+  {
+   "packed": "QmA,QmB:be4cdf395cfcfd8b385f0123456789ab",
+   "ok": false,
+   "cid": "",
+   "salt": "0"
+  },
+  {
+   "packed": "Qm Upload:be4cdf395cfcfd8b385f0123456789ab",
+   "ok": false,
+   "cid": "",
+   "salt": "0"
+  },
+  {
+   "packed": "Qm/Upload:be4cdf395cfcfd8b385f0123456789ab",
+   "ok": false,
+   "cid": "",
+   "salt": "0"
+  },
+  {
+   "packed": "Qm_Upload:be4cdf395cfcfd8b385f0123456789ab",
+   "ok": false,
+   "cid": "",
+   "salt": "0"
+  },
+  {
+   "packed": "Qmé:be4cdf395cfcfd8b385f0123456789ab",
+   "ok": false,
+   "cid": "",
+   "salt": "0"
+  },
+  {
+   "packed": "Qm\u0000:be4cdf395cfcfd8b385f0123456789ab",
+   "ok": false,
+   "cid": "",
+   "salt": "0"
+  },
+  {
+   "packed": "azAZ09:be4cdf395cfcfd8b385f0123456789ab",
+   "ok": true,
+   "cid": "azAZ09",
+   "salt": "252952461282508007924049634023812073899"
   }
  ]
 }

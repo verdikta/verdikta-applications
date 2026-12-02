@@ -44,8 +44,23 @@ export function outputJson(functionName, result) {
   return toJson(result, fragment('function', functionName).outputs[0]);
 }
 
+/**
+ * One argument of a parsed log. ethers decodes lazily: a string whose bytes are not valid UTF-8 parses
+ * and then throws when it is read. Such a string is read as '' here. The only string in these events
+ * the contract does not check itself is the aggregator's joined justification CIDs, which a juror
+ * chose at reveal; thrown, it stopped the indexer on that log for good (review 2026-12-02).
+ */
+function argument(parsedLog, i, input) {
+  try {
+    return parsedLog.args[i];
+  } catch (error) {
+    if (input.type === 'string' && /deferred error during ABI decoding/.test(String(error?.message))) return '';
+    throw error;
+  }
+}
+
 /** An event's arguments, as JSON keyed by name. */
 export function eventArgsJson(parsedLog) {
   const f = fragment('event', parsedLog.name);
-  return Object.fromEntries(f.inputs.map((input, i) => [input.name, toJson(parsedLog.args[i], input)]));
+  return Object.fromEntries(f.inputs.map((input, i) => [input.name, toJson(argument(parsedLog, i, input), input)]));
 }

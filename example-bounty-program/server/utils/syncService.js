@@ -553,6 +553,26 @@ function syncHead(head, cursor) {
 // How long a keeper pass waits for its closeCommits to be mined before sending promote in the same pass.
 const KEEPER_FOLLOW_UP_MS = 15_000;
 
+/**
+ * ethers decodes a log's arguments lazily: a string whose bytes are not valid UTF-8 parses, and then
+ * throws when it is read. The aggregator now refuses such a CID at the reveal, and this is the second
+ * layer: nothing a log holds may stop the sync.
+ */
+function isUndecodableLogError(error) {
+  return /deferred error during ABI decoding/.test(String(error && error.message));
+}
+
+/** A string argument of a decoded log; '' when it is absent or its bytes cannot be decoded. */
+function logString(args, key) {
+  try {
+    const value = args[key];
+    return typeof value === 'string' ? value : '';
+  } catch (error) {
+    if (isUndecodableLogError(error)) return '';
+    throw error;
+  }
+}
+
 class SyncService {
   constructor(intervalMinutes = 2) {
     this.intervalMs = intervalMinutes * 60 * 1000;
@@ -861,7 +881,7 @@ class SyncService {
     const currentContract = jobStorage.getCurrentContractAddress();
 
     for (const event of allEvents) {
-      await this._processEvent(event, storage, currentContract, contractService);
+      await this._processEventSafely(event, storage, currentContract, contractService);
     }
 
     // Belt-and-suspenders: verify bounty count
@@ -940,7 +960,7 @@ class SyncService {
     // Phase B: Event processing
     let eventsProcessed = 0;
     for (const event of events) {
-      await this._processEvent(event, storage, currentContract, contractService);
+      await this._processEventSafely(event, storage, currentContract, contractService);
       eventsProcessed++;
     }
 
@@ -1473,6 +1493,23 @@ class SyncService {
   // Event processing
   // ==========================================================================
 
+  /**
+   * _processEvent, except that a log whose arguments cannot be decoded is skipped (logged as an
+   * error) instead of thrown. Such a log is the same on every read, so throwing stopped the sync on
+   * it for good: the cursor never passed it, across restarts and resets (review 2026-12-02). Every
+   * other failure still throws, and the cycle is tried again.
+   */
+  async _processEventSafely(event, storage, currentContract, contractService) {
+    try {
+      await this._processEvent(event, storage, currentContract, contractService);
+    } catch (error) {
+      if (!isUndecodableLogError(error)) throw error;
+      logger.error('[event] skipped: an argument of this log cannot be decoded', {
+        name: event && event.name, blockNumber: event && event.blockNumber, transactionHash: event && event.transactionHash
+      });
+    }
+  }
+
   async _processEvent(event, storage, currentContract, contractService) {
     const { name, args, blockNumber, transactionHash } = event;
 
@@ -1710,7 +1747,10 @@ class SyncService {
         const paid = Boolean(args.paid);
         const acceptance = Number(args.acceptance);
         const rejection = Number(args.rejection);
-        const justificationCids = args.justificationCids || '';
+        // The one string in these events that the escrow does not check itself: it is the
+        // aggregator's joined list of the jurors' CIDs. Read so that bytes that are not UTF-8 give
+        // an empty list and the result is still recorded.
+        const justificationCids = logString(args, 'justificationCids');
         const job = this._findJob(storage, bountyId, currentContract);
         if (!job) break;
 
@@ -2578,4 +2618,4 @@ module.exports = {
   getSyncService,
   SyncService, syncHead,
   applyChainBountyFields, findPendingJobForBountyCreated, creatorMatches, evictUnlinkedSquatters, needsChainFieldHeal,
-  needsMetadataHeal, applyEvaluationMetadata, healJobMetadata, fetchEvaluationMetadata };
+  needsMetadataHeal, applyEvaluationMetadata, healJobMetadata, fetchEvaluationMetadata, isUndecodableLogError, logString };

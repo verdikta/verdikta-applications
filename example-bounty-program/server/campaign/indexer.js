@@ -132,13 +132,22 @@ class Indexer {
           if (!parsed) continue;
           const block = await provider.getBlock(log.blockNumber);
           if (block?.hash !== log.blockHash) throw new Error('REORG_RETRY');
+          // ethers decodes lazily: a string whose bytes are not valid UTF-8 throws when it is read.
+          // Read as '' (the escrow's one unchecked string is the jurors' joined justification
+          // CIDs): thrown, it stopped this indexer on that log for good (review 2026-12-02).
+          const argument = (input, index) => {
+            try {
+              return parsed.args[index];
+            } catch (error) {
+              if (input.type === 'string' && /deferred error during ABI decoding/.test(String(error?.message))) return '';
+              throw error;
+            }
+          };
           const args = Object.fromEntries(
-            parsed.fragment.inputs.map((input, index) => [
-              input.name,
-              typeof parsed.args[index] === 'bigint'
-                ? parsed.args[index].toString()
-                : parsed.args[index],
-            ]),
+            parsed.fragment.inputs.map((input, index) => {
+              const value = argument(input, index);
+              return [input.name, typeof value === 'bigint' ? value.toString() : value];
+            }),
           );
           if (parsed.name === 'PayoutSent') args.amountWei ??= args.amount;
           logs.push({

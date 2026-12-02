@@ -61,7 +61,7 @@ export function commitHashOf(response0) {
   return h === 0n || h >= 1n << 256n ? null : hex64(h);
 }
 
-/** AggregatorLib.parseCidSalt: { cid, salt } for "<cid>:<32 hex>" with a CID of at least one character, else null. */
+/** AggregatorLib.parseCidSalt: { cid, salt } for "<cid>:<32 hex>" with a CID of at least one character, all of [0-9A-Za-z], else null. */
 export function parseCidSalt(packed) {
   if (typeof packed !== 'string') return null;
   const b = Buffer.from(packed, 'utf8');
@@ -69,6 +69,8 @@ export function parseCidSalt(packed) {
   if (n < 34 || b[n - 33] !== 0x3a) return null;
   const hex = b.subarray(n - 32).toString('latin1');
   if (!/^[0-9a-fA-F]{32}$/.test(hex)) return null;
+  // letters and digits only: the commitment does not cover the CID, and it goes out in events
+  if (!/^[0-9A-Za-z]+$/.test(b.subarray(0, n - 33).toString('latin1'))) return null;
   return { cid: b.subarray(0, n - 33).toString('utf8'), salt: BigInt(`0x${hex}`) };
 }
 

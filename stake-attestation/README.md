@@ -232,7 +232,7 @@ the one-line disclosure addendum of erratum E1.
   jury out of order (K >= M >= N >= P >= 1), N above 40, P = 1 unless N = 1, a timeout
   of 0 ("bad jury"), a floor above `uint96`, or a quote that reverts (beacons with no
   beacon contract) or exceeds `uint88`. The aggregator's live limits (K at most its
-  `maxJury` and the keeper's shortlist, T+ < timeout <= `maxTimeout`, and a timeout of at
+  `maxJury` and the keeper's shortlist, T+ < timeout (at least 300 s) <= `maxTimeout`, and a timeout of at
   most one day whatever `maxTimeout` says) are checked by each request. A request only escrows the prepay: the jury is drawn later by
   `drawJury(claimId)`, which anyone may call (the site's keeper does) from block B+2
   while the request's seed block is still readable (about 8,191 blocks, some 27 minutes on
@@ -906,7 +906,7 @@ about it then falls under INVALID: the behaviour its PoC asserts is not required
 both at its known-issues fields.
 
 **A jury the aggregator refuses** (review 2026-11-26 #19, an accepted limitation). `setOracle` checks a listing's jury
-structure only; the aggregator's live, owner-set limits (K ≤ `maxJury` and the keeper's shortlist, T+ < timeout ≤
+structure only; the aggregator's live, owner-set limits (K ≤ `maxJury` and the keeper's shortlist, T+ < timeout (at least 300 s) ≤
 `maxTimeout` and ≤ one day) are checked by each request, at reveal. A listing can therefore be listed with a jury every
 reveal will be refused for, or become one after an owner change, and a claim on it discloses its finding to the maker
 with no payout path (its bond and prepay come back). Checking that is the hunter's, before committing:

@@ -201,7 +201,7 @@ contract BountyEscrowLens {
     ///         if it would accept it. The escrow checks only the jury's structure at create; the
     ///         live limits are owner-set and checked by each request (review 2026-11-26 #19, an
     ///         accepted limitation: a hunter checks a bounty's terms before working on it, and
-    ///         this view is how). Reasons: "timeout at or below tPlus", "timeout above
+    ///         this view is how). Reasons: "timeout at or below tPlus", "timeout below 300 s", "timeout above
     ///         maxTimeout", "timeout above one day", "K above maxJury", "K above the keeper's
     ///         shortlist". nextAction answers DEAD (a start) or AWAIT_EXPIRY (a re-run) while
     ///         this is non-empty.
@@ -216,6 +216,7 @@ contract BountyEscrowLens {
         try IAggregatorLimits(address(agg)).tPlus() returns (uint40 tp) {
             if (t <= tp) return "timeout at or below tPlus";
         } catch {}
+        if (t < 300) return "timeout below 300 s";   // AggregatorLib.MIN_TIMEOUT, whatever T+ is
         if (t > agg.maxTimeout()) return "timeout above maxTimeout";
         if (t > 1 days) return "timeout above one day";
         if (b.juryK > agg.maxJury()) return "K above maxJury";

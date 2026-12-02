@@ -419,7 +419,7 @@ class VerdiktaService {
    * size: each request carries its own jury (K drawn, M promoted, N counted, P
    * clustered, and the round timeout from the draw; see getJury), so the config
    * holds only the owner's bounds on it: K <= maxJury (and the keeper's
-   * shortlist), T+ < timeout <= maxTimeout.
+   * shortlist), T+ < timeout (at least 300 s) <= maxTimeout.
    */
   async getAggregatorConfig() {
     const agg = this._agg();

@@ -12,6 +12,9 @@ describe('limitImpact', () => {
     expect(juryProblemUnder(CURRENT, SMALL)).toBe('');
     expect(juryProblemUnder(CURRENT, { K: 6, timeout: 155 })).toBe('timeout at or below tPlus');
     expect(juryProblemUnder(CURRENT, { K: 6, timeout: 0 })).toBe('timeout at or below tPlus');
+    expect(juryProblemUnder(CURRENT, { K: 6, timeout: 156 })).toBe('timeout below 300 s');
+    expect(juryProblemUnder(CURRENT, { K: 6, timeout: 299 })).toBe('timeout below 300 s');
+    expect(juryProblemUnder(CURRENT, { K: 6, timeout: 300 })).toBe('');
     expect(juryProblemUnder(CURRENT, { K: 6, timeout: 3601 })).toBe('timeout above maxTimeout');
     expect(juryProblemUnder({ ...CURRENT, maxTimeout: 200000 }, { K: 6, timeout: 90000 })).toBe('timeout above one day');
     expect(juryProblemUnder(CURRENT, { K: 51, timeout: 300 })).toBe('K above maxJury');

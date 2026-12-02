@@ -648,6 +648,7 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
     for (const [label, jury, reason] of [
       ["timeout 0", { ...SMALL, timeout: 0 }, "timeout at or below tPlus"],
       ["timeout at T+", { ...SMALL, timeout: 155 }, "timeout at or below tPlus"],
+      ["timeout below 300 s", { ...SMALL, timeout: 299 }, "timeout below 300 s"],
       ["timeout above maxTimeout", { ...SMALL, timeout: 7200 }, "timeout above maxTimeout"],
       ["K above maxJury", { K: 60, M: 40, N: 27, P: 3, timeout: 300 }, "K above maxJury"],
     ]) {

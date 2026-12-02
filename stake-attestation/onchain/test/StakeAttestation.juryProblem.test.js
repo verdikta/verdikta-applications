@@ -18,6 +18,7 @@ describe("StakeAttestation: juryProblem (review #19)", function () {
 
   for (const [label, jury, reason] of [
     ["timeout at T+", { ...H.ORACLE.jury, timeout: 155 }, "timeout at or below tPlus"],
+    ["timeout below 300 s", { ...H.ORACLE.jury, timeout: 299 }, "timeout below 300 s"],
     ["timeout above maxTimeout", { ...H.ORACLE.jury, timeout: 7200 }, "timeout above maxTimeout"],
     ["K above maxJury", { K: 60, M: 40, N: 27, P: 3, timeout: 300 }, "K above maxJury"],
   ]) {

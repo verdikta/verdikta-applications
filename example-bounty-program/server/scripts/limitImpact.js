@@ -25,6 +25,7 @@ const { ethers } = require('ethers');
 const escrowAbi = require('../../onchain/abi/BountyEscrow.json');
 const attestationAbi = require('../../../stake-attestation/server/src/chain/abi/StakeAttestation.json');
 
+const MIN_TIMEOUT = 300;     // AggregatorLib.MIN_TIMEOUT: the shortest timeout, whatever T+ is
 const MAX_TIMEOUT = 86400;   // AggregatorLib.MAX_TIMEOUT: one day, whatever maxTimeout says
 const AGGREGATOR_ABI = [
   'function maxJury() view returns (uint8)',
@@ -41,6 +42,7 @@ const KEEPER_ABI = ['function shortlistSize() view returns (uint16)'];
 function juryProblemUnder(limits, jury) {
   const t = Number(jury.timeout), K = Number(jury.K);
   if (t <= Number(limits.tPlus)) return 'timeout at or below tPlus';
+  if (t < MIN_TIMEOUT) return 'timeout below 300 s';
   if (t > Number(limits.maxTimeout)) return 'timeout above maxTimeout';
   if (t > MAX_TIMEOUT) return 'timeout above one day';
   if (K > Number(limits.maxJury)) return 'K above maxJury';

@@ -7,7 +7,7 @@
  * listing, claim round and dispute panel alike, to the one v2 aggregator: K drawn, M promoted, N
  * counted, P clustered, and the round timeout in seconds (counted from the draw). ClaimLogic.setOracle
  * checks it at list (checkJury below, the same rules); the aggregator checks its live limits per
- * request (K <= maxJury and the keeper's shortlist, T+ < timeout <= maxTimeout and one day).
+ * request (K <= maxJury and the keeper's shortlist, T+ < timeout (at least 300 s) <= maxTimeout and one day).
  *
  * What a listing takes from a class: the jury's K, M, N and P, and withBeacons (listingOracleOf; the
  * round timeout is the listing's own, LISTING_ROUND_TIMEOUT below). The other fields
@@ -100,7 +100,7 @@ export function listingOracleOf(key) {
  * What ClaimLogic.setOracle refuses as "bad jury" (K >= M >= N >= P >= 1, 2M > K, N <= 27, P >= 2 unless N = 1, a
  * timeout above 0), and what the ABI cannot hold (each count a uint8, the timeout a uint40): a sentence, or
  * null for a jury the contract takes. The aggregator's live limits (maxJury, the keeper's shortlist,
- * T+ < timeout <= maxTimeout and one day) are checked by each request, not here.
+ * T+ < timeout (at least 300 s) <= maxTimeout and one day) are checked by each request, not here.
  * @param {{ K: number, M: number, N: number, P: number, timeout: number }} j
  * @returns {string|null}
  */

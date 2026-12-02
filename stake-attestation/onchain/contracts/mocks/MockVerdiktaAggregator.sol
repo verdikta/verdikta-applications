@@ -163,7 +163,7 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
 
     /// @notice The real setLimits(maxJury, maxTimeout, tPlus), without T+ (see setTimeouts).
     function setLimits(uint8 maxJury_, uint40 maxTimeout_) external {
-        if (maxJury_ == 0 || maxTimeout_ <= tPlus) revert BadInput();
+        if (maxJury_ == 0 || maxTimeout_ <= tPlus || maxTimeout_ < 300) revert BadInput();
         (maxJury, maxTimeout) = (maxJury_, maxTimeout_);
     }
     function setTimeouts(uint40 tPlus_, uint40 revealWindow_) external {
@@ -267,7 +267,7 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
             revert BadInput();
         for (uint256 i = 0; i < cids.length; i++) if (bytes(cids[i]).length > MAX_CID_LENGTH) revert BadInput();
         if (!(j.K >= j.M && 2 * uint256(j.M) > j.K && j.M >= j.N && j.N >= j.P && j.N >= 1 && j.N <= 40 && (j.P >= 2 || j.N == 1) && j.P >= 1)
-            || j.K > maxJury || j.timeout <= tPlus || j.timeout > maxTimeout || j.timeout > MAX_TIMEOUT) revert BadJury();
+            || j.K > maxJury || j.timeout <= tPlus || j.timeout < 300 || j.timeout > maxTimeout || j.timeout > MAX_TIMEOUT) revert BadJury();
 
         uint256 eff = maxFee < maxOracleFee ? maxFee : maxOracleFee;
         if (estimatedBaseCost >= eff || alpha > 1000 || maxFeeBasedScalingFactor < 1 || maxFeeBasedScalingFactor > type(uint16).max)

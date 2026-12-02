@@ -91,7 +91,7 @@ const REVERT_MESSAGES = [
   ['rerun window open', 'The re-run window is still open — only the hunter or bond funder can act until it closes.'],
   ['bad quota', 'Quota and forfeit line must satisfy 1 ≤ Q, R ≤ Q and Q ≤ the jury\'s N.'],
   ['bad jury', 'The jury must satisfy K ≥ M ≥ N ≥ P ≥ 1, 2M > K, N ≤ 40, and P ≥ 2 unless N = 1.'],
-  ['badjury', 'The aggregator refused this bounty\'s jury: K above its maxJury (or the keeper\'s shortlist), or a timeout outside T+ < timeout ≤ maxTimeout (and at most one day).'],
+  ['badjury', 'The aggregator refused this bounty\'s jury: K above its maxJury (or the keeper\'s shortlist), or a timeout outside T+ < timeout ≤ maxTimeout (at least 300 s and at most one day).'],
   ['bad bond', 'The bond is too large.'],
   ['bad fee floor', 'The fee floor is too large.'],
   ['wrongphase', 'The round is not in the phase this step needs — re-read the next action and retry.'],
@@ -494,19 +494,20 @@ class ContractService {
     const decisionParams = ContractService.resolveDecisionParams(decision || {});
 
     // The aggregator's live fee ceiling and jury limits (the escrow checks the ceiling at create;
-    // every request checks K <= maxJury and T+ < timeout <= maxTimeout, and caps the timeout at one day).
+    // every request checks K <= maxJury and T+ < timeout <= maxTimeout with the timeout at least 300 s, and caps the timeout at one day).
     try {
       const agg = await this.getAggregator();
       if (agg) {
         const [ceiling, maxJury, maxTimeout, tPlus] = await Promise.all([agg.maxOracleFee(), agg.maxJury(), agg.maxTimeout(), agg.tPlus()]);
+        const minTimeout = Math.max(Number(tPlus) + 1, 300);   // above T+, and AggregatorLib.MIN_TIMEOUT
         if (oracleParams.maxOracleFee > BigInt(ceiling)) {
           throw new Error(`Max oracle fee is above the aggregator's live ceiling of ${ethers.formatEther(ceiling)} ETH`);
         }
         const j = decisionParams.jury;
         if (j.K > Number(maxJury)) throw new Error(`This jury draws K = ${j.K}, above the aggregator's limit of ${Number(maxJury)}`);
         const timeoutLimit = Math.min(Number(maxTimeout), 86400);  // AggregatorLib.MAX_TIMEOUT: one day, whatever maxTimeout says
-        if (!(j.timeout > Number(tPlus) && j.timeout <= timeoutLimit)) {
-          throw new Error(`This jury's timeout (${j.timeout} s) must be above ${Number(tPlus)} s and at most the aggregator's limit of ${timeoutLimit} s`);
+        if (!(j.timeout >= minTimeout && j.timeout <= timeoutLimit)) {
+          throw new Error(`This jury's timeout (${j.timeout} s) must be at least ${minTimeout} s and at most the aggregator's limit of ${timeoutLimit} s`);
         }
       }
     } catch (e) {

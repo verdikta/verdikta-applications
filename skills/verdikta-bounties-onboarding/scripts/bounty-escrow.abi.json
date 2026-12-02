@@ -435,188 +435,6 @@
   },
   {
     "type": "function",
-    "name": "ADDENDUM",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "string",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "INLINE_REFUND_GAS_LIMIT",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "MAX_ACTIVE_EVALUATIONS",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "MAX_ALPHA",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "MAX_CID_LENGTH",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "MAX_FEE_SCALING_FACTOR",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "MAX_ROUNDS",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "MAX_SUBMISSIONS_PER_BOUNTY",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "MIN_CID_LENGTH",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "PAYOUT_GAS_LIMIT",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "RERUN_WINDOW",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "SCORE_DIVISOR",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "SCORE_SCALE",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [],
-    "outputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
     "name": "activeEvaluations",
     "constant": true,
     "stateMutability": "view",
@@ -645,143 +463,6 @@
       {
         "type": "address",
         "name": ""
-      }
-    ]
-  },
-  {
-    "type": "function",
-    "name": "bounties",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ],
-    "outputs": [
-      {
-        "type": "address",
-        "name": "creator"
-      },
-      {
-        "type": "string",
-        "name": "evaluationCid"
-      },
-      {
-        "type": "uint64",
-        "name": "requestedClass"
-      },
-      {
-        "type": "uint8",
-        "name": "threshold"
-      },
-      {
-        "type": "uint128",
-        "name": "payoutWei"
-      },
-      {
-        "type": "uint64",
-        "name": "createdAt"
-      },
-      {
-        "type": "uint64",
-        "name": "submissionDeadline"
-      },
-      {
-        "type": "uint8",
-        "name": "status"
-      },
-      {
-        "type": "address",
-        "name": "winner"
-      },
-      {
-        "type": "uint64",
-        "name": "submissions"
-      },
-      {
-        "type": "address",
-        "name": "targetHunter"
-      },
-      {
-        "type": "uint128",
-        "name": "creatorDeterminationPayment"
-      },
-      {
-        "type": "uint128",
-        "name": "arbiterDeterminationPayment"
-      },
-      {
-        "type": "uint64",
-        "name": "creatorAssessmentWindowSize"
-      },
-      {
-        "type": "tuple",
-        "name": "oracle",
-        "components": [
-          {
-            "type": "uint256",
-            "name": "maxOracleFee"
-          },
-          {
-            "type": "uint256",
-            "name": "alpha"
-          },
-          {
-            "type": "uint256",
-            "name": "estimatedBaseCost"
-          },
-          {
-            "type": "uint256",
-            "name": "maxFeeBasedScaling"
-          },
-          {
-            "type": "uint256",
-            "name": "minOracleFee"
-          },
-          {
-            "type": "bool",
-            "name": "withBeacons"
-          }
-        ]
-      },
-      {
-        "type": "uint8",
-        "name": "juryK"
-      },
-      {
-        "type": "uint8",
-        "name": "juryM"
-      },
-      {
-        "type": "uint8",
-        "name": "juryN"
-      },
-      {
-        "type": "uint8",
-        "name": "juryP"
-      },
-      {
-        "type": "uint40",
-        "name": "juryTimeout"
-      },
-      {
-        "type": "uint8",
-        "name": "quota"
-      },
-      {
-        "type": "uint8",
-        "name": "forfeitLine"
-      },
-      {
-        "type": "uint128",
-        "name": "bond"
-      },
-      {
-        "type": "uint8",
-        "name": "outcomes"
       }
     ]
   },
@@ -1476,93 +1157,6 @@
   },
   {
     "type": "function",
-    "name": "subs",
-    "constant": true,
-    "stateMutability": "view",
-    "payable": false,
-    "inputs": [
-      {
-        "type": "uint256",
-        "name": ""
-      },
-      {
-        "type": "uint256",
-        "name": ""
-      }
-    ],
-    "outputs": [
-      {
-        "type": "address",
-        "name": "hunter"
-      },
-      {
-        "type": "string",
-        "name": "hunterCid"
-      },
-      {
-        "type": "address",
-        "name": "evalWallet"
-      },
-      {
-        "type": "bytes32",
-        "name": "verdiktaAggId"
-      },
-      {
-        "type": "uint8",
-        "name": "status"
-      },
-      {
-        "type": "uint8",
-        "name": "acceptance"
-      },
-      {
-        "type": "uint8",
-        "name": "rejection"
-      },
-      {
-        "type": "uint64",
-        "name": "submittedAt"
-      },
-      {
-        "type": "uint64",
-        "name": "finalizedAt"
-      },
-      {
-        "type": "uint96",
-        "name": "ethMaxBudget"
-      },
-      {
-        "type": "uint64",
-        "name": "creatorWindowEnd"
-      },
-      {
-        "type": "address",
-        "name": "funder"
-      },
-      {
-        "type": "address",
-        "name": "bondFunder"
-      },
-      {
-        "type": "uint96",
-        "name": "bondHeld"
-      },
-      {
-        "type": "uint64",
-        "name": "rerunDeadline"
-      },
-      {
-        "type": "uint8",
-        "name": "rounds"
-      },
-      {
-        "type": "uint8",
-        "name": "passCount"
-      }
-    ]
-  },
-  {
-    "type": "function",
     "name": "walletImplementation",
     "constant": true,
     "stateMutability": "view",
@@ -1608,6 +1202,62 @@
   },
   {
     "type": "function",
+    "name": "ADDENDUM",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "string",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "INLINE_REFUND_GAS_LIMIT",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "MAX_ACTIVE_EVALUATIONS",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "MAX_ALPHA",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
     "name": "MAX_BATCH",
     "constant": true,
     "stateMutability": "view",
@@ -1617,6 +1267,269 @@
       {
         "type": "uint256",
         "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "MAX_CID_LENGTH",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "MAX_FEE_SCALING_FACTOR",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "MAX_ROUNDS",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "MAX_SUBMISSIONS_PER_BOUNTY",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "MIN_CID_LENGTH",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "PAYOUT_GAS_LIMIT",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "RERUN_WINDOW",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "SCORE_DIVISOR",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "SCORE_SCALE",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "bounties",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "bountyId"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "address",
+        "name": "creator"
+      },
+      {
+        "type": "string",
+        "name": "evaluationCid"
+      },
+      {
+        "type": "uint64",
+        "name": "requestedClass"
+      },
+      {
+        "type": "uint8",
+        "name": "threshold"
+      },
+      {
+        "type": "uint128",
+        "name": "payoutWei"
+      },
+      {
+        "type": "uint64",
+        "name": "createdAt"
+      },
+      {
+        "type": "uint64",
+        "name": "submissionDeadline"
+      },
+      {
+        "type": "uint8",
+        "name": "status"
+      },
+      {
+        "type": "address",
+        "name": "winner"
+      },
+      {
+        "type": "uint64",
+        "name": "submissions"
+      },
+      {
+        "type": "address",
+        "name": "targetHunter"
+      },
+      {
+        "type": "uint128",
+        "name": "creatorDeterminationPayment"
+      },
+      {
+        "type": "uint128",
+        "name": "arbiterDeterminationPayment"
+      },
+      {
+        "type": "uint64",
+        "name": "creatorAssessmentWindowSize"
+      },
+      {
+        "type": "tuple",
+        "name": "oracle",
+        "components": [
+          {
+            "type": "uint256",
+            "name": "maxOracleFee"
+          },
+          {
+            "type": "uint256",
+            "name": "alpha"
+          },
+          {
+            "type": "uint256",
+            "name": "estimatedBaseCost"
+          },
+          {
+            "type": "uint256",
+            "name": "maxFeeBasedScaling"
+          },
+          {
+            "type": "uint256",
+            "name": "minOracleFee"
+          },
+          {
+            "type": "bool",
+            "name": "withBeacons"
+          }
+        ]
+      },
+      {
+        "type": "uint8",
+        "name": "juryK"
+      },
+      {
+        "type": "uint8",
+        "name": "juryM"
+      },
+      {
+        "type": "uint8",
+        "name": "juryN"
+      },
+      {
+        "type": "uint8",
+        "name": "juryP"
+      },
+      {
+        "type": "uint40",
+        "name": "juryTimeout"
+      },
+      {
+        "type": "uint8",
+        "name": "quota"
+      },
+      {
+        "type": "uint8",
+        "name": "forfeitLine"
+      },
+      {
+        "type": "uint128",
+        "name": "bond"
+      },
+      {
+        "type": "uint8",
+        "name": "outcomes"
       }
     ]
   },
@@ -2166,6 +2079,93 @@
       {
         "type": "uint256",
         "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "subs",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "bountyId"
+      },
+      {
+        "type": "uint256",
+        "name": "submissionId"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "address",
+        "name": "hunter"
+      },
+      {
+        "type": "string",
+        "name": "hunterCid"
+      },
+      {
+        "type": "address",
+        "name": "evalWallet"
+      },
+      {
+        "type": "bytes32",
+        "name": "verdiktaAggId"
+      },
+      {
+        "type": "uint8",
+        "name": "status"
+      },
+      {
+        "type": "uint8",
+        "name": "acceptance"
+      },
+      {
+        "type": "uint8",
+        "name": "rejection"
+      },
+      {
+        "type": "uint64",
+        "name": "submittedAt"
+      },
+      {
+        "type": "uint64",
+        "name": "finalizedAt"
+      },
+      {
+        "type": "uint96",
+        "name": "ethMaxBudget"
+      },
+      {
+        "type": "uint64",
+        "name": "creatorWindowEnd"
+      },
+      {
+        "type": "address",
+        "name": "funder"
+      },
+      {
+        "type": "address",
+        "name": "bondFunder"
+      },
+      {
+        "type": "uint96",
+        "name": "bondHeld"
+      },
+      {
+        "type": "uint64",
+        "name": "rerunDeadline"
+      },
+      {
+        "type": "uint8",
+        "name": "rounds"
+      },
+      {
+        "type": "uint8",
+        "name": "passCount"
       }
     ]
   }

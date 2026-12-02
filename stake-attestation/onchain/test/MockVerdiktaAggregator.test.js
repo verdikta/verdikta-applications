@@ -229,6 +229,7 @@ describe("MockVerdiktaAggregator (v2)", function () {
       ["N above 40", { K: 50, M: 45, N: 41, P: 17, timeout: 600 }],
       ["K above maxJury (50)", { K: 51, M: 38, N: 27, P: 17, timeout: 600 }],
       ["a timeout at T+ (155)", { ...SMALL, timeout: 155 }],
+      ["a timeout below 300 s", { ...SMALL, timeout: 299 }],
       ["a timeout above maxTimeout (3600)", { ...SMALL, timeout: 3601 }],
     ]) {
       it(`refuses ${label}`, async function () {
@@ -240,8 +241,8 @@ describe("MockVerdiktaAggregator (v2)", function () {
     it("accepts N = P = 1, and the limits are settable (setLimits; BadInput for 0 or a timeout bound at T+)", async function () {
       const { aggregator, hunter } = await deploy();
       expect([await aggregator.maxJury(), await aggregator.maxTimeout()]).to.deep.equal([50n, 3600n]);
-      const id = await request(aggregator, hunter, args({ jury: { K: 1, M: 1, N: 1, P: 1, timeout: 156 } }));
-      expect(await aggregator.getJury(id)).to.deep.equal([1n, 1n, 1n, 1n, 156n]);
+      const id = await request(aggregator, hunter, args({ jury: { K: 1, M: 1, N: 1, P: 1, timeout: 300 } }));
+      expect(await aggregator.getJury(id)).to.deep.equal([1n, 1n, 1n, 1n, 300n]);
       await aggregator.setLimits(8, 1000);
       await expect(send(aggregator, hunter, args({ jury: { K: 10, M: 8, N: 7, P: 4, timeout: 300 } }), CEILING * 1000n))
         .to.be.revertedWithCustomError(aggregator, "BadJury");

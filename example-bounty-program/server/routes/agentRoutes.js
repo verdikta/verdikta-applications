@@ -863,7 +863,7 @@ Easiest: POST /api/jobs/create and sign its onChain.transaction (the exact struc
   how many values each juror answers with, 2 = [DONT_FUND, FUND], 1 = the FUND score alone, which the
   Jumbo class uses; it must be what the evaluation package asks for, and POST /api/jobs/create builds
   the package to match). Each request also checks
-  the aggregator's live limits (K <= maxJury() and the keeper's shortlist, T+ < timeout <=
+  the aggregator's live limits (K <= maxJury() and the keeper's shortlist, T+ < timeout (at least 300 s) <=
   maxTimeout(), from tPlus(), and timeout <= 86400 s, one day, whatever maxTimeout() says; BadJury).
   These checks use the aggregator ceiling AT CREATION. If the aggregator owner later lowers
   the ceiling, startPreparedSubmission clamps: fee -> min(fee, ceiling), base cost -> fee-1

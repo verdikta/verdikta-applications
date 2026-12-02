@@ -667,6 +667,8 @@ describe("BountyEscrow x real v2 aggregator", function () {
     expect(await escrow.juryProblem(ok.b)).to.equal("");
     const atTPlus = await createBounty({ jury: { ...SMALL, timeout: Number(await agg.tPlus()) } });
     expect(await escrow.juryProblem(atTPlus.b)).to.equal("timeout at or below tPlus");
+    const short = await createBounty({ jury: { ...SMALL, timeout: 299 } });   // above T+, below the 300 s floor
+    expect(await escrow.juryProblem(short.b)).to.equal("timeout below 300 s");
     const [sl, scan, live] = [await keeper.shortlistSize(), await keeper.maxScan(), await keeper.liveRandom()];
     await keeper.connect(deployer).setSelection(5, scan, live);              // below K = 6
     try {

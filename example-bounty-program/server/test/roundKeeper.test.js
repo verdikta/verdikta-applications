@@ -1,9 +1,9 @@
 /**
  * The round keeper (utils/roundKeeper.js): sends the step the escrow lens's nextAction names, after
- * simulating it, to the right contract; never resends while a tx may be in flight; leaves finalize to
- * others; withdraws its own rewards. Contracts are stubs.
+ * simulating it, to the right contract; never resends while a tx may be in flight; finalizes only results
+ * that do not pass, after a wait; withdraws its own rewards. Contracts are stubs.
  */
-const { RoundKeeper, IN_FLIGHT_MS, MAX_SENDS_PER_STEP } = require('../utils/roundKeeper');
+const { RoundKeeper, IN_FLIGHT_MS, MAX_SENDS_PER_STEP, FINALIZE_AFTER_MS } = require('../utils/roundKeeper');
 const classPresets = require('../../shared/classPresets');
 
 const quiet = { info() {}, warn() {}, debug() {} };
@@ -56,12 +56,58 @@ describe('RoundKeeper', () => {
     }
   });
 
-  test('leaves FINALIZE, waits and resolved states alone', async () => {
+  test('leaves waits and resolved states alone', async () => {
     const { keeper, calls } = makeKeeper();
-    for (const action of ['FINALIZE', 'AWAIT_ORACLE', 'AWAIT_EARLIER', 'RERUN', 'DONE', undefined]) {
+    for (const action of ['AWAIT_ORACLE', 'AWAIT_EARLIER', 'RERUN', 'DONE', undefined]) {
       expect((await keeper.tend(1, 0, { nextAction: action })).sent).toBe(false);
     }
     expect(calls).toHaveLength(0);
+  });
+
+  // Review 2026-12-01: an unfinalized result holds one of the bounty's 64 slots, and a hunter whose
+  // round failed has no reason to pay for the finalize.
+  test('FINALIZE: a pass is never sent, however long it waits', async () => {
+    const { keeper, calls, advance } = makeKeeper();
+    const state = { nextAction: 'FINALIZE', hasResult: true, outcome: 'pass', aggId: AGG_ID };
+    expect(await keeper.tend(1, 0, state)).toMatchObject({ sent: false, reason: 'finalize_left_to_hunter' });
+    advance(10 * FINALIZE_AFTER_MS);
+    expect(await keeper.tend(1, 0, state)).toMatchObject({ sent: false, reason: 'finalize_left_to_hunter' });
+    // nor a state the keeper cannot read as a failure
+    expect((await keeper.tend(1, 0, { nextAction: 'FINALIZE', aggId: AGG_ID })).reason).toBe('finalize_left_to_hunter');
+    expect((await keeper.tend(1, 0, { nextAction: 'FINALIZE', hasResult: true, outcome: 'unknown', aggId: AGG_ID })).reason).toBe('finalize_left_to_hunter');
+    expect(calls).toHaveLength(0);
+  });
+
+  test('FINALIZE: a result that does not pass is finalized once it has waited, with the resolve gas floor', async () => {
+    for (const outcome of ['hard_fail', 'soft_fail', 'no_result']) {
+      const { keeper, calls, advance } = makeKeeper();
+      const state = { nextAction: 'FINALIZE', hasResult: true, outcome, aggId: AGG_ID };
+      expect(await keeper.tend(5, 2, state)).toMatchObject({ sent: false, reason: 'finalize_wait' });   // first seen now
+      advance(FINALIZE_AFTER_MS - 1);
+      expect(await keeper.tend(5, 2, state)).toMatchObject({ sent: false, reason: 'finalize_wait' });
+      advance(1);
+      expect(await keeper.tend(5, 2, state)).toMatchObject({ sent: true, action: 'FINALIZE' });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ name: 'escrow', method: 'finalizeSubmission', args: [5, 2] });
+      expect(calls[0].opts.gasLimit).toBe(300_000n);                 // the stub estimates 100k: the floor applies
+      expect((await keeper.tend(5, 2, state)).reason).toBe('in_flight');
+    }
+  });
+
+  test('FINALIZE: the wait is per round (a re-run starts it again) and can be configured', async () => {
+    const { keeper, calls, advance } = makeKeeper();
+    const first = { nextAction: 'FINALIZE', hasResult: true, outcome: 'soft_fail', aggId: AGG_ID };
+    await keeper.tend(1, 0, first);
+    advance(FINALIZE_AFTER_MS);
+    const rerun = { ...first, aggId: '0x' + '00'.repeat(31) + '08' };
+    expect((await keeper.tend(1, 0, rerun)).reason).toBe('finalize_wait');       // the new round's result was first seen now
+    expect((await keeper.tend(1, 0, first)).sent).toBe(true);
+    expect(calls).toHaveLength(1);
+
+    const calls2 = [];
+    const quick = new RoundKeeper({ contractService: { contract: stubContract('escrow', calls2) }, signer: { getAddress: async () => '0xkeeper' }, logger: quiet, now: () => 0, finalizeAfterMs: 0 });
+    await quick.tend(1, 0, first);
+    expect((await quick.tend(1, 0, first)).sent).toBe(true);
   });
 
   test('does not send a step whose simulation fails', async () => {

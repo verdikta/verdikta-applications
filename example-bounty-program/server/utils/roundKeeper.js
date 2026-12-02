@@ -15,8 +15,16 @@
  *   PROMOTE       aggregator.promote(aggId)                — the caller earns 1 x fee (ethOwed)
  *   CLOSE_FAILED  escrow.closeFailedRound(bountyId, submissionId)
  *   EXPIRE_RERUN  escrow.expireRerun(bountyId, submissionId)
+ *   FINALIZE      escrow.finalizeSubmission(bountyId, submissionId) — only for a result that is NOT
+ *                 a pass, and only once it has sat unfinalized for FINALIZE_AFTER_MS
  *
- * FINALIZE is left to hunters and clients, as before. The keeper's own rewards (promote) are
+ * A passing result is left to its hunter, who finalizes to be paid. A result that does not pass
+ * was left to the hunter too, until review 2026-12-01: a hunter whose round hard-failed gains nothing
+ * by paying gas to finalize it (the bond goes to the creator), yet a bounty's evaluation slot (64 per
+ * bounty) is freed only by finalize or closeFailedRound, and the bounty cannot be closed while one is
+ * pending. So unfinalized failures filled a popular bounty's slots for good, and each was polled
+ * forever. The keeper now finalizes them after a wait that leaves the hunter time to do it first
+ * (a soft fail's finalize starts its 2 h re-run window). The keeper's own rewards (promote) are
  * withdrawn now and then (withdrawRewards). It needs a funded key (KEEPER_PRIVATE_KEY); without one
  * the server runs without it and every step stays available to anyone (the calldata endpoints).
  */
@@ -29,8 +37,15 @@ const ACTIONS = Object.freeze({
   CLOSE_COMMITS: { target: 'aggregator', fn: 'closeCommits', args: (b, s, aggId) => [aggId] },
   PROMOTE: { target: 'aggregator', fn: 'promote', args: (b, s, aggId) => [aggId] },
   CLOSE_FAILED: { target: 'escrow', fn: 'closeFailedRound', args: (b, s) => [b, s] },
-  EXPIRE_RERUN: { target: 'escrow', fn: 'expireRerun', args: (b, s) => [b, s] }
+  EXPIRE_RERUN: { target: 'escrow', fn: 'expireRerun', args: (b, s) => [b, s] },
+  // finalize reads every juror's scores and may settle the round inside a try/catch: a limit that is
+  // too small fails with no reason (contractService.estimateResolveGas), hence the floor
+  FINALIZE: { target: 'escrow', fn: 'finalizeSubmission', args: (b, s) => [b, s], minGas: 300_000n }
 });
+// The results the keeper finalizes (getRoundState's outcome): everything with a result but a pass.
+const FINALIZE_OUTCOMES = new Set(['hard_fail', 'soft_fail', 'no_result']);
+// How long a non-passing result is left to its hunter before the keeper finalizes it.
+const FINALIZE_AFTER_MS = 5 * 60_000;
 
 const GAS_MARGIN_PCT = 25n;
 // A 50-juror draw uses ~13.5M, so estimate + 25% would pass the per-tx cap: the limit is clamped to it.
@@ -53,14 +68,17 @@ class RoundKeeper {
    * @param {object} o.signer           ethers Signer for the keeper key
    * @param {object} [o.logger]
    * @param {() => number} [o.now]      ms clock (tests)
+   * @param {number} [o.finalizeAfterMs] how long a non-passing result waits for its hunter
    */
-  constructor({ contractService, signer, logger = defaultLogger, now = Date.now }) {
+  constructor({ contractService, signer, logger = defaultLogger, now = Date.now, finalizeAfterMs = FINALIZE_AFTER_MS }) {
     this.cs = contractService;
     this.signer = signer;
     this.logger = logger;
     this.now = now;
     this.inFlight = new Map();          // `${bountyId}:${submissionId}:${action}:${phase}` -> { hash, at }
     this.attempts = new Map();          // `${bountyId}:${submissionId}:${aggId}:${action}` -> { count, first }
+    this.finalizeAfterMs = finalizeAfterMs;
+    this.resultSeen = new Map();        // `${bountyId}:${submissionId}:${aggId}` -> ms this keeper first saw the round's result unfinalized
     this.busy = new Set();              // keys being simulated or sent right now (tend is called from two loops)
     this.lastPassAt = 0;                // ms: the keeper loop's last completed pass (SyncService.keeperTick)
     this.lastSendError = null;          // { at, action, error } of the last refused broadcast
@@ -85,6 +103,14 @@ class RoundKeeper {
     const action = state && state.nextAction;
     const spec = ACTIONS[action];
     if (!spec) return { action: action || null, sent: false, reason: 'not_a_keeper_step' };
+    if (action === 'FINALIZE') {
+      // a pass is its hunter's to finalize (they are paid by it); anything unrecognised is left alone
+      if (!state.hasResult || !FINALIZE_OUTCOMES.has(state.outcome)) return { action, sent: false, reason: 'finalize_left_to_hunter' };
+      const seenKey = `${bountyId}:${submissionId}:${state.aggId || ''}`;
+      const first = this.resultSeen.get(seenKey);
+      if (first === undefined) { this.resultSeen.set(seenKey, this.now()); return { action, sent: false, reason: 'finalize_wait' }; }
+      if (this.now() - first < this.finalizeAfterMs) return { action, sent: false, reason: 'finalize_wait' };
+    }
     // The round's phase is part of the key: a beacon round's DRAW is due twice (start the beacon
     // stage, then draw once the quorum is in, usually within 30 s), and the second is not a resend
     // of the first. Keyed by action alone it waited out IN_FLIGHT_MS, past the requester's 30 s draw
@@ -121,6 +147,7 @@ class RoundKeeper {
     try {
       const gas = await contract[spec.fn].estimateGas(...args, { from });
       gasLimit = (BigInt(gas) * (100n + GAS_MARGIN_PCT)) / 100n;
+      if (spec.minGas && gasLimit < spec.minGas) gasLimit = spec.minGas;
       if (gasLimit > TX_GAS_CAP) gasLimit = TX_GAS_CAP;
     } catch (err) {
       // Some nodes' estimateGas fails for a call that needs most of the cap (a 50-juror draw:
@@ -158,6 +185,7 @@ class RoundKeeper {
     for (const [k, v] of this.inFlight) if (v.at < cutoff) this.inFlight.delete(k);
     const attemptCutoff = this.now() - ATTEMPT_TTL_MS;
     for (const [k, v] of this.attempts) if (v.first < attemptCutoff) this.attempts.delete(k);
+    for (const [k, at] of this.resultSeen) if (at < attemptCutoff) this.resultSeen.delete(k);
   }
 
   /**
@@ -207,4 +235,4 @@ function createRoundKeeper(contractService, privateKey, opts = {}) {
   return new RoundKeeper({ contractService, signer, ...opts });
 }
 
-module.exports = { RoundKeeper, createRoundKeeper, ACTIONS, IN_FLIGHT_MS, MAX_SENDS_PER_STEP };
+module.exports = { RoundKeeper, createRoundKeeper, ACTIONS, IN_FLIGHT_MS, MAX_SENDS_PER_STEP, FINALIZE_AFTER_MS };

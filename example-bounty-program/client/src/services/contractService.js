@@ -76,7 +76,7 @@ const UINT96_MAX = (1n << 96n) - 1n;
 const REVERT_MESSAGES = [
   // Retryable, NOT a failure
   ['earlier submission pending', 'An earlier submission by another hunter has payout priority and is not resolved yet (still in evaluation, or evaluated but never finalized). This is not a failure — your result is kept; it can be paid once that submission is resolved.'],
-  ['evaluation slots full', 'This bounty already has the maximum number of evaluations in flight (64). A slot frees as soon as any of them resolves — retry in a few minutes (this is not a failure; your prepared submission is kept).'],
+  ['evaluation slots full', 'This bounty already has the maximum number of evaluations in flight (64). A slot frees when one of them is finalized or closed: anyone may finalize a round that has its result, and the keeper of this site finalizes failed ones after a few minutes. Retry then (this is not a failure; your prepared submission is kept).'],
   ['earlier submission unresolved', 'An earlier submission must be resolved first (it is still in evaluation or in its approval window).'],
   // Round routing (v2: closeFailedRound / re-runs, item 12)
   ['result available - use finalizesubmission', 'The jury produced a result for this round — finalize it instead of closing it as failed.'],

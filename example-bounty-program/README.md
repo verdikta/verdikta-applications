@@ -383,7 +383,7 @@ Copy `server/.env.example` → `server/.env` and `client/.env.example` → `clie
 **Key variables:**
 - `NETWORK` / `VITE_NETWORK` — `base-sepolia` or `base`
 - `BOUNTY_ESCROW_ADDRESS_*` / `VITE_BOUNTY_ESCROW_ADDRESS_*` — BountyEscrow address per network (from Analytics page)
-- `KEEPER_PRIVATE_KEY` — optional funded hot wallet for the round keeper, which draws, closes, promotes and expires rounds (server only; without it those steps are left to hunters and others)
+- `KEEPER_PRIVATE_KEY` — optional funded hot wallet for the round keeper, which draws, closes, promotes and expires rounds and finalizes failed results after a few minutes (server only; without it those steps are left to hunters and others)
 - `VERDIKTA_AGGREGATOR_*` — optional override of the v2 aggregator address; normally read from the escrow (`aggregator()`). `VERDIKTA_AGGREGATOR_DEPLOY_BLOCK_*`: where analytics event scans start
 - `IPFS_PINNING_KEY` — Pinata JWT (server only)
 - `RECEIPT_SALT` — random string for pseudonymous receipt IDs (server only)

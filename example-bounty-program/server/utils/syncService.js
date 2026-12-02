@@ -665,7 +665,7 @@ class SyncService {
   /** The round keeper, made on first use: null without a key. */
   async _ensureKeeper(contractService) {
     if (this.roundKeeper === undefined) {
-      this.roundKeeper = createRoundKeeper(contractService, config.keeperPrivateKey);
+      this.roundKeeper = createRoundKeeper(contractService, config.keeperPrivateKey, { finalizeAfterMs: config.keeperFinalizeAfterSeconds * 1000 });
       if (this.roundKeeper) logger.info('[keeper] round keeper enabled', { address: await this.roundKeeper.address() });
     }
     return this.roundKeeper;

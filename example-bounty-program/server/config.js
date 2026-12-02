@@ -116,6 +116,10 @@ const config = {
   // within about 145 s of T+, which a slow or backed-off sync cycle used to miss.
   keeperIntervalSeconds: /^\d+$/.test(process.env.KEEPER_INTERVAL_SECONDS || '') && parseInt(process.env.KEEPER_INTERVAL_SECONDS, 10) >= 1
     ? parseInt(process.env.KEEPER_INTERVAL_SECONDS, 10) : 10,
+  // Seconds a result that does NOT pass is left to its hunter before the keeper finalizes it (a pass
+  // is never finalized by the keeper). An unfinalized result holds one of the bounty's 64 slots.
+  keeperFinalizeAfterSeconds: /^\d+$/.test(process.env.KEEPER_FINALIZE_AFTER_SECONDS || '')
+    ? parseInt(process.env.KEEPER_FINALIZE_AFTER_SECONDS, 10) : 300,
 
   // IPFS settings
   ipfsGateway: process.env.IPFS_GATEWAY || 'https://ipfs.io',

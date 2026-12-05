@@ -150,6 +150,22 @@
   {
     "type": "event",
     "anonymous": false,
+    "name": "BountyExcludesClasses",
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "bountyId",
+        "indexed": true
+      },
+      {
+        "type": "uint64[]",
+        "name": "classes"
+      }
+    ]
+  },
+  {
+    "type": "event",
+    "anonymous": false,
     "name": "CreatorApproved",
     "inputs": [
       {
@@ -637,6 +653,135 @@
   },
   {
     "type": "function",
+    "name": "createBountyExcluding",
+    "constant": false,
+    "stateMutability": "payable",
+    "payable": true,
+    "inputs": [
+      {
+        "type": "tuple",
+        "name": "p",
+        "components": [
+          {
+            "type": "string",
+            "name": "evaluationCid"
+          },
+          {
+            "type": "uint64",
+            "name": "requestedClass"
+          },
+          {
+            "type": "uint8",
+            "name": "threshold"
+          },
+          {
+            "type": "uint64",
+            "name": "submissionDeadline"
+          },
+          {
+            "type": "address",
+            "name": "targetHunter"
+          },
+          {
+            "type": "uint256",
+            "name": "creatorDeterminationPayment"
+          },
+          {
+            "type": "uint256",
+            "name": "arbiterDeterminationPayment"
+          },
+          {
+            "type": "uint64",
+            "name": "creatorAssessmentWindowSize"
+          },
+          {
+            "type": "tuple",
+            "name": "oracle",
+            "components": [
+              {
+                "type": "uint256",
+                "name": "maxOracleFee"
+              },
+              {
+                "type": "uint256",
+                "name": "alpha"
+              },
+              {
+                "type": "uint256",
+                "name": "estimatedBaseCost"
+              },
+              {
+                "type": "uint256",
+                "name": "maxFeeBasedScaling"
+              },
+              {
+                "type": "uint256",
+                "name": "minOracleFee"
+              },
+              {
+                "type": "bool",
+                "name": "withBeacons"
+              }
+            ]
+          },
+          {
+            "type": "tuple",
+            "name": "jury",
+            "components": [
+              {
+                "type": "uint8",
+                "name": "K"
+              },
+              {
+                "type": "uint8",
+                "name": "M"
+              },
+              {
+                "type": "uint8",
+                "name": "N"
+              },
+              {
+                "type": "uint8",
+                "name": "P"
+              },
+              {
+                "type": "uint40",
+                "name": "timeout"
+              }
+            ]
+          },
+          {
+            "type": "uint8",
+            "name": "quota"
+          },
+          {
+            "type": "uint8",
+            "name": "forfeitLine"
+          },
+          {
+            "type": "uint256",
+            "name": "bond"
+          },
+          {
+            "type": "uint8",
+            "name": "outcomes"
+          }
+        ]
+      },
+      {
+        "type": "uint64[]",
+        "name": "excluded"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "bountyId"
+      }
+    ]
+  },
+  {
+    "type": "function",
     "name": "creatorApproveSubmission",
     "constant": false,
     "payable": false,
@@ -711,6 +856,25 @@
             "name": "withBeacons"
           }
         ]
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "excludedClasses",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
       }
     ]
   },

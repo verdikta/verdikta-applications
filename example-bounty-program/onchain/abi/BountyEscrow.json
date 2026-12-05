@@ -177,6 +177,25 @@
         "type": "uint256"
       },
       {
+        "indexed": false,
+        "internalType": "uint64[]",
+        "name": "classes",
+        "type": "uint64[]"
+      }
+    ],
+    "name": "BountyExcludesClasses",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "bountyId",
+        "type": "uint256"
+      },
+      {
         "indexed": true,
         "internalType": "uint256",
         "name": "submissionId",
@@ -723,6 +742,161 @@
   {
     "inputs": [
       {
+        "components": [
+          {
+            "internalType": "string",
+            "name": "evaluationCid",
+            "type": "string"
+          },
+          {
+            "internalType": "uint64",
+            "name": "requestedClass",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint8",
+            "name": "threshold",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint64",
+            "name": "submissionDeadline",
+            "type": "uint64"
+          },
+          {
+            "internalType": "address",
+            "name": "targetHunter",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "creatorDeterminationPayment",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "arbiterDeterminationPayment",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint64",
+            "name": "creatorAssessmentWindowSize",
+            "type": "uint64"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint256",
+                "name": "maxOracleFee",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "alpha",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "estimatedBaseCost",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "maxFeeBasedScaling",
+                "type": "uint256"
+              },
+              {
+                "internalType": "uint256",
+                "name": "minOracleFee",
+                "type": "uint256"
+              },
+              {
+                "internalType": "bool",
+                "name": "withBeacons",
+                "type": "bool"
+              }
+            ],
+            "internalType": "struct BountyEscrow.OracleParams",
+            "name": "oracle",
+            "type": "tuple"
+          },
+          {
+            "components": [
+              {
+                "internalType": "uint8",
+                "name": "K",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint8",
+                "name": "M",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint8",
+                "name": "N",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint8",
+                "name": "P",
+                "type": "uint8"
+              },
+              {
+                "internalType": "uint40",
+                "name": "timeout",
+                "type": "uint40"
+              }
+            ],
+            "internalType": "struct IVerdiktaAggregator.Jury",
+            "name": "jury",
+            "type": "tuple"
+          },
+          {
+            "internalType": "uint8",
+            "name": "quota",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint8",
+            "name": "forfeitLine",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint256",
+            "name": "bond",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint8",
+            "name": "outcomes",
+            "type": "uint8"
+          }
+        ],
+        "internalType": "struct BountyEscrow.CreateParams",
+        "name": "p",
+        "type": "tuple"
+      },
+      {
+        "internalType": "uint64[]",
+        "name": "excluded",
+        "type": "uint64[]"
+      }
+    ],
+    "name": "createBountyExcluding",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "bountyId",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "payable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint256",
         "name": "bountyId",
         "type": "uint256"
@@ -802,6 +976,25 @@
         "internalType": "struct BountyEscrow.OracleParams",
         "name": "",
         "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "name": "excludedClasses",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
       }
     ],
     "stateMutability": "view",

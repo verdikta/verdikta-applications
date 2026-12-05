@@ -286,6 +286,9 @@ contract BountyEscrow {
     uint256 private _lock = 1;
 
     // ----------------- Events -----------------
+    /// @notice A bounty's excluded classes, set at its creation (createBountyExcluding).
+    event BountyExcludesClasses(uint256 indexed bountyId, uint64[] classes);
+
     event BountyCreated(
         uint256 indexed bountyId,
         address indexed creator,
@@ -422,7 +425,7 @@ contract BountyEscrow {
     ///      For a bounty without a creator window pass both payments equal to msg.value.
     ///      The oracle settings are validated here (see OracleParams / MAX_* bounds) and used
     ///      verbatim for every evaluation of this bounty; hunters cannot change them.
-    function createBounty(CreateParams calldata p) external payable returns (uint256 bountyId) {
+    function createBounty(CreateParams calldata p) public payable returns (uint256 bountyId) {
         require(p.creatorDeterminationPayment > 0, "no creator payment");
         require(p.arbiterDeterminationPayment > 0, "no arbiter payment");
         require(
@@ -512,6 +515,31 @@ contract BountyEscrow {
             msg.value,
             p.submissionDeadline
         );
+    }
+
+    /// @notice The classes each bounty excludes: up to four class ids, 64 bits each from the low end
+    ///         (0 = none). Set once, by createBountyExcluding; a term of the bounty like its jury.
+    mapping(uint256 => uint256) public excludedClasses;
+
+    /// @notice createBounty, for a bounty whose juries leave out every arbiter that is also registered
+    ///         in one of `excluded` (one to four class ids, none 0): each round's wallet sets them at
+    ///         the aggregator (setExcludedClasses) before it requests. A creator uses it to leave out
+    ///         arbiters of a class it does not trust, for example one where scores were raised by an
+    ///         arbiter's own requests. The list is fixed here and hunters can read it before they
+    ///         submit. With no arbiter left the draw fails and the round is refunded as any failed draw.
+    function createBountyExcluding(CreateParams calldata p, uint64[] calldata excluded)
+        external payable returns (uint256 bountyId)
+    {
+        uint256 n = excluded.length;
+        require(n != 0 && n <= 4, "bad excluded classes");
+        uint256 ex;
+        for (uint256 i = 0; i < n; i++) {
+            require(excluded[i] != 0, "bad excluded classes");
+            ex = ex << 64 | excluded[i];
+        }
+        bountyId = createBounty(p);
+        excludedClasses[bountyId] = ex;
+        emit BountyExcludesClasses(bountyId, excluded);
     }
 
     /// @notice Close an expired bounty and return funds to creator
@@ -1012,7 +1040,7 @@ contract BountyEscrow {
             cids,
             EvaluationWallet.Request(
                 ADDENDUM, o.alpha, o.maxOracleFee, o.minOracleFee, o.estimatedBaseCost,
-                o.maxFeeBasedScaling, b.requestedClass, o.withBeacons, _jury(b)
+                o.maxFeeBasedScaling, b.requestedClass, o.withBeacons, _jury(b), excludedClasses[bountyId]
             )
         );
 

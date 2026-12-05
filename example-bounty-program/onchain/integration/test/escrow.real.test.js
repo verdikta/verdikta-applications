@@ -82,7 +82,9 @@ describe("BountyEscrow x real v2 aggregator", function () {
       oracle: { maxOracleFee: FEE, alpha: 500, estimatedBaseCost: 0, maxFeeBasedScaling: 1, minOracleFee: 0n, withBeacons: o.withBeacons ?? false },
       jury: o.jury ?? SMALL, quota: o.quota ?? 3, forfeitLine: o.forfeitLine ?? 2, bond: BOND, outcomes: o.outcomes ?? 2,
     };
-    const rc = await (await escrow.connect(creator).createBounty(p, { value: BOUNTY })).wait();
+    const rc = await (await (o.excluded
+      ? escrow.connect(creator).createBountyExcluding(p, o.excluded, { value: BOUNTY })
+      : escrow.connect(creator).createBounty(p, { value: BOUNTY }))).wait();
     const ev = rc.logs.map((l) => { try { return escrow.interface.parseLog(l); } catch { return null; } }).find((x) => x && x.name === "BountyCreated");
     return { b: ev.args.bountyId, evalCid: p.evaluationCid };
   }
@@ -694,6 +696,43 @@ describe("BountyEscrow x real v2 aggregator", function () {
     expect(mine.jury).to.deep.equal({ K: SMALL.K, timeout: SMALL.timeout });
     expect(LI.impactOf(cur, { ...cur, tPlus: 900 }, [mine]).stranded.map((x) => x.reason)).to.deep.equal(["timeout at or below tPlus"]);
     expect(LI.impactOf(cur, cur, live).stranded).to.deep.equal([]);
+  });
+
+  it("11. a bounty that excludes a class: the real keeper draws none of that class's arbiters, on any of its rounds", async () => {
+    const OWN = 900, FARM = 555;
+    const clean = await H.registerArbiters(core, 6, { cls: OWN });
+    // eight more arbiters of the bounty's class that are also registered in the excluded one
+    const signers = await ethers.getSigners();
+    const OpF = await ethers.getContractFactory("TestOperator");
+    const farm = new Set();
+    for (let i = 0; i < 8; i++) {
+      const op = await OpF.deploy(core.link.target, ethers.Wallet.createRandom().address, signers[10 + i].address);
+      await op.setGate(keeper.target);
+      const jobId = ethers.zeroPadValue(ethers.toBeHex(5000 + i), 32);
+      await keeper.registerArbiter(op.target, jobId, 10n ** 13n, [OWN, FARM], H.makeChain().head);
+      farm.add(await keeper.keyOf(op.target, jobId));
+    }
+    const cleanKeys = new Set(clean.map((a) => a.key));
+    const jurors = async (aggId) => Promise.all([0, 1, 2, 3, 4, 5].map(async (i) => (await agg.getSlot(aggId, i)).key));
+    const drawn = async (o) => {
+      const { b, evalCid } = await createBounty({ cls: OWN, ...o });
+      const { s, aggId } = await prepareStart(b, evalCid, "excluding");
+      await mine(2);
+      await escrow.connect(other).drawJury(b, s);
+      return { b, aggId, keys: await jurors(aggId) };
+    };
+    // without the exclusion, six seats from fourteen arbiters: some round draws one of the eight
+    let sawFarm = false;
+    for (let i = 0; i < 3 && !sawFarm; i++) sawFarm = (await drawn()).keys.some((k) => farm.has(k));
+    expect(sawFarm).to.equal(true);
+    // with it, every round's six seats are the six others
+    for (let i = 0; i < 3; i++) {
+      const r = await drawn({ excluded: [FARM] });
+      expect(await escrow.excludedClasses(r.b)).to.equal(BigInt(FARM));
+      expect(await agg.excludedClasses(r.aggId)).to.equal(BigInt(FARM));
+      expect(new Set(r.keys).size).to.equal(6);
+      for (const k of r.keys) expect(cleanKeys.has(k)).to.equal(true);
+    }
   });
 
   after(() => {

@@ -42,6 +42,7 @@ contract EvaluationWallet {
         uint64  requestedClass;
         bool    withBeacons;
         IVerdiktaAggregator.Jury jury;   // the bounty's jury
+        uint256 excluded;                // the bounty's excluded classes, 64 bits each (0 = none)
     }
 
     /// @dev Start a round, funding the request with the attached ETH. The escrow starts a new round
@@ -49,6 +50,15 @@ contract EvaluationWallet {
     function startEvaluation(string[] calldata cids, Request calldata q)
         external payable onlyBounty returns (bytes32 id)
     {
+        // The wallet is the requester, so the bounty's excluded classes are set as the wallet's own
+        // before its first request; they stay set for its re-runs.
+        if (q.excluded != 0 && rounds == 0) {
+            uint256 n;
+            for (uint256 e = q.excluded; e != 0; e >>= 64) n++;
+            uint64[] memory classes = new uint64[](n);
+            for (uint256 e = q.excluded; e != 0; e >>= 64) classes[--n] = uint64(e);
+            verdikta.setExcludedClasses(classes);
+        }
         id = verdikta.requestAIEvaluationWithApproval{value: msg.value}(
             cids,
             q.addendumText,

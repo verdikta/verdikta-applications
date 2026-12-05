@@ -70,6 +70,14 @@ interface IVerdiktaAggregator {
         Jury calldata jury
     ) external payable returns (bytes32 aggId);
 
+    /// @notice Set the classes the caller's requests exclude from now on (none to four class ids, none
+    ///         of them 0; an empty list clears them): each request copies the list, and its jury is drawn
+    ///         only from arbiters of its class that are not also registered in an excluded class.
+    function setExcludedClasses(uint64[] calldata classes) external;
+
+    /// @notice The classes a round was requested with: 64 bits each from the low end, 0 = none.
+    function excludedClasses(bytes32 aggId) external view returns (uint256);
+
     /// @notice The escrow for one request with a jury of K drawn and P clustered:
     ///         max(eff, minFee) x (K + B x P [+ beacon quorum]) + eff x (drawRewardFees + promoteRewardFees),
     ///         eff = min(maxFee, maxOracleFee). Reverts with `withBeacons` when no beacon contract is set.

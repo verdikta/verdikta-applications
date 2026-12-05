@@ -72,9 +72,12 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       outcomes: o.outcomes ?? 2,
     };
     if (o.windowSize) p.creatorDeterminationPayment = p.arbiterDeterminationPayment = BOUNTY;
-    const rc = await (await f.escrow.connect(f.creator).createBounty(p, { value: BOUNTY })).wait();
+    const tx = o.excluded
+      ? f.escrow.connect(f.creator).createBountyExcluding(p, o.excluded, { value: BOUNTY })
+      : f.escrow.connect(f.creator).createBounty(p, { value: BOUNTY });
+    const rc = await (await tx).wait();
     const ev = rc.logs.find((l) => l.fragment && l.fragment.name === "BountyCreated");
-    return { bountyId: ev.args.bountyId, deadline, params: p };
+    return { bountyId: ev.args.bountyId, deadline, params: p, rc };
   }
 
   async function prepare(f, bountyId, who = f.hunter, cid = HUNTER_CID) {
@@ -751,6 +754,38 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       const again = (await f.escrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
       expect(again).to.not.equal(aggId);
       expect(await f.agg.getJury(again)).to.deep.equal([10n, 8n, 7n, 4n, 1200n]);
+    });
+
+    it("createBountyExcluding: the bounty's excluded classes are fixed at creation and set by each wallet before its requests, re-runs included", async function () {
+      const f = await loadFixture(fixture);
+      for (const bad of [[], [1, 2, 3, 4, 5], [555, 0]]) {
+        await expect(createBounty(f, { excluded: bad })).to.be.revertedWith("bad excluded classes");
+      }
+      const packed = (555n << 64n) | 777n;
+      const { bountyId, rc } = await createBounty(f, { excluded: [555, 777], jury: LARGE, quota: 5, forfeitLine: 3 });
+      const ev = rc.logs.find((l) => l.fragment && l.fragment.name === "BountyExcludesClasses");
+      expect([ev.args.bountyId, [...ev.args.classes]]).to.deep.equal([bountyId, [555n, 777n]]);
+      expect(await f.escrow.excludedClasses(bountyId)).to.equal(packed);
+      // an ordinary bounty has none, and its rounds are requested with none
+      const plain = await createBounty(f);
+      expect(await f.escrow.excludedClasses(plain.bountyId)).to.equal(0n);
+      const p0 = await submit(f, plain.bountyId, f.hunter2);
+      expect(await f.agg.excludedClasses(p0.aggId)).to.equal(0n);
+      expect(await f.agg.excludedOf(p0.wallet)).to.equal(0n);
+
+      const { submissionId, wallet, aggId } = await submit(f, bountyId);
+      expect(await f.agg.excludedOf(wallet)).to.equal(packed);               // the wallet is the requester
+      expect(await f.agg.excludedClasses(aggId)).to.equal(packed);
+      await runRound(f, bountyId, submissionId, mix(7, 4));                  // 4 of 7: soft fail (R = 3)
+      await f.escrow.finalizeSubmission(bountyId, submissionId);
+      const value = await f.escrow.requiredPrepay(bountyId);
+      await f.escrow.connect(f.hunter).rerunSubmission(bountyId, submissionId, { value });
+      const again = (await f.escrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
+      expect(again).to.not.equal(aggId);
+      expect(await f.agg.excludedClasses(again)).to.equal(packed);
+      // another hunter's wallet on the same bounty gets the same list
+      const second = await submit(f, bountyId, f.hunter2);
+      expect(await f.agg.excludedClasses(second.aggId)).to.equal(packed);
     });
 
     it("Q is checked against the bounty's own N", async function () {

@@ -4465,7 +4465,7 @@ describe("BountyEscrow", function () {
       const { evalWallet } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
       const w = await ethers.getContractAt("EvaluationWallet", evalWallet);
       expect(await w.verdikta()).to.equal(await verdiktaAggregator.getAddress());
-      const req = ["", ALPHA, MAX_ORACLE_FEE, 0, EST_BASE_COST, MAX_FEE_SCALING, CLASS_ID, false, JURY];
+      const req = ["", ALPHA, MAX_ORACLE_FEE, 0, EST_BASE_COST, MAX_FEE_SCALING, CLASS_ID, false, JURY, 0];
       const value = await verdiktaAggregator.maxTotalFee(MAX_ORACLE_FEE, 0, false, SMALL.K, SMALL.P);
       await expect(w.connect(other).refundLeftoverEth()).to.be.revertedWith("Not bounty");
       await expect(w.connect(other).drawJury()).to.be.revertedWith("Not bounty");

@@ -977,7 +977,7 @@ library ClaimLogic {
         // The arguments are built before the call, outside the try: a failure composing them
         // reverts the call; only the aggregator's refusal is caught.
         string[] memory cids = _requestCids(claims, l.listingCid, prior, c.bcid);
-        EvaluationWallet.Request memory q = _request(l, l.oracle.maxOracleFee, _disclosureLine(c), verdikta);
+        EvaluationWallet.Request memory q = _request(l, c.listingId, l.oracle.maxOracleFee, _disclosureLine(c), verdikta);
         // The request gets exactly SUBMISSION_GAS, so whether it fails cannot depend on the
         // caller's gas limit (see StakeAttestation.SUBMISSION_GAS).
         require(gasleft() >= ClaimRules.SUBMISSION_GAS_NEEDED, "gas below SUBMISSION_GAS_NEEDED");
@@ -1026,7 +1026,7 @@ library ClaimLogic {
         c.disputedAt = uint64(block.timestamp);
         c.disputeWallet = wallet;
         string[] memory cids = _requestCids(claims, l.disputeCid, prior, c.bcid);
-        EvaluationWallet.Request memory q = _request(l, l.oracle.disputeMaxOracleFee, addendum, verdikta);
+        EvaluationWallet.Request memory q = _request(l, c.listingId, l.oracle.disputeMaxOracleFee, addendum, verdikta);
         require(gasleft() >= ClaimRules.SUBMISSION_GAS_NEEDED, "gas below SUBMISSION_GAS_NEEDED");
         requestId = EvaluationWallet(payable(wallet)).startEvaluation{value: value, gas: ClaimRules.SUBMISSION_GAS}(cids, q);
         c.disputeRequestId = requestId;
@@ -1130,16 +1130,19 @@ library ClaimLogic {
     ///      without this a lowered ceiling would make every request revert); alpha, scaling,
     ///      class, the fee floor, the beacon flag and the jury are the listing's (a dispute panel
     ///      uses the same jury as the claim round).
-    function _request(StakeAttestation.Listing storage l, uint256 fee, string memory addendum, IVerdiktaAggregator verdikta)
+    function _request(StakeAttestation.Listing storage l, uint256 listingId, uint256 fee, string memory addendum, IVerdiktaAggregator verdikta)
         private view returns (EvaluationWallet.Request memory q)
     {
         StakeAttestation.OracleParams storage o = l.oracle;
         fee = ClaimRules.effectiveFee(fee, verdikta.maxOracleFee());
         uint256 base = o.estimatedBaseCost;
         if (base >= fee) base = fee > 0 ? fee - 1 : 0;
+        bytes32 slot = ClaimRules.excludedClassesSlot(listingId);
+        uint256 excluded;
+        assembly ("memory-safe") { excluded := sload(slot) }
         q = EvaluationWallet.Request(
             addendum, o.alpha, fee, o.minOracleFee, base, o.maxFeeBasedScaling, o.requestedClass, o.withBeacons,
-            o.jury
+            o.jury, excluded
         );
     }
 

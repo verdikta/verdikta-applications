@@ -66,6 +66,7 @@ describe("StakeAttestation: final sweep (P2e)", function () {
       const p = params({ fixWindow: FIX, disclosureGrace: GRACE });
       let rc = await run("list", sa.connect(maker).list(p, LISTING_CID, DISPUTE_CID, []), "Listed");
       const id = eventsOf(sa, rc, "Listed")[0].args.listingId;
+      await run("excludeClasses", sa.connect(maker).excludeClasses(id, 555n), "ListingExcludesClasses");
       await run("fund", sa.connect(maker).fund(id, LISTING_FEE, { value: LISTING_FEE + 3n * TOP }), "Opened");
       await run("renew", sa.connect(maker).renew(id, { value: LISTING_FEE }), "Renewed");
       await run("withdraw", sa.connect(feeRecipient).withdraw(), "Withdrawn");

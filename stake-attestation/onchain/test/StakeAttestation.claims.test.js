@@ -1258,7 +1258,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
     // The request's settings, as one struct (EvaluationWallet.Request).
     const REQUEST = {
       addendumText: "", alpha: 500n, maxOracleFee: ORACLE.maxOracleFee, minOracleFee: 0n, estimatedBaseCost: 0n,
-      maxFeeBasedScaling: 1n, requestedClass: 133n, withBeacons: false, jury: ORACLE.jury,
+      maxFeeBasedScaling: 1n, requestedClass: 133n, withBeacons: false, jury: ORACLE.jury, excluded: 0n,
     };
     it("only its requester operates it; it starts once and hands every refund back to the requester", async function () {
       const { aggregator, owner, other } = await loadFixture(deploy);

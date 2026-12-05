@@ -887,6 +887,7 @@ describe("StakeAttestation: listing lifecycle (P2a)", function () {
         "disclose", // the claim's hunter (P2b)
         "dispute", // the listing's maker, on its own claim's valid verdict (P2d)
         "drawJury", // anyone: draws the open round through its wallet, whose funder gets the reward (the v2 aggregator)
+        "excludeClasses", // maker only, on its own listing before the opening fund: the classes its juries leave out
         "expire", // anyone, once the claim's deadline has passed (P2b; failed rounds P2d)
         "finalize", // anyone: reads the aggregator's round for a revealed or disputed claim (P2c, P2d)
         "flagBadDisclosure", // the listing's maker (P2b)

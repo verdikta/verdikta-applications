@@ -2,6 +2,7 @@
 pragma solidity 0.8.23;
 
 import {StakeAttestation} from "../StakeAttestation.sol";
+import {ClaimRules} from "./ClaimRules.sol";
 
 /// @title RecordLogic
 /// @notice Reads the record of an artifact hash (design §4.1, §13.4; build node P2e) out of
@@ -23,6 +24,17 @@ import {StakeAttestation} from "../StakeAttestation.sol";
 ///      the summed history) are over the page's listings; listingCount is the hash's. Limits
 ///      saturate, so type(uint256).max means "to the end".
 library RecordLogic {
+    /// @dev StakeAttestation.excludeClasses's body: the maker's own listing, only while it is
+    ///      Listed (before its opening fund, so before any claim). The one function of this library
+    ///      that writes; it is here because this library has the room (StakeAttestation and ClaimLogic
+    ///      are within a few hundred bytes of the size limit).
+    function excludeClasses(StakeAttestation.Listing storage l, uint256 listingId, uint256 excluded) external {
+        require(l.maker == msg.sender && l.state == StakeAttestation.ListingState.Listed, "not maker of an unfunded listing");
+        bytes32 slot = ClaimRules.excludedClassesSlot(listingId);
+        assembly ("memory-safe") { sstore(slot, excluded) }
+        emit StakeAttestation.ListingExcludesClasses(listingId, excluded);
+    }
+
     function record(
         mapping(uint256 => StakeAttestation.Listing) storage listings,
         mapping(uint256 => StakeAttestation.Claim) storage claims,

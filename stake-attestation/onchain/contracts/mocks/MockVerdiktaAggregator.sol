@@ -250,6 +250,20 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
     //                    IVerdiktaAggregator
     // ------------------------------------------------------------------
 
+    // the real aggregator's excluded classes: a requester's list, copied by each of its requests
+    mapping(address => uint256) public excludedOf;
+    mapping(bytes32 => uint256) public override excludedClasses;
+
+    function setExcludedClasses(uint64[] calldata classes) external override {
+        if (classes.length > 4) revert BadInput();
+        uint256 ex;
+        for (uint256 i = 0; i < classes.length; i++) {
+            if (classes[i] == 0) revert BadInput();
+            ex = ex << 64 | classes[i];
+        }
+        excludedOf[msg.sender] = ex;
+    }
+
     function requestAIEvaluationWithApproval(
         string[] memory cids,
         string memory addendumText,
@@ -281,6 +295,7 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
 
         uint256 id = ++roundCount;
         aggId = bytes32(id);
+        excludedClasses[aggId] = excludedOf[msg.sender];
         Round storage r = _rounds[id];
         r.requester = msg.sender;
         r.phase = PH_DRAW;

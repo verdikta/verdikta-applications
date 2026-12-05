@@ -29,6 +29,12 @@ library ClaimRules {
     function validArchiveSlot(uint256 listingId, bytes32 archiveHash) internal pure returns (bytes32) {
         return keccak256(abi.encode(keccak256("verdikta.stakeAttestation.validArchive"), listingId, archiveHash));
     }
+    /// @notice The storage slot that holds a listing's excluded classes (StakeAttestation
+    ///         .excludeClasses). A namespaced slot of StakeAttestation's storage, as
+    ///         validArchiveSlot is: no change to its layout, and no new field in every Listing copy.
+    function excludedClassesSlot(uint256 listingId) internal pure returns (bytes32) {
+        return keccak256(abi.encode(keccak256("verdikta.stakeAttestation.excludedClasses"), listingId));
+    }
     uint256 internal constant SUBMISSION_GAS = 10_000_000;
     /// @dev SUBMISSION_GAS reaches the callee only if the CALL has SUBMISSION_GAS * 64 / 63
     ///      available (EIP-150); the extra 100k pays for encoding the arguments, the CALL itself

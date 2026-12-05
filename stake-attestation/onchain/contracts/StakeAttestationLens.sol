@@ -63,6 +63,15 @@ contract StakeAttestationLens {
         assembly ("memory-safe") { claimId := sload(slot) }
     }
 
+    /// @notice The classes every round of the listing excludes (StakeAttestation.excludeClasses):
+    ///         up to four class ids, 64 bits each, 0 = none. Reads a namespaced slot of the host's
+    ///         storage, so it answers only at the StakeAttestation address, as validFindingOf does.
+    function excludedClasses(uint256 listingId) external view returns (uint256 excluded) {
+        require(address(this) == address(host), "call at the StakeAttestation address");
+        bytes32 slot = ClaimRules.excludedClassesSlot(listingId);
+        assembly ("memory-safe") { excluded := sload(slot) }
+    }
+
     /// @notice Whether the claim's one re-trigger after a round that ran has been used (review
     ///         2026-11-27, item 2; ClaimLogic.retrigger). Reads the namespaced slot
     ///         ClaimRules.claimRetriggeredSlot names, which is the host's storage: at the

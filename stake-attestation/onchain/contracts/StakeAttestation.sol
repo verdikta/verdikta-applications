@@ -642,6 +642,9 @@ contract StakeAttestation is Ownable2Step {
 
     /// @notice A listing was created. The artifact's identity (the preimage of artifactHash) is
     ///         only in this event; the terms are in getListing.
+    /// @notice A listing's excluded classes, set before its opening fund (excludeClasses): 64 bits each.
+    event ListingExcludesClasses(uint256 indexed listingId, uint256 classes);
+
     event Listed(
         uint256 indexed listingId,
         address indexed maker,
@@ -873,6 +876,17 @@ contract StakeAttestation is Ownable2Step {
     // ------------------------------------------------------------------
     //                          listing lifecycle
     // ------------------------------------------------------------------
+
+    /// @notice Set the classes every round of the caller's listing excludes, claim rounds and panels
+    ///         alike: `excluded` packs one to four class ids, 64 bits each (zero fields are skipped;
+    ///         0 clears). An arbiter also registered in one of them is never drawn: each round's
+    ///         wallet sets them at the aggregator (setExcludedClasses) before it requests. Only
+    ///         while the listing is Listed, before its opening fund: a listing takes no claim until
+    ///         then, so the list is a fixed term for every hunter, like the rest.
+    ///         Read it with the lens's excludedClasses(listingId). The body is RecordLogic's, for size.
+    function excludeClasses(uint256 listingId, uint256 excluded) external {
+        RecordLogic.excludeClasses(_listings[listingId], listingId, excluded);
+    }
 
     /// @notice Create a listing from the attested archives. The site has validated them (design
     ///         §8.2); the contract trusts only what it stores, so every term is checked here.

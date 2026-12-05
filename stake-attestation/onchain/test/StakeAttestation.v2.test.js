@@ -117,6 +117,51 @@ describe("StakeAttestation: the v2 aggregator", function () {
       expect((await aggregator.requestParams(d.requestId)).withBeacons).to.equal(true);
     });
 
+    it("excludeClasses: the maker fixes the listing's excluded classes before its opening fund; every round's wallet sets them, claim round and panel alike", async function () {
+      const { sa, aggregator, maker, hunter, other } = await loadFixture(fixture);
+      const fields = (x) => [0n, 1n, 2n, 3n].map((i) => (x >> (64n * i)) & (2n ** 64n - 1n)).filter((v) => v !== 0n).sort();
+      const REFUSED = "not maker of an unfunded listing";
+      const listExcluding = async (excluded) => {
+        const id = await listAs(sa, maker, withOracle({ jury: SMALL }));
+        await expect(sa.connect(maker).excludeClasses(id, excluded))
+          .to.emit(sa, "ListingExcludesClasses").withArgs(id, excluded);
+        const fee = await sa.feeDue(id);
+        await sa.connect(maker).fund(id, fee, { value: fee + AWARDS[3] });
+        return id;
+      };
+      const packed = (555n << 64n) | 777n;
+      // only the maker, and only while the listing is Listed
+      const early = await listAs(sa, maker, withOracle({ jury: SMALL }));
+      await expect(sa.connect(other).excludeClasses(early, packed)).to.be.revertedWith(REFUSED);
+      await expect(sa.connect(maker).excludeClasses(999, packed)).to.be.revertedWith(REFUSED);
+      await sa.connect(maker).excludeClasses(early, packed);
+      await sa.connect(maker).excludeClasses(early, 0n);                   // cleared again before funding
+      expect(await sa.excludedClasses(early)).to.equal(0n);
+
+      const ex = await listExcluding(packed);
+      expect(await sa.excludedClasses(ex)).to.equal(packed);
+      await expect(sa.connect(maker).excludeClasses(ex, 0n)).to.be.revertedWith(REFUSED);   // funded: a fixed term
+      // an ordinary listing has none, and its rounds are requested with none
+      const plain = await openListing(sa, maker, withOracle({ jury: SMALL }));
+      expect(await sa.excludedClasses(plain)).to.equal(0n);
+      await expect(sa.connect(maker).excludeClasses(plain, packed)).to.be.revertedWith(REFUSED);
+      const p0 = await revealedClaim(sa, other, plain);
+      expect(await aggregator.excludedClasses(p0.requestId)).to.equal(0n);
+
+      const a = await revealedClaim(sa, hunter, ex);
+      expect((await sa.getClaim(a.claimId)).state).to.equal(ClaimState.Revealed);
+      expect(fields(await aggregator.excludedClasses(a.requestId))).to.deep.equal([555n, 777n]);
+      // the dispute panel's wallet sets the same list
+      await judgeAs(sa, aggregator, other, a.claimId, V.HIGH);
+      const d = await disputeAs(sa, maker, a.claimId);
+      expect(fields(await aggregator.excludedClasses(d.requestId))).to.deep.equal([555n, 777n]);
+      // a value with empty fields is still a list: the wallet skips them
+      const gap = await listExcluding(555n << 128n);
+      const g = await revealedClaim(sa, hunter, gap);
+      expect((await sa.getClaim(g.claimId)).state).to.equal(ClaimState.Revealed);
+      expect(fields(await aggregator.excludedClasses(g.requestId))).to.deep.equal([555n]);
+    });
+
     for (const [label, jury] of [
       ["M above K", { ...SMALL, K: 4 }],
       ["N above M", { ...SMALL, N: 6 }],

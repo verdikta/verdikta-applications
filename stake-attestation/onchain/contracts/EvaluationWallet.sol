@@ -46,6 +46,7 @@ contract EvaluationWallet {
         uint64  requestedClass;
         bool    withBeacons;
         IVerdiktaAggregator.Jury jury;   // the round's jury (the listing's, OracleParams.jury)
+        uint256 excluded;                // the listing's excluded classes, 64 bits each (0 = none)
     }
 
     /// @dev Start the evaluation, funding the request with the attached ETH. This wallet is
@@ -56,6 +57,16 @@ contract EvaluationWallet {
         require(!started, "already started");
         started = true;
 
+        // This wallet is the requester, so the listing's excluded classes are set as its own before
+        // the request. Zero fields are skipped, so any value is a valid list.
+        if (q.excluded != 0) {
+            uint64[] memory all = new uint64[](4);
+            uint256 n;
+            for (uint256 e = q.excluded; e != 0; e >>= 64) if (uint64(e) != 0) all[n++] = uint64(e);
+            uint64[] memory classes = new uint64[](n);
+            for (uint256 i = 0; i < n; i++) classes[i] = all[i];
+            verdikta.setExcludedClasses(classes);
+        }
         id = verdikta.requestAIEvaluationWithApproval{value: msg.value}(
             cids,
             q.addendumText,

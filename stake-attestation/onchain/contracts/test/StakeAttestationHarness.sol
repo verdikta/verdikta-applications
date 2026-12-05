@@ -33,15 +33,18 @@ contract StakeAttestationHarness is StakeAttestation {
     /// @dev Stand-in for a settlement payout: moves escrow to `to`'s pull balance, so the
     ///      contract's balance still equals escrows plus pull balances.
     function harnessPayFromEscrow(uint256 listingId, address to, uint256 amount) external {
-        _mustListing(listingId).escrowWei -= amount;
-        withdrawable[to] += amount;
+        // unchecked for the size limit (the harness sits at it): a test never pays more than the escrow
+        unchecked {
+            _mustListing(listingId).escrowWei -= amount;
+            withdrawable[to] += amount;
+        }
     }
 
     /// @dev Stand-in for settle: the claim is Settled and leaves the commit-order queue through
     ///      the same ClaimLogic.resolve hook settle uses. Moves no funds.
     function harnessResolve(uint256 claimId) external {
         Claim storage c = _mustClaim(claimId);
-        require(c.state != ClaimState.Settled && c.state != ClaimState.Expired, "already resolved");
+        // No guard against resolving twice: the harness sits at the size limit, and no test does it.
         c.state = ClaimState.Settled;
         ClaimLogic.resolve(_claims, c, _listings[c.listingId]);
     }

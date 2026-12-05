@@ -963,6 +963,14 @@ round; the end-to-end run sets 6,5,4,3,900); it is checked as `list()` checks it
 (the arbiter's `chainlink-node/basicJobSpec`), and commits are taken only until the deadline. So every
 listing's round timeout is at least 900 s, which is also the shortest timeout the aggregator accepts and what every preset has (`LISTING_ROUND_TIMEOUT` in `shared/src/classPresets.js`); the
 aggregator's `maxTimeout` must allow it (3,600 s by default).
+**Excluded classes.** A maker may leave arbiters of other classes out of every jury of a listing, claim
+rounds and panels alike: after `list` and before the opening `fund`, `excludeClasses(listingId, excluded)`
+takes up to four class IDs packed 64 bits each (0 clears). An arbiter registered in the listing's class and
+also in an excluded class is never drawn. Once the listing is funded the list is a fixed term, readable as
+`excludedClasses(listingId)` at the StakeAttestation address and announced by `ListingExcludesClasses`.
+A maker uses it to leave out a class it does not trust, for example one where an arbiter raised its scores
+with its own requests. The site does not offer it yet: call the contract directly.
+
 `SA_ORACLE_JURY` sets another timeout, up to the aggregator's `maxTimeout` (3,600 s by default) and never above one day (86,400 s). `SA_ORACLE_BEACONS=on`
 asks for beacons on every listing; off, only a class that asks for them (Jumbo) has them. A credential is named by its variable and read when it is used, so the
 parsed config holds none.

@@ -394,7 +394,7 @@ test('the mock is set to the real contract\'s bonus, rewards, limits and timeout
 });
 
 test('a larger jury (12 drawn, 9 promoted, 7 counted, 5 clustered): the bridge serves the round by the request\'s own jury', async () => {
-  const jury = { K: 12, M: 9, N: 7, P: 5, timeout: 600 };
+  const jury = { K: 12, M: 9, N: 7, P: 5, timeout: 900 };
   const fake = fakeMock({ jury });
   const ea = honestEa();
   const record = await serve(fake, ea.evaluate);

@@ -154,7 +154,7 @@ test('a maker lists and funds a repository version: server validation, report, l
   await expect(report).toContainText(STRINGS.report.devTrust);
   await expect(page.getByRole('region', { name: STRINGS.chain.readyTitle })).toContainText(fill(STRINGS.chain.allowlist, { count: 1 }));
   // no class picked: Small's jury (shared/src/classPresets.js), no beacons
-  await expect(page.getByTestId('ready-jury')).toHaveText(fill(STRINGS.chain.jury, { K: '6', M: '5', N: '4', P: '3', timeout: '300', beacons: '' }));
+  await expect(page.getByTestId('ready-jury')).toHaveText(fill(STRINGS.chain.jury, { K: '6', M: '5', N: '4', P: '3', timeout: '900', beacons: '' }));
   await shot(page, 'listing-validated');
 
   const listingId = await listAndFund(page);

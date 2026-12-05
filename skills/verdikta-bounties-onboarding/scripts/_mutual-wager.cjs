@@ -482,7 +482,7 @@ function parseOracleLine(line) {
 const JURY_KEYS = ['K', 'M', 'N', 'P', 'timeout'];
 
 /**
- * "jury (K 6, M 5, N 4, P 3, timeout 300), quota 3, forfeitLine 1, bondWei 0": the v2 escrow's
+ * "jury (K 6, M 5, N 4, P 3, timeout 900), quota 3, forfeitLine 1, bondWei 0": the v2 escrow's
  * decision settings in onchain-status's decisionSettings names. jury is the bounty's own jury (K
  * drawn, M promoted, N counted, P clustered, the round timeout in seconds; item 15), quota (Q) the
  * arbiter scores at or above the threshold a claim needs, forfeitLine (R) the count below which it

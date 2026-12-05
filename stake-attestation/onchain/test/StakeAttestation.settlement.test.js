@@ -129,7 +129,7 @@ describe("StakeAttestation: judgement and settlement (P2c)", function () {
       await expect(sa.finalize(claimId)).to.be.revertedWith("evaluation not ready");
       await time.increase(3600);
       await expect(sa.finalize(claimId)).to.be.revertedWith("evaluation not ready");
-      // Drawn: open until its deadline (the mock's response timeout, 300 s from the draw).
+      // Drawn: open until its deadline (the mock's response timeout, 900 s from the draw).
       await drawAs(sa, aggregator, claimId);
       const { deadline } = await roundInfo(aggregator, requestId);
       await time.setNextBlockTimestamp(deadline);
@@ -196,7 +196,7 @@ describe("StakeAttestation: judgement and settlement (P2c)", function () {
       // One counted reveal (N = 1, P = 1), so the mock averages nothing and a vector reaches the
       // contract as scripted: the extreme components below would overflow its sum of N reveals
       // (the real aggregator caps each component at MAX_SCORE, 1e34, before averaging).
-      const id = await openListing(sa, maker, params({ oracle: { ...H.ORACLE, jury: { K: 6, M: 5, N: 1, P: 1, timeout: 300 } } }));
+      const id = await openListing(sa, maker, params({ oracle: { ...H.ORACLE, jury: { K: 6, M: 5, N: 1, P: 1, timeout: 900 } } }));
       const { claimId, requestId } = await revealedClaim(sa, hunter, id);
       await drawAs(sa, aggregator, claimId);
       const MAX = (1n << 256n) - 1n;

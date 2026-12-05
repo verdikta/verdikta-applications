@@ -42,7 +42,7 @@ export const REAL_CONFIG = Object.freeze({
  * package does not depend on shared): K drawn, M promoted, N counted, P clustered, and the round's timeout in seconds
  * from the draw. A listing's own jury is what its requests carry; this is the default.
  */
-export const SMALL_JURY = Object.freeze({ K: 6, M: 5, N: 4, P: 3, timeout: 300 });
+export const SMALL_JURY = Object.freeze({ K: 6, M: 5, N: 4, P: 3, timeout: 900 });
 
 /** M+ = M + ceil((K - M) / 2): the commit that closes the window early. */
 export const mPlusOf = (jury = SMALL_JURY) => jury.M + Math.floor((jury.K - jury.M + 1) / 2);

@@ -290,7 +290,7 @@ function Contracts() {
 
           {agg?.config && (
             <div className="config-grid">
-              <ConfigItem label="Jury" value="Per request" title="Each request sets its own jury: K drawn, M commits needed (and promoted), N reveals to finalize, P in the cluster, and the round timeout from the draw. The commit phase closes at once at M+ = M + ceil((K − M) / 2) commits. A request is refused (BadJury) unless K ≥ M ≥ N ≥ P ≥ 1, N ≤ 40, P ≥ 2 unless N = 1, K ≤ Max Jury and the keeper's shortlist, and T+ < timeout (at least 300 s) ≤ Max Timeout" />
+              <ConfigItem label="Jury" value="Per request" title="Each request sets its own jury: K drawn, M commits needed (and promoted), N reveals to finalize, P in the cluster, and the round timeout from the draw. The commit phase closes at once at M+ = M + ceil((K − M) / 2) commits. A request is refused (BadJury) unless K ≥ M ≥ N ≥ P ≥ 1, N ≤ 40, P ≥ 2 unless N = 1, K ≤ Max Jury and the keeper's shortlist, and T+ < timeout (at least 900 s) ≤ Max Timeout" />
               <ConfigItem label="Max Jury (K)" value={agg.config.maxJury} title="maxJury(): the largest K a request may ask for (also capped by the keeper's shortlist size)" />
               <ConfigItem label="Max Timeout" value={formatDuration(agg.config.maxTimeout)} title="maxTimeout(): the longest round timeout a request may ask for (from the draw to the round deadline; settlement is due after it)" />
               <ConfigItem label="Bonus Multiplier" value={agg.config.bonusMultiplier != null ? `${agg.config.bonusMultiplier}x` : null} />

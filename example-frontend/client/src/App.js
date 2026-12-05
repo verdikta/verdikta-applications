@@ -121,7 +121,7 @@ function App() {
   const [outcomeLabels, setOutcomeLabels] = useState(['True', 'False']);
   
   // Arbiter jury setting: the jury (K/M/N/P/timeout) and beacon flag every request carries.
-  // The v2 aggregator has no jury size of its own. Default Small, 6/5/4/3, 300 s.
+  // The v2 aggregator has no jury size of its own. Default Small, 6/5/4/3, 900 s.
   const [juryPresetKey, setJuryPresetKey] = useState(() => {
     const saved = localStorage.getItem('juryPreset');
     return juryPresetByKey(saved || DEFAULT_JURY_PRESET_KEY).key;

@@ -226,13 +226,13 @@ the one-line disclosure addendum of erratum E1.
   promoted, N counted, P clustered, and the round timeout from the draw), which every
   round of the listing, claim or dispute panel, sends with its request. The site sets
   the jury from the class the maker picks, the bounty program's presets (Small 6/5/4/3,
-  300 s; Medium 8/5/4/3, 300 s; Large 21/16/13/10, 300 s; Jumbo 50/38/27/17, 600 s, with
+  900 s; Medium 8/5/4/3, 900 s; Large 21/16/13/10, 900 s; Jumbo 50/38/27/17, 900 s, with
   beacons; `shared/src/classPresets.js`). Every quote is the aggregator's
   `maxTotalFee(fee clamped to the ceiling, floor, flag, K, P)`, and `list` refuses a
   jury out of order (K >= M >= N >= P >= 1), N above 40, P = 1 unless N = 1, a timeout
   of 0 ("bad jury"), a floor above `uint96`, or a quote that reverts (beacons with no
   beacon contract) or exceeds `uint88`. The aggregator's live limits (K at most its
-  `maxJury` and the keeper's shortlist, T+ < timeout (at least 300 s) <= `maxTimeout`, and a timeout of at
+  `maxJury` and the keeper's shortlist, T+ < timeout (at least 900 s) <= `maxTimeout`, and a timeout of at
   most one day whatever `maxTimeout` says) are checked by each request. A request only escrows the prepay: the jury is drawn later by
   `drawJury(claimId)`, which anyone may call (the site's keeper does) from block B+2
   while the request's seed block is still readable (about 8,191 blocks, some 27 minutes on
@@ -906,7 +906,7 @@ about it then falls under INVALID: the behaviour its PoC asserts is not required
 both at its known-issues fields.
 
 **A jury the aggregator refuses** (review 2026-11-26 #19, an accepted limitation). `setOracle` checks a listing's jury
-structure only; the aggregator's live, owner-set limits (K ≤ `maxJury` and the keeper's shortlist, T+ < timeout (at least 300 s) ≤
+structure only; the aggregator's live, owner-set limits (K ≤ `maxJury` and the keeper's shortlist, T+ < timeout (at least 900 s) ≤
 `maxTimeout` and ≤ one day) are checked by each request, at reveal. A listing can therefore be listed with a jury every
 reveal will be refused for, or become one after an owner change, and a claim on it discloses its finding to the maker
 with no payout path (its bond and prepay come back). Checking that is the hunter's, before committing:
@@ -959,11 +959,9 @@ and `HOME` (`SA_BUILDER_BUILD_ENV`, `SA_BUILDER_SIGN_ENV`, never one of the serv
 variables), the build queue, and the oracle parameters (`SA_ORACLE_*`; the class is common's
 `code-standard`). A listing's jury is its class preset's unless `SA_ORACLE_JURY="K,M,N,P,timeout"`
 gives every listing one jury (for a chain whose arbiters cannot seat the presets, or a longer
-round; the end-to-end run sets 6,5,4,3,900); it is checked as `list()` checks it. A listing takes its
-class's K, M, N and P but not its timeout: the presets' timeouts are the bounty program's (300 s,
-Jumbo 600 s, from the draw), while an arbiter's job may take up to 840 s on a code-review evaluation
+round; the end-to-end run sets 6,5,4,3,900); it is checked as `list()` checks it. An arbiter's job may take up to 840 s on a code-review evaluation
 (the arbiter's `chainlink-node/basicJobSpec`), and commits are taken only until the deadline. So every
-listing's round timeout is 900 s (`LISTING_ROUND_TIMEOUT` in `shared/src/classPresets.js`); the
+listing's round timeout is at least 900 s, which is also the shortest timeout the aggregator accepts and what every preset has (`LISTING_ROUND_TIMEOUT` in `shared/src/classPresets.js`); the
 aggregator's `maxTimeout` must allow it (3,600 s by default).
 `SA_ORACLE_JURY` sets another timeout, up to the aggregator's `maxTimeout` (3,600 s by default) and never above one day (86,400 s). `SA_ORACLE_BEACONS=on`
 asks for beacons on every listing; off, only a class that asks for them (Jumbo) has them. A credential is named by its variable and read when it is used, so the

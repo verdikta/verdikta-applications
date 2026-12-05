@@ -146,11 +146,11 @@ test('the oracle jury: Small by default, SA_ORACLE_JURY for every listing, refus
     ['6,5,4,3', /five whole numbers/],
     ['6,5,4,3,-1', /five whole numbers/],
     ['6,5,4,3,0', /timeout/],
-    ['6,5,4,5,300', /K >= M >= N >= P >= 1/],
-    ['6,7,4,3,300', /K >= M >= N >= P >= 1/],
-    ['50,45,41,3,300', /N is at most 27/],
-    ['6,5,4,1,300', /P is at least 2 unless N is 1/],
-    ['256,5,4,3,300', /K is a whole number/],
+    ['6,5,4,5,900', /K >= M >= N >= P >= 1/],
+    ['6,7,4,3,900', /K >= M >= N >= P >= 1/],
+    ['50,45,41,3,900', /N is at most 27/],
+    ['6,5,4,1,900', /P is at least 2 unless N is 1/],
+    ['256,5,4,3,900', /K is a whole number/],
   ]) {
     assert.throws(() => loadConfig({ ...base, SA_ORACLE_JURY: raw }), (err) => err instanceof ConfigError && why.test(err.message), raw);
   }

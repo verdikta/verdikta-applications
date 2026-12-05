@@ -215,7 +215,7 @@ function serviceUrl(env, name, fallback) {
 /**
  * SA_ORACLE_JURY, "K,M,N,P,timeout", as list() stores it ({ K, M, N, P, timeout }), or null when unset. The
  * contract's check (ClaimLogic.setOracle: K >= M >= N >= P >= 1, 2M > K, N <= 27, P >= 2 unless N = 1, a timeout above
- * 0); the aggregator's live limits (maxJury, the keeper's shortlist, T+ < timeout (at least 300 s) <= maxTimeout and one day) are each
+ * 0); the aggregator's live limits (maxJury, the keeper's shortlist, T+ < timeout (at least 900 s) <= maxTimeout and one day) are each
  * request's.
  */
 function oracleJury(env) {

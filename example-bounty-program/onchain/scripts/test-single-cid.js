@@ -30,8 +30,8 @@ const ALPHA = 500;
 const MIN_FEE = 0n;            // fee floor (item 8); 0 = none
 const WITH_BEACONS = false;    // item 9's beacon flag (Jumbo)
 // The round's jury, sent with the request (item 15): the Small class preset. Override with
-// JURY=K,M,N,P,timeout (e.g. JURY=50,38,27,17,600 for Jumbo).
-const JURY = (process.env.JURY || "6,5,4,3,300").split(",").map(Number);
+// JURY=K,M,N,P,timeout (e.g. JURY=50,38,27,17,900 for Jumbo).
+const JURY = (process.env.JURY || "6,5,4,3,900").split(",").map(Number);
 
 const POLL_INTERVAL = 15_000; // 15 seconds
 const MAX_POLLS = 60; // 15 minutes total

@@ -92,7 +92,7 @@ test('requestChecks: the composition the contract owes', () => {
   fails(requestChecks('x', { ...round, oracle: { ...oracle, maxFee: 8n } }, o), 'x.request.oracle');
   fails(requestChecks('x', { ...round, oracle: { ...oracle, minFee: 0n } }, o), 'x.request.oracle');
   fails(requestChecks('x', { ...round, oracle: { ...oracle, withBeacons: true } }, o), 'x.request.oracle');
-  fails(requestChecks('x', { ...round, jury: { ...jury, timeout: 300 } }, o), 'x.request.jury');
+  fails(requestChecks('x', { ...round, jury: { ...jury, timeout: 900 } }, o), 'x.request.jury');
   fails(requestChecks('x', { ...round, jury: { ...jury, K: 8 } }, o), 'x.request.jury');
   fails(requestChecks('x', { ...round, jury: null }, o), 'x.request.jury');
 });

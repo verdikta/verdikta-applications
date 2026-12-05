@@ -33,7 +33,7 @@ interface IVerdiktaAggregator {
     ///         M promoted, N counted, P clustered, and the round timeout (seconds, from the draw). One
     ///         aggregator serves every class. The request reverts BadJury (AggregatorLib) unless
     ///         K >= M >= N >= P >= 1, 2M > K, N <= 40, P >= 2 unless N = 1, K <= maxJury() and the keeper's
-    ///         shortlistSize(), and tPlus() < timeout <= maxTimeout(), timeout >= 300.
+    ///         shortlistSize(), and tPlus() < timeout <= maxTimeout(), timeout >= 900.
     struct Jury {
         uint8 K;
         uint8 M;

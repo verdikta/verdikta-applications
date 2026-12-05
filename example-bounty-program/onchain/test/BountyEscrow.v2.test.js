@@ -32,8 +32,8 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
   const yes = (fund = 900_000n) => [1_000_000n - fund, fund];
   const no = (fund = 400_000n) => [1_000_000n - fund, fund];
   // Juries (CreateParams.jury): the Small class preset, and a bigger one. One aggregator runs both.
-  const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 300 };
-  const LARGE = { K: 10, M: 8, N: 7, P: 4, timeout: 600 };
+  const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 900 };
+  const LARGE = { K: 10, M: 8, N: 7, P: 4, timeout: 1200 };
 
   async function fixture() {
     const [owner, creator, hunter, hunter2, other] = await ethers.getSigners();
@@ -123,7 +123,7 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       const f = await loadFixture(fixture);
       const { bountyId } = await createBounty(f, { jury: LARGE, quota: 5, forfeitLine: 3, minOracleFee: FEE * 2n, withBeacons: true });
       const b = await f.escrow.getBounty(bountyId);
-      expect([b.juryK, b.juryM, b.juryN, b.juryP, b.juryTimeout]).to.deep.equal([10n, 8n, 7n, 4n, 600n]);
+      expect([b.juryK, b.juryM, b.juryN, b.juryP, b.juryTimeout]).to.deep.equal([10n, 8n, 7n, 4n, 1200n]);
       expect([b.quota, b.forfeitLine, b.bond]).to.deep.equal([5n, 3n, BOND]);
       expect(b.oracle.minOracleFee).to.equal(FEE * 2n);
       expect(b.oracle.withBeacons).to.equal(true);
@@ -139,13 +139,13 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       ["a jury with P above N", { jury: { ...SMALL, P: 5 } }, "bad jury"],
       ["a jury with P = 0", { jury: { ...SMALL, P: 0 } }, "bad jury"],
       ["a jury with P = 1 and N > 1", { jury: { ...SMALL, P: 1 }, quota: 1, forfeitLine: 1 }, "bad jury"],
-      ["a jury with N above 40", { jury: { K: 50, M: 45, N: 41, P: 17, timeout: 600 } }, "bad jury"],
+      ["a jury with N above 40", { jury: { K: 50, M: 45, N: 41, P: 17, timeout: 900 } }, "bad jury"],
       // the aggregator keeps one value of each answer above N = 27, so two values need N <= 27
-      ["a two-value answer with N above 27", { jury: { K: 50, M: 38, N: 28, P: 17, timeout: 600 }, quota: 17, forfeitLine: 12, outcomes: 2 }, "bad jury"],
-      ["a two-value answer with N = 40", { jury: { K: 50, M: 45, N: 40, P: 17, timeout: 600 }, quota: 17, forfeitLine: 12, outcomes: 2 }, "bad jury"],
+      ["a two-value answer with N above 27", { jury: { K: 50, M: 38, N: 28, P: 17, timeout: 900 }, quota: 17, forfeitLine: 12, outcomes: 2 }, "bad jury"],
+      ["a two-value answer with N = 40", { jury: { K: 50, M: 45, N: 40, P: 17, timeout: 900 }, quota: 17, forfeitLine: 12, outcomes: 2 }, "bad jury"],
       // review 2026-11-28: more than half of the seats must be promoted (2M > K), as the aggregator requires
-      ["a jury that promotes half of its seats or fewer (K 12, M 6)", { jury: { K: 12, M: 6, N: 4, P: 3, timeout: 300 } }, "bad jury"],
-      ["a jury of many seats and M = 2", { jury: { K: 50, M: 2, N: 2, P: 2, timeout: 300 }, quota: 2, forfeitLine: 1 }, "bad jury"],
+      ["a jury that promotes half of its seats or fewer (K 12, M 6)", { jury: { K: 12, M: 6, N: 4, P: 3, timeout: 900 } }, "bad jury"],
+      ["a jury of many seats and M = 2", { jury: { K: 50, M: 2, N: 2, P: 2, timeout: 900 }, quota: 2, forfeitLine: 1 }, "bad jury"],
       ["Q = 0", { quota: 0, forfeitLine: 0 }, "bad quota"],
       ["R above Q", { quota: 2, forfeitLine: 3 }, "bad quota"],
       ["Q above the jury's N", { quota: 5, forfeitLine: 1 }, "bad quota"],
@@ -536,7 +536,7 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       await mine(2);
       await f.escrow.drawJury(bountyId, submissionId);
       await f.agg.scriptCommits(aggId, 2);                                 // too few commits
-      await time.increase(301);
+      await time.increase(901);
       await f.escrow.connect(f.other).closeFailedRound(bountyId, submissionId);
       const later = await submit(f, bountyId, f.hunter2);
       await runRound(f, bountyId, later.submissionId, mix(4, 4));
@@ -568,7 +568,7 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       await mine(2);
       await f.escrow.drawJury(bountyId, submissionId);
       await f.agg.scriptCommits(aggId, 2);                                 // too few commits
-      await time.increase(301);
+      await time.increase(901);
       expect(await f.escrow.nextAction(bountyId, submissionId)).to.equal("CLOSE_FAILED");
       await expect(f.escrow.connect(f.other).closeFailedRound(bountyId, submissionId))
         .to.emit(f.escrow, "RerunAwaited").withArgs(bountyId, submissionId, 1, 0, true, (v) => v > 0n);
@@ -648,9 +648,9 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
     for (const [label, jury, reason] of [
       ["timeout 0", { ...SMALL, timeout: 0 }, "timeout at or below tPlus"],
       ["timeout at T+", { ...SMALL, timeout: 155 }, "timeout at or below tPlus"],
-      ["timeout below 300 s", { ...SMALL, timeout: 299 }, "timeout below 300 s"],
+      ["timeout below 900 s", { ...SMALL, timeout: 899 }, "timeout below 900 s"],
       ["timeout above maxTimeout", { ...SMALL, timeout: 7200 }, "timeout above maxTimeout"],
-      ["K above maxJury", { K: 60, M: 40, N: 27, P: 3, timeout: 300 }, "K above maxJury"],
+      ["K above maxJury", { K: 60, M: 40, N: 27, P: 3, timeout: 900 }, "K above maxJury"],
     ]) {
       it(`${label}: named, a prepared submission is DEAD, and its start is refused`, async function () {
         const f = await loadFixture(fixture);
@@ -739,18 +739,18 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       const { bountyId } = await createBounty(f, { jury: LARGE, quota: 5, forfeitLine: 3 });
       const { submissionId, wallet, aggId } = await submit(f, bountyId);
       expect(await f.agg.requesterOf(aggId)).to.equal(wallet);
-      expect(await f.agg.getJury(aggId)).to.deep.equal([10n, 8n, 7n, 4n, 600n]);
+      expect(await f.agg.getJury(aggId)).to.deep.equal([10n, 8n, 7n, 4n, 1200n]);
       // the deadline runs the jury's timeout from the draw
       await mine(2);
       await f.escrow.drawJury(bountyId, submissionId);
-      expect((await f.agg.getRoundInfo(aggId))[8]).to.equal(BigInt(await time.latest()) + 600n);
+      expect((await f.agg.getRoundInfo(aggId))[8]).to.equal(BigInt(await time.latest()) + 1200n);
       await runRound(f, bountyId, submissionId, mix(7, 4));                  // 4 of 7: soft fail (R = 3)
       await f.escrow.finalizeSubmission(bountyId, submissionId);
       const value = await f.escrow.requiredPrepay(bountyId);
       await f.escrow.connect(f.hunter).rerunSubmission(bountyId, submissionId, { value });
       const again = (await f.escrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
       expect(again).to.not.equal(aggId);
-      expect(await f.agg.getJury(again)).to.deep.equal([10n, 8n, 7n, 4n, 600n]);
+      expect(await f.agg.getJury(again)).to.deep.equal([10n, 8n, 7n, 4n, 1200n]);
     });
 
     it("Q is checked against the bounty's own N", async function () {
@@ -794,7 +794,7 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       expect((await f.escrow.getBounty((await createBounty(f, { outcomes: 1 })).bountyId)).outcomes).to.equal(1n);
       // a jury that counts more than 27 answers is for one-number bounties only (the aggregator keeps
       // one value of each answer above N = 27)
-      const big = { jury: { K: 50, M: 45, N: 40, P: 17, timeout: 600 }, quota: 17, forfeitLine: 12 };
+      const big = { jury: { K: 50, M: 45, N: 40, P: 17, timeout: 900 }, quota: 17, forfeitLine: 12 };
       expect((await f.escrow.getBounty((await createBounty(f, { ...big, outcomes: 1 })).bountyId)).juryN).to.equal(40n);
       await expect(createBounty(f, { ...big, outcomes: 2 })).to.be.revertedWith("bad jury");
       expect((await f.escrow.getBounty((await createBounty(f)).bountyId)).outcomes).to.equal(2n);

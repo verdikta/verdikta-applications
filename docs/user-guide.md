@@ -127,7 +127,7 @@ One aggregator serves every jury size: the jury is part of each request, as its 
 | Committers promoted to reveal (*M*) | 5 | 5 | 16 | 38 |
 | Reveals aggregated (*N*) | 4 | 4 | 13 | 27 |
 | Cluster size (*P*) | 3 | 3 | 10 | 17 |
-| Seconds from the draw to the deadline (`timeout`) | 300 | 300 | 300 | 600 |
+| Seconds from the draw to the deadline (`timeout`) | 900 | 900 | 900 | 900 |
 | Beacons (`withBeacons`) | off | off | off | on |
 
 You may ask for any other jury that keeps to the rules. A request reverts with `BadJury` unless:
@@ -278,8 +278,8 @@ const BASE    = 8_000_000_000n;                 // estimated base cost in wei, b
 const SCALE   = 5;                              // limit on the preference for cheaper arbiters
 const BEACONS = false;                          // true: draw the jury with beacon values
 // the jury: K drawn, M promoted, N counted, P clustered, timeout (s from the draw).
-// Small here; Medium 8/5/4/3/300, Large 21/16/13/10/300, Jumbo 50/38/27/17/600 (beacons on)
-const JURY    = { K: 6, M: 5, N: 4, P: 3, timeout: 300 };
+// Small here; Medium 8/5/4/3/900, Large 21/16/13/10/900, Jumbo 50/38/27/17/900 (beacons on)
+const JURY    = { K: 6, M: 5, N: 4, P: 3, timeout: 900 };
 const DELAY   = 10_000;                         // poll every 10 s
 
 const ABI = [
@@ -413,10 +413,10 @@ contract DemoClient {
 
     uint256 public constant MAX_ORACLE_FEE = 15e13; // 0.00015 ETH per arbiter at most
     uint8 public constant K = 6;                    // the Small jury: 6 drawn, 5 promoted,
-    uint8 public constant M = 5;                    // 4 counted, 3 clustered, 300 s
+    uint8 public constant M = 5;                    // 4 counted, 3 clustered, 900 s
     uint8 public constant N = 4;
     uint8 public constant P = 3;
-    uint40 public constant TIMEOUT = 300;
+    uint40 public constant TIMEOUT = 900;
 
     event Requested(bytes32 id);
     event Result(bytes32 id, uint256[] scores, string justif);

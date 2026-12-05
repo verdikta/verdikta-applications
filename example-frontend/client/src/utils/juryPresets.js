@@ -11,14 +11,14 @@
 //
 // The aggregator refuses a request with BadJury unless K >= M >= N >= P >= 1, 2M > K, N <= 40,
 // P >= 2 (unless N = 1), K <= maxJury() and the keeper's shortlist, and
-// tPlus() < timeout <= maxTimeout(), timeout >= 300 and <= 1 day (AggregatorLib.MAX_TIMEOUT). With fewer than K eligible arbiters the draw repeats
+// tPlus() < timeout <= maxTimeout(), timeout >= 900 and <= 1 day (AggregatorLib.MAX_TIMEOUT). With fewer than K eligible arbiters the draw repeats
 // arbiters; it fails (refunded) only when none is eligible.
 
 export const JURY_PRESETS = Object.freeze([
-  Object.freeze({ key: 'small', name: 'Small', jury: Object.freeze({ K: 6, M: 5, N: 4, P: 3, timeout: 300 }), withBeacons: false }),
-  Object.freeze({ key: 'medium', name: 'Medium', jury: Object.freeze({ K: 8, M: 5, N: 4, P: 3, timeout: 300 }), withBeacons: false }),
-  Object.freeze({ key: 'large', name: 'Large', jury: Object.freeze({ K: 21, M: 16, N: 13, P: 10, timeout: 300 }), withBeacons: false }),
-  Object.freeze({ key: 'jumbo', name: 'Jumbo', jury: Object.freeze({ K: 50, M: 38, N: 27, P: 17, timeout: 600 }), withBeacons: true }),
+  Object.freeze({ key: 'small', name: 'Small', jury: Object.freeze({ K: 6, M: 5, N: 4, P: 3, timeout: 900 }), withBeacons: false }),
+  Object.freeze({ key: 'medium', name: 'Medium', jury: Object.freeze({ K: 8, M: 5, N: 4, P: 3, timeout: 900 }), withBeacons: false }),
+  Object.freeze({ key: 'large', name: 'Large', jury: Object.freeze({ K: 21, M: 16, N: 13, P: 10, timeout: 900 }), withBeacons: false }),
+  Object.freeze({ key: 'jumbo', name: 'Jumbo', jury: Object.freeze({ K: 50, M: 38, N: 27, P: 17, timeout: 900 }), withBeacons: true }),
 ]);
 
 export const DEFAULT_JURY_PRESET_KEY = 'small';
@@ -27,7 +27,7 @@ export function juryPresetByKey(key) {
   return JURY_PRESETS.find((p) => p.key === key) || JURY_PRESETS.find((p) => p.key === DEFAULT_JURY_PRESET_KEY);
 }
 
-/** "6/5/4/3, 300 s" */
+/** "6/5/4/3, 900 s" */
 export function formatJury(jury) {
   if (!jury) return '';
   return `${jury.K}/${jury.M}/${jury.N}/${jury.P}, ${jury.timeout} s`;

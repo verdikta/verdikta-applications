@@ -29,7 +29,7 @@ function makeService({ phase, jurors = 0, committed = 0, revealed = 0, deadline 
   const stub = {
     interface: iface,
     getAddress: async () => AGG,
-    getJury: async () => [6n, 5n, 4n, 3n, 300n],
+    getJury: async () => [6n, 5n, 4n, 3n, 900n],
     getRoundInfo: async () => ({
       phase: BigInt(phase), requestBlock: BigInt(CURRENT_BLOCK - 1500), sealedHash: phase > 1 ? '0x' + 'ab'.repeat(32) : ethers.ZeroHash,
       closeBlock: 0n, received: 10n, baseFees: 6n, bonuses: 0n, rewards: 0n,
@@ -52,7 +52,7 @@ describe('getAggHistory outcome (v2)', () => {
     expect(h.found).toBe(true);
     expect(h.analysis.totalSlots).toBe(6);
     // the round's own jury, from getJury (one aggregator serves every jury size)
-    expect(h.contractParams).toEqual({ K: 6, M: 5, N: 4, P: 3, timeout: 300 });
+    expect(h.contractParams).toEqual({ K: 6, M: 5, N: 4, P: 3, timeout: 900 });
     expect(h.analysis.committed).toBe(0);
     expect(h.outcome).toBe(LIKELY_MALFORMED_OUTCOME);
     expect(h.analysis.likelyMalformed).toBe(true);

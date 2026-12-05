@@ -863,7 +863,7 @@ Easiest: POST /api/jobs/create and sign its onChain.transaction (the exact struc
   how many values each juror answers with, 2 = [DONT_FUND, FUND], 1 = the FUND score alone, which the
   Jumbo class uses; it must be what the evaluation package asks for, and POST /api/jobs/create builds
   the package to match). Each request also checks
-  the aggregator's live limits (K <= maxJury() and the keeper's shortlist, T+ < timeout (at least 300 s) <=
+  the aggregator's live limits (K <= maxJury() and the keeper's shortlist, T+ < timeout (at least 900 s) <=
   maxTimeout(), from tPlus(), and timeout <= 86400 s, one day, whatever maxTimeout() says; BadJury).
   These checks use the aggregator ceiling AT CREATION. If the aggregator owner later lowers
   the ceiling, startPreparedSubmission clamps: fee -> min(fee, ceiling), base cost -> fee-1
@@ -938,8 +938,8 @@ To check window status: check creatorWindowEnd on the submission (unix timestamp
 Size classes. A bounty's creator picks its jury and decision rule, by default from a size
 class (GET /api/classes/presets[?usd=<bounty USD>] lists them with wei values and the
 suggested class; POST /jobs/create takes bountyClass and overrides any field):
-  bondless-small / small (jury K/M/N/P 6/5/4/3, 300 s), medium (8/5/4/3, 300 s),
-  large (21/16/13/10, 300 s), jumbo (50/38/27/17, 600 s, beacons).
+  bondless-small / small (jury K/M/N/P 6/5/4/3, 900 s), medium (8/5/4/3, 900 s),
+  large (21/16/13/10, 900 s), jumbo (50/38/27/17, 900 s, beacons).
   Each sets the jury, quota Q, forfeitLine R, the hunter bond and a per-juror fee floor.
   The escrow has one aggregator, aggregator(), for every jury size; a bounty's jury reads
   back from getBounty (juryK..juryTimeout), a round's from the aggregator's getJury(aggId).

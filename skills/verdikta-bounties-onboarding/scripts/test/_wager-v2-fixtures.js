@@ -33,7 +33,7 @@ export const legacyQuestion = (kind, n) => read(`wager-question/${kind}-${n}.jso
 export const alice = '0x7ACbdBC2bB6e4fF8b705d695F77144eA619C0e2D', bob = '0x75fAc210bF1Dcd0BA3FaC294de7c50C5763Da6d9';
 export const ctx = W.siteContext({ network: 'base-sepolia', origin: 'https://bounties-testnet.verdikta.org', deployment: { address: '0x1B4F0e43256d435DfcD5C0883799F0Eb3943e08f', chainId: 84532 } });
 /** The Decision settings line of every v6/v7 fixture: the wager default (Bondless Small), as the recorded escrow records carry it. */
-export const DECISION_LINE = 'Decision settings (both bounties): jury (K 6, M 5, N 4, P 3, timeout 300), quota 3, forfeitLine 1, bondWei 0.';
+export const DECISION_LINE = 'Decision settings (both bounties): jury (K 6, M 5, N 4, P 3, timeout 900), quota 3, forfeitLine 1, bondWei 0.';
 
 /** A v3 game description as the same bounty's v6 terms: rubric name, full Oracle settings line, Decision settings line, counter wording. */
 export function v6Description(description) {

@@ -16,10 +16,10 @@ Every request carries its own jury, the four numbers K/M/N/P and a timeout: K ar
 
 | Setting | K / M / N / P | Timeout | Beacons |
 |---|---|---|---|
-| Small (default) | 6 / 5 / 4 / 3 | 300 s | off |
-| Medium | 8 / 5 / 4 / 3 | 300 s | off |
-| Large | 21 / 16 / 13 / 10 | 300 s | off |
-| Jumbo | 50 / 38 / 27 / 17 | 600 s | on |
+| Small (default) | 6 / 5 / 4 / 3 | 900 s | off |
+| Medium | 8 / 5 / 4 / 3 | 900 s | off |
+| Large | 21 / 16 / 13 / 10 | 900 s | off |
+| Jumbo | 50 / 38 / 27 / 17 | 900 s | on |
 
 These are the bounty program's class presets. A bigger jury is harder to sway but costs more: the prepayment is max(fee, floor) × (K + 3 × P [+ 2 beacons]) plus the draw and promote rewards, and the draw uses more gas. Jumbo also runs a beacon stage before the draw (one more `drawJury` from your wallet). If fewer than K arbiters are eligible, the jury repeats arbiters; only a class with none fails the draw. The aggregator refuses a jury above its `maxJury()` (50 by default) or a timeout outside `tPlus()` < timeout ≤ `maxTimeout()` (155 s and 3,600 s by default) or above one day (86,400 s, whatever `maxTimeout()` says) with `BadJury`.
 

@@ -48,7 +48,7 @@ const aggId = receipt.logs
   .find((e) => e?.name === 'RequestAIEvaluation').args.aggRequestId;
 ```
 
-The application calls it with `alpha` = 500, `maxFee` = 0.0001 ETH, `minFee` = 0, `estimatedBaseCost` = 1% of `maxFee`, `maxFeeBasedScalingFactor` = 10 (`client/src/App.js`), and the arbiter class chosen on the Jury Selection page (128 by default). The jury and `withBeacons` come from the **Arbiter jury size** setting on the Jury Selection page (`client/src/utils/juryPresets.js`): Small `{ K: 6, M: 5, N: 4, P: 3, timeout: 300 }` without beacons by default; Medium 8/5/4/3, 300 s; Large 21/16/13/10, 300 s; Jumbo 50/38/27/17, 600 s with beacons.
+The application calls it with `alpha` = 500, `maxFee` = 0.0001 ETH, `minFee` = 0, `estimatedBaseCost` = 1% of `maxFee`, `maxFeeBasedScalingFactor` = 10 (`client/src/App.js`), and the arbiter class chosen on the Jury Selection page (128 by default). The jury and `withBeacons` come from the **Arbiter jury size** setting on the Jury Selection page (`client/src/utils/juryPresets.js`): Small `{ K: 6, M: 5, N: 4, P: 3, timeout: 900 }` without beacons by default; Medium 8/5/4/3, 900 s; Large 21/16/13/10, 900 s; Jumbo 50/38/27/17, 900 s with beacons.
 
 One aggregator serves every jury size. It refuses a request with `BadJury` unless K ≥ M ≥ N ≥ P ≥ 1, N ≤ 40, P ≥ 2 (unless N = 1), K ≤ `maxJury()` and the keeper's shortlist (60), and `tPlus()` < timeout ≤ `maxTimeout()`, with the timeout never above one day (86,400 s) whatever `maxTimeout()` says. With fewer than K eligible arbiters the draw repeats arbiters; only a class with none eligible fails the draw (refunded).
 

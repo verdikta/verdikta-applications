@@ -72,7 +72,7 @@ test('normalization ties go to the LONGER length (v1 took the shorter)', () => {
 });
 
 test('the configuration is the real contract\'s default, the jury Small\'s, and maxTotalFee is max(eff, floor) x (K + B x P) + eff x (draw + promote)', () => {
-  assert.deepEqual([SMALL_JURY.K, SMALL_JURY.M, SMALL_JURY.N, SMALL_JURY.P, SMALL_JURY.timeout, REAL_CONFIG.bonus], [6, 5, 4, 3, 300, 3]);
+  assert.deepEqual([SMALL_JURY.K, SMALL_JURY.M, SMALL_JURY.N, SMALL_JURY.P, SMALL_JURY.timeout, REAL_CONFIG.bonus], [6, 5, 4, 3, 900, 3]);
   assert.deepEqual([REAL_CONFIG.maxJury, REAL_CONFIG.maxTimeout, REAL_CONFIG.tPlus, REAL_CONFIG.revealWindow], [50, 3600, 155, 120]);
   for (const k of ['k', 'm', 'n', 'p', 'responseTimeoutSeconds']) assert.equal(REAL_CONFIG[k], undefined, `${k} is the request's on v2, not the aggregator's`);
   assert.equal(mPlusOf(), 6);
@@ -85,9 +85,9 @@ test('the configuration is the real contract\'s default, the jury Small\'s, and 
 });
 
 test('a round runs by its own jury: K slots, M+ and M from K and M, M promoted, N counted, P clustered, base fees x K', () => {
-  const jury = { K: 12, M: 9, N: 7, P: 5, timeout: 600 };
+  const jury = { K: 12, M: 9, N: 7, P: 5, timeout: 900 };
   assert.equal(mPlusOf(jury), 11, 'M + ceil((K - M) / 2)');
-  assert.equal(mPlusOf({ K: 50, M: 38, N: 27, P: 17, timeout: 600 }), 44);
+  assert.equal(mPlusOf({ K: 50, M: 38, N: 27, P: 17, timeout: 900 }), 44);
   const r = new AggregatorRound({ aggId: AGG, operatorOf: () => OPERATOR, fee: FEE, jury });
   assert.equal(r.baseCredited, FEE * 12n);
   const v = [0n, 1000000n];

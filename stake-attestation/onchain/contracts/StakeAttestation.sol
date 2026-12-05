@@ -115,7 +115,7 @@ contract StakeAttestation is Ownable2Step {
         // aggregator serves every jury size): K drawn, M promoted, N counted, P clustered, and the
         // round timeout (s, from the draw). Checked at list (ClaimLogic.setOracle) by the
         // aggregator's structural rules; its live limits (maxJury, the keeper's shortlist,
-        // T+ < timeout (at least 300 s) <= maxTimeout) are checked by each request.
+        // T+ < timeout (at least 900 s) <= maxTimeout) are checked by each request.
         IVerdiktaAggregator.Jury jury;
     }
 

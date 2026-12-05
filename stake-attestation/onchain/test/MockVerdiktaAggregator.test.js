@@ -21,8 +21,8 @@ const RESULT = [0, 0, 0, 0, 1_000_000, 0];
 const POOL = ethers.ZeroAddress;   // the arbiter pool's ledger entry
 const ARBITERS = ethers.getAddress("0x00000000000000000000000000000000a4b17e45");
 // Juries (the request's last argument): the Small and Jumbo class presets.
-const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 300 };
-const JUMBO = { K: 50, M: 38, N: 27, P: 17, timeout: 600 };
+const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 900 };
+const JUMBO = { K: 50, M: 38, N: 27, P: 17, timeout: 900 };
 const PH = { DRAW: 1n, BEACON: 2n, COMMIT: 3n, CLOSING: 4n, REVEAL: 5n, FINAL: 6n, SETTLED: 7n, FAILED: 8n, CANCELLED: 9n };
 
 function args(overrides = {}) {
@@ -226,10 +226,10 @@ describe("MockVerdiktaAggregator (v2)", function () {
       ["P above N", { ...SMALL, P: 5 }],
       ["P = 0", { ...SMALL, P: 0 }],
       ["P = 1 with N > 1", { ...SMALL, P: 1 }],
-      ["N above 40", { K: 50, M: 45, N: 41, P: 17, timeout: 600 }],
-      ["K above maxJury (50)", { K: 51, M: 38, N: 27, P: 17, timeout: 600 }],
+      ["N above 40", { K: 50, M: 45, N: 41, P: 17, timeout: 900 }],
+      ["K above maxJury (50)", { K: 51, M: 38, N: 27, P: 17, timeout: 900 }],
       ["a timeout at T+ (155)", { ...SMALL, timeout: 155 }],
-      ["a timeout below 300 s", { ...SMALL, timeout: 299 }],
+      ["a timeout below 900 s", { ...SMALL, timeout: 899 }],
       ["a timeout above maxTimeout (3600)", { ...SMALL, timeout: 3601 }],
     ]) {
       it(`refuses ${label}`, async function () {
@@ -241,10 +241,10 @@ describe("MockVerdiktaAggregator (v2)", function () {
     it("accepts N = P = 1, and the limits are settable (setLimits; BadInput for 0 or a timeout bound at T+)", async function () {
       const { aggregator, hunter } = await deploy();
       expect([await aggregator.maxJury(), await aggregator.maxTimeout()]).to.deep.equal([50n, 3600n]);
-      const id = await request(aggregator, hunter, args({ jury: { K: 1, M: 1, N: 1, P: 1, timeout: 300 } }));
-      expect(await aggregator.getJury(id)).to.deep.equal([1n, 1n, 1n, 1n, 300n]);
+      const id = await request(aggregator, hunter, args({ jury: { K: 1, M: 1, N: 1, P: 1, timeout: 900 } }));
+      expect(await aggregator.getJury(id)).to.deep.equal([1n, 1n, 1n, 1n, 900n]);
       await aggregator.setLimits(8, 1000);
-      await expect(send(aggregator, hunter, args({ jury: { K: 10, M: 8, N: 7, P: 4, timeout: 300 } }), CEILING * 1000n))
+      await expect(send(aggregator, hunter, args({ jury: { K: 10, M: 8, N: 7, P: 4, timeout: 900 } }), CEILING * 1000n))
         .to.be.revertedWithCustomError(aggregator, "BadJury");
       await expect(send(aggregator, hunter, args({ jury: { ...SMALL, timeout: 1001 } }), CEILING * 1000n))
         .to.be.revertedWithCustomError(aggregator, "BadJury");
@@ -256,14 +256,14 @@ describe("MockVerdiktaAggregator (v2)", function () {
       const { aggregator, hunter } = await deploy();
       const small = await request(aggregator, hunter);
       const jumbo = await request(aggregator, hunter, args({ jury: JUMBO }));
-      expect(await aggregator.getJury(small)).to.deep.equal([6n, 5n, 4n, 3n, 300n]);
-      expect(await aggregator.getJury(jumbo)).to.deep.equal([50n, 38n, 27n, 17n, 600n]);
+      expect(await aggregator.getJury(small)).to.deep.equal([6n, 5n, 4n, 3n, 900n]);
+      expect(await aggregator.getJury(jumbo)).to.deep.equal([50n, 38n, 27n, 17n, 900n]);
       expect(await aggregator.getJury(ethers.toBeHex(9, 32))).to.deep.equal([0n, 0n, 0n, 0n, 0n]);
       expect((await info(aggregator, jumbo)).received).to.equal(await aggregator.maxTotalFee(CEILING, 0, false, 50, 17));
       await draw(aggregator, jumbo, hunter);
       const at = BigInt(await time.latest());
       const r = await info(aggregator, jumbo);
-      expect([r.baseFees, r.deadline]).to.deep.equal([50n * CEILING, at + 600n]);
+      expect([r.baseFees, r.deadline]).to.deep.equal([50n * CEILING, at + 900n]);
       await aggregator.scriptCommits(jumbo, 44);                         // M+ = 38 + ceil(12 / 2)
       expect((await info(aggregator, jumbo)).phase).to.equal(PH.CLOSING);
       await mine(2);
@@ -331,7 +331,7 @@ describe("MockVerdiktaAggregator (v2)", function () {
       const r = await info(aggregator, id);
       expect(r.phase).to.equal(PH.COMMIT);
       expect(r.baseFees).to.equal(6n * CEILING);
-      expect(r.deadline).to.equal(at + 300n);   // the request's jury timeout (Small)
+      expect(r.deadline).to.equal(at + 900n);   // the request's jury timeout (Small)
       expect(r.windowEnd).to.equal(at + (await aggregator.tPlus()));
       await expect(aggregator.drawJury(id)).to.be.revertedWithCustomError(aggregator, "WrongPhase");
     });

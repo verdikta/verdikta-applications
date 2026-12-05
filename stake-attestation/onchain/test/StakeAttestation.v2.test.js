@@ -85,8 +85,8 @@ describe("StakeAttestation: the v2 aggregator", function () {
   });
 
   describe("the listing's jury (OracleParams.jury): one aggregator for every jury size", function () {
-    const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 300 };
-    const JUMBO = { K: 50, M: 38, N: 27, P: 17, timeout: 600 };
+    const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 900 };
+    const JUMBO = { K: 50, M: 38, N: 27, P: 17, timeout: 900 };
     const J = (j) => [BigInt(j.K), BigInt(j.M), BigInt(j.N), BigInt(j.P), BigInt(j.timeout)];
 
     it("a Small and a Jumbo (with beacons) listing on one aggregator: each quotes, requests and disputes with its own jury", async function () {
@@ -101,12 +101,12 @@ describe("StakeAttestation: the v2 aggregator", function () {
       const b = await revealedClaim(sa, other, jumbo);
       expect(await aggregator.getJury(a.requestId)).to.deep.equal(J(SMALL));
       expect(await aggregator.getJury(b.requestId)).to.deep.equal(J(JUMBO));
-      // the Jumbo round: the beacon stage, then a jury of 50 whose deadline runs 600 s from the draw
+      // the Jumbo round: the beacon stage, then a jury of 50 whose deadline runs 900 s from the draw
       await drawAs(sa, aggregator, b.claimId);
       await aggregator.scriptBeacons(b.requestId, 2, false);
       await sa.drawJury(b.claimId);
       const r = await roundInfo(aggregator, b.requestId);
-      expect([r.phase, r.baseFees, r.deadline]).to.deep.equal([Phase.Commit, 50n * EFF, BigInt(await time.latest()) + 600n]);
+      expect([r.phase, r.baseFees, r.deadline]).to.deep.equal([Phase.Commit, 50n * EFF, BigInt(await time.latest()) + 900n]);
       await aggregator.scriptResult(b.requestId, V.HIGH, "QmJ");               // 27 counted reveals
       expect((await aggregator.getOutcomeScores(b.requestId, 4))[0].length).to.equal(27);
       await sa.finalize(b.claimId);
@@ -123,13 +123,13 @@ describe("StakeAttestation: the v2 aggregator", function () {
       ["P above N", { ...SMALL, P: 5 }],
       ["P = 0", { ...SMALL, P: 0 }],
       ["P = 1 with N > 1", { ...SMALL, P: 1 }],
-      ["N above 40", { K: 50, M: 45, N: 41, P: 17, timeout: 600 }],
+      ["N above 40", { K: 50, M: 45, N: 41, P: 17, timeout: 900 }],
       // a verdict has six values; the aggregator keeps six of an answer only up to N = 27
       ["N above 27", { K: 50, M: 38, N: 28, P: 17, timeout: 900 }],
       ["a zero timeout", { ...SMALL, timeout: 0 }],
       // review 2026-11-28: more than half of the seats must be promoted (2M > K), as the aggregator requires
-      ["half of its seats or fewer promoted (K 12, M 6)", { K: 12, M: 6, N: 4, P: 3, timeout: 300 }],
-      ["many seats and M = 2", { K: 50, M: 2, N: 2, P: 2, timeout: 300 }],
+      ["half of its seats or fewer promoted (K 12, M 6)", { K: 12, M: 6, N: 4, P: 3, timeout: 900 }],
+      ["many seats and M = 2", { K: 50, M: 2, N: 2, P: 2, timeout: 900 }],
     ]) {
       it(`list refuses a jury with ${label} ("bad jury")`, async function () {
         const { sa, maker } = await loadFixture(fixture);
@@ -139,7 +139,7 @@ describe("StakeAttestation: the v2 aggregator", function () {
 
     it("list accepts N = P = 1; the aggregator's live limits (maxJury) are left to the request, which reverts BadJury", async function () {
       const { sa, aggregator, maker, hunter } = await loadFixture(fixture);
-      await listAs(sa, maker, withOracle({ jury: { K: 1, M: 1, N: 1, P: 1, timeout: 300 } }));
+      await listAs(sa, maker, withOracle({ jury: { K: 1, M: 1, N: 1, P: 1, timeout: 900 } }));
       const id = await openListing(sa, maker, withOracle({ jury: JUMBO }), { escrow: AWARDS[3] });
       await aggregator.setLimits(40, 3600);                                   // the owner lowers maxJury below K = 50
       const { claimId } = await H.claimAs(sa, hunter, id);

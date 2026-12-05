@@ -120,7 +120,7 @@ function oracleParamsFromJob(job, cls = null) {
 function parseJuryFlag(value) {
   const parts = String(value ?? '').split(',').map((x) => Number(x.trim()));
   if (parts.length !== 5 || parts.some((n, i) => !Number.isInteger(n) || n < 1 || n > (i === 4 ? 2 ** 40 - 1 : 255))) {
-    throw new Error('--jury must be K,M,N,P,timeout (e.g. 6,5,4,3,300): the bounty\'s own jury (an aggregator index is no longer used)');
+    throw new Error('--jury must be K,M,N,P,timeout (e.g. 6,5,4,3,900): the bounty\'s own jury (an aggregator index is no longer used)');
   }
   const [K, M, N, P, timeout] = parts;
   return { K, M, N, P, timeout };
@@ -514,7 +514,7 @@ Size class (v2; presets in shared/classPresets.js, GET /api/classes/presets):
   --bounty-class <key>     ${CLASS_PRESETS.map((c) => c.key).join(' | ')}
                            (default: the smallest class offered for the bounty's USD value)
   --jury <K,M,N,P,timeout> The bounty's own jury (drawn, promoted, counted, clustered; round
-                           timeout in seconds), overrides the preset's (e.g. 6,5,4,3,300)
+                           timeout in seconds), overrides the preset's (e.g. 6,5,4,3,900)
   --quota <Q>              Pass quota: a round passes with >= Q juror scores at the threshold
   --forfeit-line <R>       R <= Q: fewer than R passing scores forfeits the hunter bond
   --bond <eth|wei>         Hunter bond posted at start (decimal ETH or integer wei)

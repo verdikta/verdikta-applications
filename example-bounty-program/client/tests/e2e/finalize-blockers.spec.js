@@ -60,7 +60,7 @@ function makeChain({ subs, deadlineOffset = 86400, creator = CREATOR }) {
     s.hunter, 0n, s.rerunDeadline || 0, s.rounds || 1, s.scores ? (passes(s) ? 3 : 0) : 0];
   const bountyTuple = () => [creator, 'QmEval' + 'e'.repeat(40), 128, 80, ethers.parseEther('0.01'), now - 86400 * 2,
     state.deadline, state.bountyStatus, ethers.ZeroAddress, state.subs.length, ethers.ZeroAddress, 0n,
-    ethers.parseEther('0.01'), 0, [0n, 0n, 0n, 0n, 0n, false], 6, 5, 4, 3, 300, 3, 1, 0n];   // jury K/M/N/P/timeout (Small), Q, R, bond
+    ethers.parseEther('0.01'), 0, [0n, 0n, 0n, 0n, 0n, false], 6, 5, 4, 3, 900, 3, 1, 0n];   // jury K/M/N/P/timeout (Small), Q, R, bond
   // getOracleResult: (started, hasResult, phase, outcome, rounds, passCount, deadline, requestTime, scores, justificationCids)
   const oracleResult = (s) => {
     if (s.status !== 1) return [true, false, 0, 0, s.rounds || 1, 0, 0, 0, [], ''];
@@ -189,7 +189,7 @@ function makeChain({ subs, deadlineOffset = 86400, creator = CREATOR }) {
     threshold: 80, classId: 128, evaluationCid: 'QmEval' + 'e'.repeat(40), status: ['OPEN', 'AWARDED', 'CLOSED'][state.bountyStatus],
     submissionCloseTime: state.deadline, createdAt: Math.floor(Date.now() / 1000) - 86400 * 2, onChain: true, syncedFromBlockchain: true,
     contractAddress: ESCROW, submissionCount: state.subs.length, publicSubmissions: true,
-    decisionSettings: { bountyClass: 'small', jury: { K: 6, M: 5, N: 4, P: 3, timeout: 300 }, quota: 3, forfeitLine: 1, bond: '0' },
+    decisionSettings: { bountyClass: 'small', jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 }, quota: 3, forfeitLine: 1, bond: '0' },
     submissions: state.subs.map((s, i) => ({ submissionId: i, onChainSubmissionId: i, hunter: s.hunter, status: localStatus(s),
       onChainStatus: ['Prepared', 'PendingVerdikta', 'Failed', 'PassedPaid', 'PassedUnpaid', 'PendingCreatorApproval', 'AwaitingRerun'][s.status],
       rounds: s.rounds || 1, rerunDeadline: s.rerunDeadline || null, bondHeldWei: '0',

@@ -174,11 +174,11 @@ describe('shared/classPresets', () => {
 
   test('toBountyParams converts USD at the given price and takes overrides', () => {
     const p = classPresets.toBountyParams('medium', 2500);
-    expect(p).toMatchObject({ jury: { K: 8, M: 5, N: 4, P: 3, timeout: 300 }, quota: 3, forfeitLine: 2, withBeacons: false });
+    expect(p).toMatchObject({ jury: { K: 8, M: 5, N: 4, P: 3, timeout: 900 }, quota: 3, forfeitLine: 2, withBeacons: false });
     // a copy: the preset's own jury stays frozen and unchanged
     p.jury.K = 9;
     expect(classPresets.presetByKey('medium').jury.K).toBe(8);
-    expect(classPresets.toBountyParams('medium', 2500, { jury: { K: 9, M: 6, N: 5, P: 3, timeout: 400 } }).jury).toEqual({ K: 9, M: 6, N: 5, P: 3, timeout: 400 });
+    expect(classPresets.toBountyParams('medium', 2500, { jury: { K: 9, M: 6, N: 5, P: 3, timeout: 1000 } }).jury).toEqual({ K: 9, M: 6, N: 5, P: 3, timeout: 1000 });
     expect(p.bond).toBe((10n ** 18n / 50n).toString());           // $50 at $2,500 = 0.02 ETH
     expect(p.minOracleFee).toBe((10n ** 14n).toString());          // $0.25 at $2,500 = 0.0001 ETH
     expect(classPresets.toBountyParams('medium', 2500, { bond: 0n }).bond).toBe('0');
@@ -205,7 +205,7 @@ describe('GET /api/classes/presets', () => {
     expect(res.body.classes.map((c) => c.key)).toEqual(classPresets.CLASS_PRESETS.map((c) => c.key));
     expect(res.body.suggested).toBe('medium');
     expect(res.body.classes.find((c) => c.key === 'medium').wei.bond).toBe((10n ** 18n / 50n).toString());
-    expect(res.body.classes.find((c) => c.key === 'jumbo').jury).toEqual({ K: 50, M: 38, N: 27, P: 17, timeout: 600 });
+    expect(res.body.classes.find((c) => c.key === 'jumbo').jury).toEqual({ K: 50, M: 38, N: 27, P: 17, timeout: 900 });
     expect(res.body).toMatchObject({ maxRounds: 6, rerunWindowSeconds: 7200, ethUsd: 2500 });
   });
 });

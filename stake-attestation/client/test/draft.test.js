@@ -222,11 +222,11 @@ test('the jury class: Small by default, the maker\'s pick otherwise, sent as the
   assert.deepEqual(LISTING_CLASSES, ['small', 'medium', 'large', 'jumbo']);
   const { juryLine } = await import('../src/lib/format.js');
   assert.equal(
-    juryLine({ jury: { K: 50n, M: 38n, N: 27n, P: 17n, timeout: 600n }, withBeacons: true }),
-    'Jury: 50 drawn, 38 promoted, 27 counted, 17 clustered; 600 s a round from the draw, with beacons',
+    juryLine({ jury: { K: 50n, M: 38n, N: 27n, P: 17n, timeout: 900n }, withBeacons: true }),
+    'Jury: 50 drawn, 38 promoted, 27 counted, 17 clustered; 900 s a round from the draw, with beacons',
   );
   assert.equal(
-    juryLine({ jury: { K: '6', M: '5', N: '4', P: '3', timeout: '300' }, withBeacons: false }),
-    'Jury: 6 drawn, 5 promoted, 4 counted, 3 clustered; 300 s a round from the draw',
+    juryLine({ jury: { K: '6', M: '5', N: '4', P: '3', timeout: '900' }, withBeacons: false }),
+    'Jury: 6 drawn, 5 promoted, 4 counted, 3 clustered; 900 s a round from the draw',
   );
 });

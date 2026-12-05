@@ -25,9 +25,9 @@ const PASS = 900_000n, FAIL = 400_000n;     // FUND scores; threshold 70
 const HOUR = 3600;
 // The juries (CreateParams.jury), all on ONE aggregator: the Small class preset, a 12-arbiter jury, and
 // the Jumbo class preset (example-bounty-program/shared/classPresets.js).
-const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 300 };
-const J12 = { K: 12, M: 10, N: 8, P: 4, timeout: 300 };
-const JUMBO = { K: 50, M: 38, N: 27, P: 17, timeout: 600 };
+const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 900 };
+const J12 = { K: 12, M: 10, N: 8, P: 4, timeout: 900 };
+const JUMBO = { K: 50, M: 38, N: 27, P: 17, timeout: 900 };
 
 function mergedAbi() {
   const rd = (n) => JSON.parse(fs.readFileSync(path.join(__dirname, "..", ".artifacts", ".contracts", "apps", `${n}.sol`, `${n}.json`))).abi;
@@ -210,7 +210,7 @@ describe("BountyEscrow x real v2 aggregator", function () {
     const { b, evalCid } = await createBounty();
     const { s, wallet, aggId } = await prepareStart(b, evalCid);
     const round = { aggId, slots: {}, drv: drvFor() };
-    expect(await agg.getJury(aggId)).to.deep.equal([6n, 5n, 4n, 3n, 300n]);   // the bounty's Small jury
+    expect(await agg.getJury(aggId)).to.deep.equal([6n, 5n, 4n, 3n, 900n]);   // the bounty's Small jury
     await lens(scn, "started (block B)", b, s);
     await mine(1);
     await lens(scn, "B+1 mined", b, s, "DRAW");
@@ -238,7 +238,7 @@ describe("BountyEscrow x real v2 aggregator", function () {
     expect(await ethers.provider.getBalance(wallet)).to.equal(0n);
     await lens(scn, "finalized", b, s, "DONE");
     // settle later (keeper scoring) does not disturb the escrow
-    await time.increase(301);
+    await time.increase(901);
     await agg.connect(other).settle(aggId);
     await lens(scn, "round settled (7)", b, s, "DONE");
   });
@@ -306,7 +306,7 @@ describe("BountyEscrow x real v2 aggregator", function () {
     await draw(round, b, s, "drawJury (small K=6)");
     for (const x of [0, 1]) await round.drv.commit(round, x, [100_000n, PASS]);
     await lens(scn, "2 commits", b, s, "AWAIT_ORACLE");
-    await time.increase(301);
+    await time.increase(901);
     await lens(scn, "past deadline", b, s, "CLOSE_FAILED");
     const hb = await ethers.provider.getBalance(hunter.address);
     const i0 = await agg.getRoundInfo(aggId);
@@ -365,7 +365,7 @@ describe("BountyEscrow x real v2 aggregator", function () {
     await mine(1);
     await draw(round, b, s, "drawJury (small K=6)");
     for (const x of [0, 1, 2, 3, 4]) await round.drv.commit(round, x, [100_000n, PASS]);
-    await time.increase(301);
+    await time.increase(901);
     await lens(scn, "past deadline", b, s, "CLOSE_FAILED");
     const p0 = await agg.ethOwed(ethers.ZeroAddress);                                  // the arbiter pool
     const hb = await ethers.provider.getBalance(hunter.address);
@@ -437,7 +437,7 @@ describe("BountyEscrow x real v2 aggregator", function () {
     const round = { aggId, slots: {}, drv: drvFor() };
     await draw(round, b, s, "drawJury (small K=6)");
     // leave it to fail: no commits
-    await time.increase(301);
+    await time.increase(901);
     await escrow.connect(other).closeFailedRound(b, s);
   });
 
@@ -562,7 +562,7 @@ describe("BountyEscrow x real v2 aggregator", function () {
     results[scn] = { status: sub.status, passCount: sub.passCount, drawReward: jd.args.reward, drawer: jd.args.drawer === wallet ? "wallet" : jd.args.drawer, delta, expected: BOUNTY + BOND + (i[4] - i[5] - i[6] - i[7]) + jd.args.reward };
     expect(sub.status).to.equal(3n);
     expect(delta).to.equal(BOUNTY + BOND + (i[4] - i[5] - i[6] - i[7]) + jd.args.reward);
-    await time.increase(301);
+    await time.increase(901);
     await sendExact("settle (jumbo, direct)", agg.connect(other), "settle", [aggId]);
   });
 
@@ -573,7 +573,7 @@ describe("BountyEscrow x real v2 aggregator", function () {
     await mine(1);
     await draw(round, b, s, "drawJury (jumbo K=12, no beacons)");
     for (const x of [0, 1, 2]) await round.drv.commit(round, x, [100_000n, PASS]);
-    await time.increase(301);
+    await time.increase(901);
     await lens("7b jumbo failed", "past deadline", b, s, "CLOSE_FAILED");
     await sendExact("closeFailedRound (settle path, K=12)", escrow.connect(other), "closeFailedRound", [b, s]);
     expect((await escrow.getSubmission(b, s)).status).to.equal(6n);
@@ -584,7 +584,7 @@ describe("BountyEscrow x real v2 aggregator", function () {
     const scn = "8a jumbo50 beacons";
     const { b, evalCid } = await createBounty({ jury: JUMBO, cls: CLS + 1, withBeacons: true, quota: 18, forfeitLine: 12 });
     const { s, aggId } = await prepareStart(b, evalCid, "jumbo50+beacons");
-    expect(await agg.getJury(aggId)).to.deep.equal([50n, 38n, 27n, 17n, 600n]);   // Jumbo, on the same aggregator
+    expect(await agg.getJury(aggId)).to.deep.equal([50n, 38n, 27n, 17n, 900n]);   // Jumbo, on the same aggregator
     const drv = drvFor();
     const round = { aggId, slots: {}, drv };
     await mine(2);
@@ -646,7 +646,7 @@ describe("BountyEscrow x real v2 aggregator", function () {
       for (const sl of [0, 1, 2]) await round.drv.commit(round, sl, [100_000n, PASS]);
       subs.push(x);
     }
-    await time.increase(601);
+    await time.increase(901);
     await lens(scn, "X past deadline", b, subs[0].s, "CLOSE_FAILED");
     // the queue now holds 8a's final round + X + Y, all due: the next request settles two of them
     const { b: b2, evalCid: e2 } = await createBounty({ jury: JUMBO, cls: CLS + 1, quota: 18, forfeitLine: 12 });
@@ -667,8 +667,8 @@ describe("BountyEscrow x real v2 aggregator", function () {
     expect(await escrow.juryProblem(ok.b)).to.equal("");
     const atTPlus = await createBounty({ jury: { ...SMALL, timeout: Number(await agg.tPlus()) } });
     expect(await escrow.juryProblem(atTPlus.b)).to.equal("timeout at or below tPlus");
-    const short = await createBounty({ jury: { ...SMALL, timeout: 299 } });   // above T+, below the 300 s floor
-    expect(await escrow.juryProblem(short.b)).to.equal("timeout below 300 s");
+    const short = await createBounty({ jury: { ...SMALL, timeout: 899 } });   // above T+, below the 900 s floor
+    expect(await escrow.juryProblem(short.b)).to.equal("timeout below 900 s");
     const [sl, scan, live] = [await keeper.shortlistSize(), await keeper.maxScan(), await keeper.liveRandom()];
     await keeper.connect(deployer).setSelection(5, scan, live);              // below K = 6
     try {
@@ -688,11 +688,11 @@ describe("BountyEscrow x real v2 aggregator", function () {
     const LI = require("../../../server/scripts/limitImpact.js");
     const cur = await LI.currentLimits(ethers.provider, agg.target);
     expect(cur).to.deep.equal({ maxJury: Number(await agg.maxJury()), maxTimeout: Number(await agg.maxTimeout()), tPlus: Number(await agg.tPlus()), shortlist: Number(await keeper.shortlistSize()) });
-    const { b } = await createBounty();                                     // SMALL: timeout 300
+    const { b } = await createBounty();                                     // SMALL: timeout 900
     const live = await LI.liveBounties(ethers.provider, escrow.target, await time.latest());
     const mine = live.find((x) => x.id === Number(b));
     expect(mine.jury).to.deep.equal({ K: SMALL.K, timeout: SMALL.timeout });
-    expect(LI.impactOf(cur, { ...cur, tPlus: 300 }, [mine]).stranded.map((x) => x.reason)).to.deep.equal(["timeout at or below tPlus"]);
+    expect(LI.impactOf(cur, { ...cur, tPlus: 900 }, [mine]).stranded.map((x) => x.reason)).to.deep.equal(["timeout at or below tPlus"]);
     expect(LI.impactOf(cur, cur, live).stranded).to.deep.equal([]);
   });
 

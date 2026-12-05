@@ -8,7 +8,7 @@ const H = require("./helpers");
 class RoundDriver {
   /** `beacons`: send every request with item 9's beacon flag; `jury`: the requests' [K, M, N, P, timeout]
    *  (default the Small class preset) */
-  constructor(core, arbs, requester, { beacons = false, jury = [6, 5, 4, 3, 300] } = {}) {
+  constructor(core, arbs, requester, { beacons = false, jury = [6, 5, 4, 3, 900] } = {}) {
     this.core = core;
     this.beacons = beacons;
     this.jury = jury;

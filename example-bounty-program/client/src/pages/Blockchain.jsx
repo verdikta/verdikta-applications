@@ -205,8 +205,8 @@ async function createBounty() {
       withBeacons: false,                          // randomness beacons before the draw (the Jumbo class uses them)
     },
     // The bounty's own jury and decision rule (items 15, 12) — the website's size classes set these
-    // (Small: K 6, M 5, N 4, P 3, a 300 s timeout; Q 3, R 1). Sent with every request to the one aggregator.
-    jury: { K: 6, M: 5, N: 4, P: 3, timeout: 300 }, // K drawn >= M promoted >= N counted >= P clustered >= 1 (P >= 2 unless N = 1); N <= 40; timeout in s from the draw (155 < timeout <= 3600 by default)
+    // (Small: K 6, M 5, N 4, P 3, a 900 s timeout; Q 3, R 1). Sent with every request to the one aggregator.
+    jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 }, // K drawn >= M promoted >= N counted >= P clustered >= 1 (P >= 2 unless N = 1); N <= 40; timeout in s from the draw (155 < timeout <= 3600 by default)
     quota: 3,                                      // Q: arbiter scores at/above the threshold needed to pass (<= the jury's N)
     forfeitLine: 1,                                // R (<= Q): fewer than R passing scores is a hard fail (bond to the creator)
     bond: ethers.parseEther('0.002'),              // hunter bond, attached at start with the prepay (0 = bondless)
@@ -336,7 +336,7 @@ async function createWindowedBounty() {
     creatorAssessmentWindowSize: windowSize,
     oracle: { maxOracleFee: ethers.parseEther('0.00002'), alpha: 500n, estimatedBaseCost: ethers.parseEther('0.00001'), maxFeeBasedScaling: 3n,
               minOracleFee: 0n, withBeacons: false },
-    jury: { K: 6, M: 5, N: 4, P: 3, timeout: 300 }, quota: 3, forfeitLine: 1, bond: 0n, outcomes: 2,
+    jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 }, quota: 3, forfeitLine: 1, bond: 0n, outcomes: 2,
   }, { value: arbiterPay }  // escrow = max(creatorPay, arbiterPay)
   );
   await tx.wait();
@@ -395,7 +395,7 @@ def create_bounty(evaluation_cid, class_id, threshold, hours_window, payout_eth)
             0,                                            # minOracleFee: fee floor per juror (0 = none)
             False,                                        # withBeacons
         ),
-        (6, 5, 4, 3, 300),                                # jury (K, M, N, P, timeout s): the Small class's
+        (6, 5, 4, 3, 900),                                # jury (K, M, N, P, timeout s): the Small class's
         3,                                                # quota Q: passing scores needed (<= the jury's N)
         1,                                                # forfeitLine R (<= Q): below it the bond goes to the creator
         w3.to_wei(0.002, 'ether'),                        # bond: hunter bond attached at start (0 = bondless)
@@ -462,7 +462,7 @@ def create_windowed_bounty(eval_cid, class_id, threshold, hours_window,
         '0x0000000000000000000000000000000000000000',
         creator_pay, arbiter_pay, approval_hours * 3600,
         (w3.to_wei(0.00002, 'ether'), 500, w3.to_wei(0.00001, 'ether'), 3, 0, False),  # oracle settings
-        (6, 5, 4, 3, 300), 3, 1, 0,                                               # jury (K, M, N, P, timeout), Q, R, bond
+        (6, 5, 4, 3, 900), 3, 1, 0,                                               # jury (K, M, N, P, timeout), Q, R, bond
     )
     tx = escrow.functions.createBounty(params).build_transaction({
         'from': account.address,

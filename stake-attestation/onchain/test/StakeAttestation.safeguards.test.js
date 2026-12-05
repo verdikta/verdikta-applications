@@ -867,7 +867,7 @@ describe("StakeAttestation: settlement safeguards, errata E8 and E9 (P17)", func
     it("the fee is live: it follows the aggregator's settings and ceiling, as the lens's disputeFee quotes it; refused when the aggregator quotes no budget", async function () {
       const { sa, aggregator, maker, other, hunter } = await loadFixture(deployDefaults);
       // A larger jury (the listing's): K 8, P 4.
-      const jury = { K: 8, M: 6, N: 5, P: 4, timeout: 300 };
+      const jury = { K: 8, M: 6, N: 5, P: 4, timeout: 900 };
       const id = await openListing(sa, maker, params({ oracle: { ...ORACLE, jury } }), { escrow: 2n * TOP });
       const { claimId } = await judged(sa, aggregator, hunter, id, V.HIGH);
       await atConfirmWindow(sa, claimId);

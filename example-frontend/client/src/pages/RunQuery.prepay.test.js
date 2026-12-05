@@ -1,7 +1,7 @@
 import { estimateMaxTotalFee, prepayLooksWrong } from './RunQuery';
 
 const FEE = 10n ** 14n; // 0.0001 ETH
-const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 300 };
+const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 900 };
 
 describe('prepayLooksWrong', () => {
   it('accepts the honest worst case and moderate config increases', () => {

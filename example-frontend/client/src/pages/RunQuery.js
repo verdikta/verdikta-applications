@@ -21,7 +21,7 @@ import RoundTimeline from '../components/RoundTimeline';
 import { ContractDebugger } from '../utils/contractDebugger';
 import { DEFAULT_JURY_PRESET_KEY, juryPresetByKey, formatJury } from '../utils/juryPresets';
 
-// The jury a request asks for when App passes none: Small, 6/5/4/3, 300 s.
+// The jury a request asks for when App passes none: Small, 6/5/4/3, 900 s.
 const DEFAULT_JURY = juryPresetByKey(DEFAULT_JURY_PRESET_KEY).jury;
 
 // Default query package CID for example/testing.

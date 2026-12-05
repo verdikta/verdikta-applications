@@ -287,7 +287,7 @@ contract StakeAttestationLens {
     ///         if it would accept it (review 2026-11-26 #19, an accepted limitation: setOracle checks
     ///         only the jury's structure; the live limits are owner-set and checked by each request,
     ///         so a hunter checks the listing's terms BEFORE committing, since disclosure follows the
-    ///         commit and a refused reveal pays nothing). Reasons: "timeout at or below tPlus", "timeout below 300 s",
+    ///         commit and a refused reveal pays nothing). Reasons: "timeout at or below tPlus", "timeout below 900 s",
     ///         "timeout above maxTimeout", "timeout above one day", "K above maxJury", "K above the
     ///         keeper's shortlist". The tool and the site refuse to commit while this is non-empty.
     function juryProblem(uint256 listingId) external view returns (string memory) {
@@ -296,7 +296,7 @@ contract StakeAttestationLens {
         try IAggregatorLimits(address(verdikta)).tPlus() returns (uint40 tp) {
             if (t <= tp) return "timeout at or below tPlus";
         } catch {}
-        if (t < 300) return "timeout below 300 s";   // AggregatorLib.MIN_TIMEOUT, whatever T+ is
+        if (t < 900) return "timeout below 900 s";   // AggregatorLib.MIN_TIMEOUT, whatever T+ is
         if (t > verdikta.maxTimeout()) return "timeout above maxTimeout";
         if (t > 1 days) return "timeout above one day";
         if (j.K > verdikta.maxJury()) return "K above maxJury";

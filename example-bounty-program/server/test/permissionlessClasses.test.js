@@ -262,8 +262,8 @@ describe('POST /jobs/create', () => {
     const decoded = new Interface(abi).decodeFunctionData('createBounty', res.body.onChain.transaction.data)[0];
     expect(decoded.requestedClass).toBe(717n);
     // the bounty carries the class preset's jury (item 15), and coverage is checked against its K
-    expect(decoded.jury.toObject()).toEqual({ K: 6n, M: 5n, N: 4n, P: 3n, timeout: 300n });
-    expect(mockEligibility).toHaveBeenCalledWith(717, expect.anything(), { jury: { K: 6, M: 5, N: 4, P: 3, timeout: 300 } });
+    expect(decoded.jury.toObject()).toEqual({ K: 6n, M: 5n, N: 4n, P: 3n, timeout: 900n });
+    expect(mockEligibility).toHaveBeenCalledWith(717, expect.anything(), { jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 } });
   });
 
   it('takes the creator\'s jury override over the preset, and refuses a jury the escrow would', async () => {
@@ -272,7 +272,7 @@ describe('POST /jobs/create', () => {
     const { Interface } = require('ethers');
     const abi = require('../../../skills/verdikta-bounties-onboarding/scripts/bounty-escrow.abi.json');
     const decoded = new Interface(abi).decodeFunctionData('createBounty', res.body.onChain.transaction.data)[0];
-    expect(decoded.jury.toObject()).toEqual({ K: 7n, M: 6n, N: 4n, P: 3n, timeout: 300n });
+    expect(decoded.jury.toObject()).toEqual({ K: 7n, M: 6n, N: 4n, P: 3n, timeout: 900n });
     const bad = await request(app).post('/jobs/create').send(body({ bountyClass: 'small', jury: { M: 7 } }));
     expect(bad.status).toBe(400);
     expect(bad.body.details).toMatch(/bad jury/);

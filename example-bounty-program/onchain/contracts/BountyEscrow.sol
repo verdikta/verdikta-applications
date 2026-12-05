@@ -442,7 +442,7 @@ contract BountyEscrow {
         // The jury: the aggregator's structural rules (AggregatorLib.checkJury: K >= M >= N >= P >= 1,
         // 2M > K, N <= 40 and N <= 27 unless the answer is one number, P >= 2 unless N = 1), so a bad jury is
         // refused here rather than at the first start. Its live limits (maxJury, the keeper's
-        // shortlist, T+ < timeout (at least 300 s) <= maxTimeout) are owner-set and checked by each request.
+        // shortlist, T+ < timeout (at least 900 s) <= maxTimeout) are owner-set and checked by each request.
         IVerdiktaAggregator.Jury memory j = p.jury;
         require(
             j.P != 0 && j.P <= j.N && j.N <= j.M && j.M <= j.K && 2 * uint256(j.M) > j.K && j.N <= 40 &&

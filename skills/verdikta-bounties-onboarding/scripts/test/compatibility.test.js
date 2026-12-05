@@ -68,7 +68,7 @@ test('SubmissionPrepared budget precedes CID; finalization includes paid bool; t
 });
 test('decision settings: a size-class preset (Bondless Small by default), overrides, and USD only at a reviewed price',()=>{
   const d=decisionTerms(config);
-  const small={K:6n,M:5n,N:4n,P:3n,timeout:300n};
+  const small={K:6n,M:5n,N:4n,P:3n,timeout:900n};
   assert.deepEqual({...d},{bountyClass:'bondless-small',className:'Bondless Small',outcomes:2n,jury:small,quota:3n,forfeitLine:1n,bond:0n,minOracleFee:0n,withBeacons:false});
   const p=creationTerms(config).params;
   assert.deepEqual([p.jury,p.quota,p.forfeitLine,p.bond,p.oracle.minOracleFee,p.oracle.withBeacons],[small,3n,1n,0n,0n,false]);
@@ -76,9 +76,9 @@ test('decision settings: a size-class preset (Bondless Small by default), overri
   assert.throws(()=>decisionTerms({...config,bountyClass:'medium'}),/Medium preset's bond is \$50: give bond in wei, or an owner-reviewed ethUsd/);
   assert.throws(()=>decisionTerms({...config,bountyClass:'medium',bond:'1'}),/fee floor is \$0.25: give oracle.minOracleFee in wei/);
   const medium=decisionTerms({...config,bountyClass:'medium',ethUsd:2500});
-  assert.deepEqual([medium.jury,medium.quota,medium.forfeitLine,medium.bond,medium.minOracleFee,medium.withBeacons],[{K:8n,M:5n,N:4n,P:3n,timeout:300n},3n,2n,20000000000000000n,100000000000000n,false]);
+  assert.deepEqual([medium.jury,medium.quota,medium.forfeitLine,medium.bond,medium.minOracleFee,medium.withBeacons],[{K:8n,M:5n,N:4n,P:3n,timeout:900n},3n,2n,20000000000000000n,100000000000000n,false]);
   const jumbo=decisionTerms({...config,bountyClass:'jumbo',bond:'5',oracle:{...config.oracle,minOracleFee:'7'}});
-  assert.equal(jumbo.withBeacons,true);assert.deepEqual(jumbo.jury,{K:50n,M:38n,N:27n,P:17n,timeout:600n});
+  assert.equal(jumbo.withBeacons,true);assert.deepEqual(jumbo.jury,{K:50n,M:38n,N:27n,P:17n,timeout:900n});
   // values per juror answer: Jumbo asks for one number, the others two; the config may name it
   assert.equal(jumbo.outcomes,1n);assert.equal(creationTerms({...config,outcomes:1}).params.outcomes,1n);
   assert.throws(()=>decisionTerms({...config,outcomes:3}),/outcomes/);
@@ -86,8 +86,8 @@ test('decision settings: a size-class preset (Bondless Small by default), overri
   assert.equal(decisionTerms({...config,ethUsd:2500}).bountyClass,'bondless-small');
   assert.equal(decisionTerms({...config,bountyAmount:'0.2',ethUsd:2500}).bountyClass,'medium');
   // The creator's jury: any of K, M, N, P, timeout over the preset's.
-  const custom=decisionTerms({...config,bountyClass:'small',bond:'123',jury:{K:7,timeout:600},quota:2,forfeitLine:0,oracle:{...config.oracle,withBeacons:true}});
-  assert.deepEqual([custom.jury,custom.quota,custom.forfeitLine,custom.bond,custom.withBeacons],[{K:7n,M:5n,N:4n,P:3n,timeout:600n},2n,0n,123n,true]);
+  const custom=decisionTerms({...config,bountyClass:'small',bond:'123',jury:{K:7,timeout:1200},quota:2,forfeitLine:0,oracle:{...config.oracle,withBeacons:true}});
+  assert.deepEqual([custom.jury,custom.quota,custom.forfeitLine,custom.bond,custom.withBeacons],[{K:7n,M:5n,N:4n,P:3n,timeout:1200n},2n,0n,123n,true]);
   assert.throws(()=>decisionTerms({...config,jury:1}),/aggregator index is no longer used/);
   assert.throws(()=>decisionTerms({...config,jury:{M:7}}),/bad jury/);
   assert.throws(()=>decisionTerms({...config,jury:{N:2,P:1}}),/bad jury/);
@@ -96,7 +96,7 @@ test('decision settings: a size-class preset (Bondless Small by default), overri
   assert.throws(()=>decisionTerms({...config,jury:{Q:3}}),/unknown field/);
   for(const bad of [{bountyClass:'huge'},{quota:0},{quota:2,forfeitLine:3},{jury:{K:256}},{jury:{timeout:0}},{bond:'-1'},{bond:(1n<<96n).toString()},{oracle:{...config.oracle,withBeacons:'yes'}}]) assert.throws(()=>decisionTerms({...config,...bad}));
   // Every setting goes to the API explicitly, so the server picks no class and converts no price.
-  assert.deepEqual(decisionBody(medium),{bountyClass:'medium',jury:{K:8,M:5,N:4,P:3,timeout:300},quota:3,forfeitLine:2,bond:'20000000000000000',oracleMinOracleFee:'100000000000000',oracleWithBeacons:false,outcomes:2});
+  assert.deepEqual(decisionBody(medium),{bountyClass:'medium',jury:{K:8,M:5,N:4,P:3,timeout:900},quota:3,forfeitLine:2,bond:'20000000000000000',oracleMinOracleFee:'100000000000000',oracleWithBeacons:false,outcomes:2});
 });
 test('the created bounty is read back field by field, the v2 settings included',()=>{
   const {params}=bindCreation(config,response),creator='0x3333333333333333333333333333333333333333';

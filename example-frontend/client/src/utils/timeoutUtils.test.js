@@ -65,7 +65,7 @@ function makeChain({
   M = 5,
   N = 4,
   P = 3,
-  timeout = 300,
+  timeout = 900,
   startPhase = PHASE.DRAW,
   startTime = 0,
   wallet = 'approve',
@@ -295,7 +295,7 @@ describe('driving a round with the user wallet', () => {
     const phases = onRound.mock.calls.map(([round]) => round.phase);
     expect(phases).toEqual(expect.arrayContaining([PHASE.DRAW, PHASE.COMMIT, PHASE.CLOSING, PHASE.REVEAL, PHASE.FINAL]));
     // and every read carries the round's jury
-    expect(onRound.mock.calls[0][0].jury).toEqual({ K: 6, M: 5, N: 4, P: 3, timeout: 300 });
+    expect(onRound.mock.calls[0][0].jury).toEqual({ K: 6, M: 5, N: 4, P: 3, timeout: 900 });
   });
 
   test('each call is dry-run from the user address and sent with the estimate plus half', async () => {
@@ -525,7 +525,7 @@ describe('helpers', () => {
   });
 
   test('parseJury turns getJury into numbers, and an unknown round (all zero) into null', () => {
-    expect(parseJury([50n, 38n, 27n, 17n, 600n])).toEqual({ K: 50, M: 38, N: 27, P: 17, timeout: 600 });
+    expect(parseJury([50n, 38n, 27n, 17n, 900n])).toEqual({ K: 50, M: 38, N: 27, P: 17, timeout: 900 });
     expect(parseJury([0n, 0n, 0n, 0n, 0n])).toBeNull();
   });
 

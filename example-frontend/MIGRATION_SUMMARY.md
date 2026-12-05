@@ -44,8 +44,8 @@ server's environment (`server/.env.example`).
   replace `K()`…`P()` and `responseTimeoutSeconds()`.
 - **`client/src/utils/juryPresets.js`** (new) — the jury presets, a copy of the jury and beacon
   flag of `example-bounty-program/shared/classPresets.js` (CRA cannot import outside `src/`;
-  `juryPresets.test.js` keeps them equal): Small 6/5/4/3, 300 s (the default); Medium
-  8/5/4/3, 300 s; Large 21/16/13/10, 300 s; Jumbo 50/38/27/17, 600 s, with beacons.
+  `juryPresets.test.js` keeps them equal): Small 6/5/4/3, 900 s (the default); Medium
+  8/5/4/3, 900 s; Large 21/16/13/10, 900 s; Jumbo 50/38/27/17, 900 s, with beacons.
 - **`client/src/utils/timeoutUtils.js`** — the v1 wait-then-finalize flow is replaced by
   `driveRound()`: it reads `getRoundInfo` and, phase by phase, dry-runs (`estimateGas` from
   the user's address) and sends `drawJury`, `closeCommits`, `promote` and `settle` with the
@@ -73,7 +73,7 @@ server's environment (`server/.env.example`).
 - **`client/src/utils/contractDebugger.js`**, **`client/debug-contract.js`** — v2 ABI; they read
   `maxJury()`, `maxTimeout()`, `tPlus()` and check the request's jury against them; 10-argument
   dry run, 5-argument quote. The script takes the address from the command line or
-  `AGGREGATOR_ADDRESS`, and the jury as `K/M/N/P/timeout` (default `6/5/4/3/300`).
+  `AGGREGATOR_ADDRESS`, and the jury as `K/M/N/P/timeout` (default `6/5/4/3/900`).
 - **`server/utils/contractsManager.js`** — no built-in v1 address (see above).
 
 ### Tests

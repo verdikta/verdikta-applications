@@ -340,7 +340,7 @@ test('the request has the 10 v2 arguments, the default Small jury, and attaches 
   expect(cids).toEqual(['QmSHXfBcrfFf4pnuRYCbHA8rjKkDh1wjqas3Rpk3a2uAWH']);
   expect(addendum).toBe('');
   expect([alpha, maxFee, minFee, baseCost, scaling, cls, withBeacons]).toEqual([500, MOCK_MAX_FEE, 0n, 1000000000000n, 10, 128, false]);
-  expect(jury).toEqual({ K: 6, M: 5, N: 4, P: 3, timeout: 300 });
+  expect(jury).toEqual({ K: 6, M: 5, N: 4, P: 3, timeout: 900 });
   expect(mockChain.maxTotalFeeArgs).toEqual([MOCK_MAX_FEE, 0n, false, 6, 3]);
   expect(request.overrides.value).toBe(MOCK_MAX_FEE * 18n);
   expect(request.signer.isSigner).toBe(true);
@@ -349,15 +349,15 @@ test('the request has the 10 v2 arguments, the default Small jury, and attaches 
   const { CONTRACT_ABI } = jest.requireActual('../utils/contractUtils');
   const iface = new Interface(CONTRACT_ABI);
   const data = iface.encodeFunctionData('requestAIEvaluationWithApproval', request.args);
-  expect(iface.decodeFunctionData('requestAIEvaluationWithApproval', data)[9].toObject()).toEqual({ K: 6n, M: 5n, N: 4n, P: 3n, timeout: 300n });
+  expect(iface.decodeFunctionData('requestAIEvaluationWithApproval', data)[9].toObject()).toEqual({ K: 6n, M: 5n, N: 4n, P: 3n, timeout: 900n });
 });
 
 test('the jury setting goes with the request and its quote (Jumbo, with beacons)', async () => {
-  const jumbo = { K: 50, M: 38, N: 27, P: 17, timeout: 600 };
+  const jumbo = { K: 50, M: 38, N: 27, P: 17, timeout: 900 };
   render(<Harness jury={jumbo} withBeacons />);
   await act(flush);
   // the banner's quote before the contract is read uses the jury: 0.0001 x (50 + 3 x 17 + 2) + 0.0001 x 3
-  expect(screen.getByTestId('request-jury')).toHaveTextContent('50/38/27/17, 600 s');
+  expect(screen.getByTestId('request-jury')).toHaveTextContent('50/38/27/17, 900 s');
   fireEvent.click(screen.getByRole('button', { name: 'Run Query' }));
   await advance(2);
 
@@ -378,7 +378,7 @@ test('the page tells the user which wallet transactions follow and who earns wha
   expect(steps).toHaveTextContent('closeCommits');
   // the banner's default quote is the v2 formula for the Small jury: 0.0001 x (6 + 3 x 3) + 0.0001 x 3
   expect(screen.getByText(/Queries are paid in/)).toHaveTextContent('0.0018 ETH');
-  expect(screen.getByTestId('request-jury')).toHaveTextContent('6/5/4/3, 300 s');
+  expect(screen.getByTestId('request-jury')).toHaveTextContent('6/5/4/3, 900 s');
 });
 
 test('the wallet draws at B+2 and promotes at C+2, the timeline follows, and the result opens', async () => {
@@ -397,7 +397,7 @@ test('the wallet draws at B+2 and promotes at C+2, the timeline follows, and the
   expect(timeline).toHaveTextContent(MOCK_AGG_ID);
   expect(timeline).toHaveTextContent(/committed, 5 needed\)/);
   // the round's jury, read with getJury(aggId)
-  expect(screen.getByTestId('round-jury')).toHaveTextContent('6 drawn, 5 promoted to reveal, 4 counted, 3 clustered; round timeout 300 s');
+  expect(screen.getByTestId('round-jury')).toHaveTextContent('6 drawn, 5 promoted to reveal, 4 counted, 3 clustered; round timeout 900 s');
   expect(screen.getByTestId('round-deadline')).toHaveTextContent(/Round deadline in \d+ s/);
   expect(screen.getByRole('link', { name: 'drawJury' })).toHaveAttribute('href', `https://basescan.org/tx/${MOCK_TX_HASH}`);
   expect(runButton().textContent).toMatch(/\(\d+s\)/);
@@ -470,7 +470,7 @@ test('too few commits: the wallet settles after the deadline and the refund is s
 
 test('after a reload the page offers to resume a round it was driving', async () => {
   // A round this browser started, already drawn and waiting for promotion.
-  Object.assign(mockChain, { jury: { K: 8, M: 5, N: 4, P: 3, timeout: 300 }, phase: 4, minedAt: Date.now() - 200_000, closeBlock: MOCK_B0 + 90, deadline: MOCK_T0 + 400, revealAfter: 10 });
+  Object.assign(mockChain, { jury: { K: 8, M: 5, N: 4, P: 3, timeout: 900 }, phase: 4, minedAt: Date.now() - 200_000, closeBlock: MOCK_B0 + 90, deadline: MOCK_T0 + 400, revealAfter: 10 });
   window.localStorage.setItem(
     PENDING_ROUND_KEY,
     JSON.stringify({ aggId: MOCK_AGG_ID, contractAddress: AGGREGATOR, networkKey: 'base', withBeacons: false, account: MOCK_WALLET })

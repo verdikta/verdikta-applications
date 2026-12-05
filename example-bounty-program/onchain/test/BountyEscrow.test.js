@@ -27,7 +27,7 @@ describe("BountyEscrow", function () {
   const MAX_FEE_SCALING = 2;
   const ADDENDUM = "";
   // The default bounty's jury: the Small class preset (K, M, N, P, timeout), as CreateParams.jury.
-  const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 300 };
+  const SMALL = { K: 6, M: 5, N: 4, P: 3, timeout: 900 };
   const JURY = [SMALL.K, SMALL.M, SMALL.N, SMALL.P, SMALL.timeout];
 
   // Scores that sum to 1,000,000. acceptance = scores[1]/10000

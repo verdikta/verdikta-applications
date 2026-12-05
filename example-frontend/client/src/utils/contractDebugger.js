@@ -293,4 +293,4 @@ export class ContractDebugger {
 
 // Usage example:
 // const dbg = new ContractDebugger(provider, contractAddress, walletAddress);
-// const report = await dbg.generateDebugReport(cidArray, textAddendum, alpha, maxFee, minFee, estimatedBaseCost, maxFeeBasedScalingFactor, contractClass, withBeacons, { K: 6, M: 5, N: 4, P: 3, timeout: 300 });
+// const report = await dbg.generateDebugReport(cidArray, textAddendum, alpha, maxFee, minFee, estimatedBaseCost, maxFeeBasedScalingFactor, contractClass, withBeacons, { K: 6, M: 5, N: 4, P: 3, timeout: 900 });

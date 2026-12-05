@@ -1052,7 +1052,7 @@ function TimingScatter({ slots, drawTimestamp, promoteTimestamp }) {
 
 /** Pick a tick step (seconds) that yields roughly 4-8 ticks. */
 function niceTickStep(maxSeconds) {
-  const steps = [10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+  const steps = [10, 15, 30, 60, 120, 900, 600, 900, 1800, 3600];
   for (const st of steps) {
     if (maxSeconds / st <= 8) return st;
   }

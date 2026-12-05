@@ -7,7 +7,7 @@
  * listing, claim round and dispute panel alike, to the one v2 aggregator: K drawn, M promoted, N
  * counted, P clustered, and the round timeout in seconds (counted from the draw). ClaimLogic.setOracle
  * checks it at list (checkJury below, the same rules); the aggregator checks its live limits per
- * request (K <= maxJury and the keeper's shortlist, T+ < timeout (at least 300 s) <= maxTimeout and one day).
+ * request (K <= maxJury and the keeper's shortlist, T+ < timeout (at least 900 s) <= maxTimeout and one day).
  *
  * What a listing takes from a class: the jury's K, M, N and P, and withBeacons (listingOracleOf; the
  * round timeout is the listing's own, LISTING_ROUND_TIMEOUT below). The other fields
@@ -25,31 +25,31 @@
 export const CLASS_PRESETS = Object.freeze([
   Object.freeze({
     key: 'bondless-small', name: 'Bondless Small',
-    jury: Object.freeze({ K: 6, M: 5, N: 4, P: 3, timeout: 300 }),
+    jury: Object.freeze({ K: 6, M: 5, N: 4, P: 3, timeout: 900 }),
     quota: 3, forfeitLine: 1, withBeacons: false, outcomes: 2,
     feeFloorUsd: 0, bondUsd: 0, costPerRoundUsd: 0.83, offeredUpToUsd: 25, maxBountyUsd: 29,
   }),
   Object.freeze({
     key: 'small', name: 'Small',
-    jury: Object.freeze({ K: 6, M: 5, N: 4, P: 3, timeout: 300 }),
+    jury: Object.freeze({ K: 6, M: 5, N: 4, P: 3, timeout: 900 }),
     quota: 3, forfeitLine: 1, withBeacons: false, outcomes: 2,
     feeFloorUsd: 0, bondUsd: 5, costPerRoundUsd: 0.83, offeredUpToUsd: 100, maxBountyUsd: 101,
   }),
   Object.freeze({
     key: 'medium', name: 'Medium',
-    jury: Object.freeze({ K: 8, M: 5, N: 4, P: 3, timeout: 300 }),
+    jury: Object.freeze({ K: 8, M: 5, N: 4, P: 3, timeout: 900 }),
     quota: 3, forfeitLine: 2, withBeacons: false, outcomes: 2,
     feeFloorUsd: 0.25, bondUsd: 50, costPerRoundUsd: 4.6, offeredUpToUsd: 1000, maxBountyUsd: 1005,
   }),
   Object.freeze({
     key: 'large', name: 'Large',
-    jury: Object.freeze({ K: 21, M: 16, N: 13, P: 10, timeout: 300 }),
+    jury: Object.freeze({ K: 21, M: 16, N: 13, P: 10, timeout: 900 }),
     quota: 10, forfeitLine: 8, withBeacons: false, outcomes: 2,
     feeFloorUsd: 0.25, bondUsd: 100, costPerRoundUsd: 13.19, offeredUpToUsd: 10000, maxBountyUsd: 18600,
   }),
   Object.freeze({
     key: 'jumbo', name: 'Jumbo',
-    jury: Object.freeze({ K: 50, M: 38, N: 27, P: 17, timeout: 600 }),
+    jury: Object.freeze({ K: 50, M: 38, N: 27, P: 17, timeout: 900 }),
     quota: 17, forfeitLine: 12, withBeacons: true, outcomes: 1,
     feeFloorUsd: 0.25, bondUsd: 200, costPerRoundUsd: 26.39, offeredUpToUsd: 100000, maxBountyUsd: 165000,
   }),
@@ -75,11 +75,11 @@ export function presetByKey(key) {
 }
 
 /**
- * The round timeout of a listing's jury, in seconds from the draw. A listing takes its class's K, M,
- * N and P but not its timeout: the presets' 300 s (Jumbo 600 s) are for the bounty program's text
- * evaluations, while a code-review evaluation has one deadline of 780 s from receipt (the arbiter's
+ * The round timeout of a listing's jury, in seconds from the draw, whatever its class preset says
+ * (the presets are 900 s too since the aggregator's shortest timeout became 900 s; they were 300 s,
+ * Jumbo 600 s). A code-review evaluation has one deadline of 780 s from receipt (the arbiter's
  * CODE_REVIEW_DEADLINE_MS) inside a job of 840 s, and a node sees the request up to about 30 s after
- * the draw. The aggregator drops a commit that lands after the timeout, so with 300 s every claim
+ * the draw. The aggregator drops a commit that lands after the timeout, so with a 300 s timeout every claim
  * whose jurors ran the sandbox and the jury ended with no result (review 2026-12-01). 900 s is the
  * design's figure (BUILD_PLAN, G2) and what the end-to-end run has always used.
  */
@@ -100,7 +100,7 @@ export function listingOracleOf(key) {
  * What ClaimLogic.setOracle refuses as "bad jury" (K >= M >= N >= P >= 1, 2M > K, N <= 27, P >= 2 unless N = 1, a
  * timeout above 0), and what the ABI cannot hold (each count a uint8, the timeout a uint40): a sentence, or
  * null for a jury the contract takes. The aggregator's live limits (maxJury, the keeper's shortlist,
- * T+ < timeout (at least 300 s) <= maxTimeout and one day) are checked by each request, not here.
+ * T+ < timeout (at least 900 s) <= maxTimeout and one day) are checked by each request, not here.
  * @param {{ K: number, M: number, N: number, P: number, timeout: number }} j
  * @returns {string|null}
  */

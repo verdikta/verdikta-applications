@@ -200,7 +200,7 @@ describe('what counts', () => {
       { requestedClass: '999' },                                     // a class only the maker's arbiters are in
       { maxOracleFee: String(BigInt(site0.estimatedBaseCost) + 1n) }, // a ceiling only the maker's arbiters post under
       { maxFeeBasedScaling: '1000' },                                // a price boost the maker's cheap arbiters alone get
-      { jury: { K: 3, M: 2, N: 2, P: 2, timeout: 300 } },             // a jury no class has
+      { jury: { K: 3, M: 2, N: 2, P: 2, timeout: 900 } },             // a jury no class has
     ];
     for (const change of changes) {
       const l = await listing(ctx, { oracle: { ...site0, ...change } });

@@ -54,7 +54,7 @@ test("_settleKeeperEvents keeps only this round's keeper events from a multi-rou
 
 test('_getJury reads a round\'s own jury, caches it, and returns null for an unknown round', async () => {
   const svc = new VerdiktaService('http://127.0.0.1:1', AGG);
-  const juries = { [id(5).toLowerCase()]: [21n, 16n, 13n, 10n, 300n] };
+  const juries = { [id(5).toLowerCase()]: [21n, 16n, 13n, 10n, 900n] };
   let calls = 0;
   svc._agg = () => ({
     getJury: async (aggId) => {
@@ -64,15 +64,15 @@ test('_getJury reads a round\'s own jury, caches it, and returns null for an unk
     },
   });
   const j = await svc._getJury(id(5));
-  assert.deepEqual(j, { K: 21, M: 16, N: 13, P: 10, timeout: 300, mPlus: 19 });
+  assert.deepEqual(j, { K: 21, M: 16, N: 13, P: 10, timeout: 900, mPlus: 19 });
   await svc._getJury(id(5));
   assert.equal(calls, 1);
   assert.equal(await svc._getJury(id(6)), null);
 });
 
 test('juryTally groups rounds by their jury, most used first', () => {
-  const small = { K: 6, M: 5, N: 4, P: 3, timeout: 300 };
-  const jumbo = { K: 50, M: 38, N: 27, P: 17, timeout: 600 };
+  const small = { K: 6, M: 5, N: 4, P: 3, timeout: 900 };
+  const jumbo = { K: 50, M: 38, N: 27, P: 17, timeout: 900 };
   const out = juryTally([{ jury: jumbo }, { jury: small }, { jury: { ...small } }, { jury: null }]);
   assert.deepEqual(out, [{ ...small, rounds: 2 }, { ...jumbo, rounds: 1 }]);
 });

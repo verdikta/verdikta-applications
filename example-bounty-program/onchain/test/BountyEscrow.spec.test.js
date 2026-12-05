@@ -62,7 +62,7 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
   async function createBounty(f, r, i) {
     const now = await time.latest();
     const windowed = r.next() < 0.25;
-    const jury = r.pick([{ K: 6, M: 5, N: 4, P: 3, timeout: 300 }, { K: 4, M: 3, N: 3, P: 2, timeout: 400 }]);
+    const jury = r.pick([{ K: 6, M: 5, N: 4, P: 3, timeout: 900 }, { K: 4, M: 3, N: 3, P: 2, timeout: 1000 }]);
     const quota = 1 + r.int(jury.N);
     const p = {
       evaluationCid: EVAL_CID, requestedClass: 128, threshold: 70,
@@ -261,7 +261,7 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
       targetHunter: ethers.ZeroAddress, creatorDeterminationPayment: BOUNTY, arbiterDeterminationPayment: BOUNTY,
       creatorAssessmentWindowSize: 0,
       oracle: { maxOracleFee: FEE, alpha: 500, estimatedBaseCost: 0, maxFeeBasedScaling: 1, minOracleFee: 0, withBeacons: false },
-      jury: { K: 6, M: 5, N: 4, P: 3, timeout: 300 }, quota: 3, forfeitLine: 1, bond: 0, outcomes: 2,
+      jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 }, quota: 3, forfeitLine: 1, bond: 0, outcomes: 2,
     }, { value: BOUNTY });
     const [h] = f.hunters;
     for (let i = 0; i < 4; i++) {   // four rounds nobody drew: each prepay (18 fees) goes to the pool

@@ -17,8 +17,8 @@
 //
 // Usage: node debug-contract.js <contract_address> <wallet_address> <class> [rpc_url] [min_fee_eth] [with_beacons] [jury]
 //   contract_address may be "env" to use AGGREGATOR_ADDRESS from the environment.
-//   jury is K/M/N/P/timeout, default 6/5/4/3/300 (Small). The class presets: Small
-//   6/5/4/3/300, Medium 8/5/4/3/300, Large 21/16/13/10/300, Jumbo 50/38/27/17/600 (beacons on).
+//   jury is K/M/N/P/timeout, default 6/5/4/3/900 (Small). The class presets: Small
+//   6/5/4/3/900, Medium 8/5/4/3/900, Large 21/16/13/10/900, Jumbo 50/38/27/17/900 (beacons on).
 //   rpc_url defaults to Base Sepolia. For mainnet pass https://mainnet.base.org.
 //   No v2 aggregator address is filled in here: use the one your deployment published.
 
@@ -46,7 +46,7 @@ async function debugContract() {
     console.log('Example (testnet): node debug-contract.js <v2 aggregator address> 0xYourWallet 128');
     console.log('Example (mainnet): AGGREGATOR_ADDRESS=<v2 aggregator address> node debug-contract.js env 0xYourWallet 128 https://mainnet.base.org');
     console.log('Example (fee floor 0.0002 ETH, beacons on): node debug-contract.js <v2 aggregator address> 0xYourWallet 128 "" 0.0002 true');
-    console.log('Example (Jumbo jury): node debug-contract.js <v2 aggregator address> 0xYourWallet 128 "" 0 true 50/38/27/17/600');
+    console.log('Example (Jumbo jury): node debug-contract.js <v2 aggregator address> 0xYourWallet 128 "" 0 true 50/38/27/17/900');
     process.exit(1);
   }
 
@@ -60,10 +60,10 @@ async function debugContract() {
   const rpcUrl = rpcArg || 'https://sepolia.base.org';
   const testMinFee = minFeeArg ? ethers.parseEther(minFeeArg) : 0n; // fee floor (0 = none)
   const testWithBeacons = beaconsArg === 'true';
-  const [K, M, N, P, timeout] = (juryArg || '6/5/4/3/300').split('/').map(Number);
+  const [K, M, N, P, timeout] = (juryArg || '6/5/4/3/900').split('/').map(Number);
   const jury = { K, M, N, P, timeout };
   if (![K, M, N, P, timeout].every(Number.isInteger)) {
-    console.log('❌ The jury must be K/M/N/P/timeout, e.g. 6/5/4/3/300.');
+    console.log('❌ The jury must be K/M/N/P/timeout, e.g. 6/5/4/3/900.');
     process.exit(1);
   }
 

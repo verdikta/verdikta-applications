@@ -379,7 +379,7 @@ class ContractService {
    * reason? } — estimate + margin when the node can simulate the call, otherwise the
    * RESOLVE_GAS_LIMIT_FALLBACK (which covers the settle path). Never throws.
    */
-  async estimateResolveGas({ data, value = 0n, from } = {}, { timeoutMs = 8000, fallbackLimit = RESOLVE_GAS_LIMIT_FALLBACK } = {}) {
+  async estimateResolveGas({ data, value = 0n, from } = {}, { timeoutMs = 8000, fallbackLimit = RESOLVE_GAS_LIMIT_FALLBACK, minLimit = RESOLVE_GAS_LIMIT_MIN } = {}) {
     const fallback = { gasLimit: fallbackLimit.toString(), estimatedGas: null, source: 'fallback' };
     if (!data) return { ...fallback, reason: 'no calldata' };
     try {
@@ -390,7 +390,7 @@ class ContractService {
         new Promise((_, rej) => setTimeout(() => rej(new Error('estimateGas timed out')), timeoutMs))
       ]);
       const withMargin = (BigInt(estimated) * (100n + RESOLVE_GAS_MARGIN_PCT)) / 100n;
-      const gasLimit = capGas(withMargin > RESOLVE_GAS_LIMIT_MIN ? withMargin : RESOLVE_GAS_LIMIT_MIN);
+      const gasLimit = capGas(withMargin > minLimit ? withMargin : minLimit);
       return { gasLimit: gasLimit.toString(), estimatedGas: BigInt(estimated).toString(), source: 'estimate' };
     } catch (err) {
       // A revert here ("Verdikta not ready", "evaluation not settled", …) or an RPC
@@ -398,6 +398,16 @@ class ContractService {
       // whether the tx is callable at all.
       return { ...fallback, reason: err.reason || err.shortMessage || err.message };
     }
+  }
+
+  /**
+   * Gas guidance for startPreparedSubmission: the live estimate (with the sender and the value
+   * the call needs) plus the margin, never under START_GAS_LIMIT; the per-transaction cap when
+   * the node cannot estimate, with the reason. See utils/gasLimits.js. Never throws.
+   * @returns {Promise<{gasLimit: string, estimatedGas: string|null, source: 'estimate'|'fallback', reason?: string}>}
+   */
+  async estimateStartGas({ data, value = 0n, from } = {}) {
+    return this.estimateResolveGas({ data, value, from }, { fallbackLimit: TX_GAS_CAP, minLimit: START_GAS_LIMIT });
   }
 
   /**

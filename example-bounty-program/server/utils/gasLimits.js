@@ -10,7 +10,12 @@
 const TX_GAS_CAP = 16_500_000n;
 // drawJury when its cost can't be estimated: enough for a 50-juror beacon draw.
 const DRAW_GAS_LIMIT_FALLBACK = TX_GAS_CAP;
-// startPreparedSubmission: the request may settle up to 2 due rounds first.
+// startPreparedSubmission: the least to send. The request may settle up to 2 due rounds first
+// (3.35M measured). It is a FLOOR, not the limit: a start also judges every sibling round in
+// flight that already has a result (BountyEscrow._requireNoPassingSubmission, about 160k gas each
+// on a Jumbo jury, about 10M with all 64 slots full), so the limit handed to a caller is a live
+// estimate plus a margin (ContractService.estimateStartGas), and TX_GAS_CAP when the node cannot
+// estimate. A fixed 6M ran out on a crowded bounty that the chain itself would have accepted.
 const START_GAS_LIMIT = 6_000_000n;
 const capGas = (g) => (g > TX_GAS_CAP ? TX_GAS_CAP : g);
 

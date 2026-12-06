@@ -30,7 +30,7 @@ const { validateRubric, validateJuryNodes, normalizeBountyPayments, validateProc
 const { lookupClass, registryModelMatcher, checkJuryAgainstClass, checkClassCoverage } = require('../utils/classPolicy');
 const { getVerdiktaService, isVerdiktaServiceAvailable, LIKELY_MALFORMED_OUTCOME } = require('../utils/verdiktaService');
 const { validateBounty, IssueSeverity, IssueType, chainStatusIssue, juryIssue, isGatingIssue, isTransientIssue, maxEvaluationQueryChars } = require('../utils/bountyValidator');
-const { DRAW_GAS_LIMIT_FALLBACK, START_GAS_LIMIT } = require('../utils/gasLimits');
+const { DRAW_GAS_LIMIT_FALLBACK, TX_GAS_CAP } = require('../utils/gasLimits');
 const { getContractService, normalizeOracleSettings, RESOLVE_GAS_LIMIT_FALLBACK, RESOLVE_GAS_NOTE } = require('../utils/contractService');
 const { sendError, ErrorCodes } = require('../utils/apiErrors');
 const { SUBMISSION_PREPARED_ABI, submissionPreparedEvent } = require('../utils/submissionEvents');
@@ -626,6 +626,20 @@ function withTimeout(p, ms, label='operation') {
  * the contract service, or the safe fallback when the service is down or the call would
  * revert right now. Never throws — see ContractService.estimateResolveGas for the why.
  */
+/**
+ * Gas guidance for startPreparedSubmission: a live estimate with the sender and the value, plus a
+ * margin, never under the floor; the per-transaction cap, with the reason, when the node cannot
+ * estimate (the call would revert right now, or the RPC failed). A start judges every sibling
+ * round in flight, so its cost grows with the bounty and no fixed limit fits. Never throws.
+ */
+async function startGasGuidance(data, value, from) {
+  try {
+    return await getContractService().estimateStartGas({ data, value: BigInt(value), from });
+  } catch (err) {
+    return { gasLimit: TX_GAS_CAP.toString(), estimatedGas: null, source: 'fallback', reason: err.message };
+  }
+}
+
 async function resolveGasGuidance(data, from, { fallbackLimit = RESOLVE_GAS_LIMIT_FALLBACK } = {}) {
   try {
     return await getContractService().estimateResolveGas({ data, from }, { fallbackLimit });
@@ -2520,7 +2534,8 @@ router.post('/:jobId/submissions/:submissionId/start', async (req, res) => {
       onChainSubmissionId
     ]);
 
-    logger.info('[submit/start] encoded', { jobId, submissionId, onChainBountyId, onChainSubmissionId, valueWei });
+    const startGas = await startGasGuidance(calldata, valueWei, hunter);
+    logger.info('[submit/start] encoded', { jobId, submissionId, onChainBountyId, onChainSubmissionId, valueWei, gasLimit: startGas.gasLimit, gasSource: startGas.source });
 
     return res.json({
       success: true,
@@ -2529,8 +2544,9 @@ router.post('/:jobId/submissions/:submissionId/start', async (req, res) => {
         data: calldata,
         value: valueWei,   // startValue(bountyId) read live: the round's prepay + the hunter bond
         chainId: config.chainId,
-        gasLimit: START_GAS_LIMIT.toString()   // the request may settle up to 2 due rounds first
+        gasLimit: startGas.gasLimit   // a live estimate plus a margin: the start settles up to 2 due rounds and judges every sibling round in flight
       },
+      gasEstimate: { source: startGas.source, estimatedGas: startGas.estimatedGas, ...(startGas.reason ? { reason: startGas.reason } : {}) },
       prepayWei,          // escrowed with the aggregator; the unspent part is refunded to the funder
       bondWei,            // held by the escrow; returned unless a hard fail forfeits it to the creator
       nextStep: 'After tx confirms, the round must be drawn: POST /submissions/:id/draw (anyone may send it; the server\'s keeper usually does) from two blocks on. Then poll /diagnose for the round and its result.'
@@ -6059,8 +6075,8 @@ router.post('/:jobId/submit/bundle', limitPins, async (req, res) => {
           dataTemplate: 'startPreparedSubmission({BOUNTY_ID}, {SUBMISSION_ID})',
           value: '{START_VALUE}',
           chainId,
-          gasLimit: Number(START_GAS_LIMIT),
-          note: 'Use POST /api/jobs/:id/submit/bundle/complete with step 1 txHash to get exact calldata + value'
+          gasLimit: Number(TX_GAS_CAP),
+          note: 'Use POST /api/jobs/:id/submit/bundle/complete with step 1 txHash to get exact calldata + value, and a gas limit estimated for this bounty (the limit here is the per-transaction cap: a start costs more the more rounds the bounty has in flight)'
         }
       ],
       roundSteps: {
@@ -6335,7 +6351,8 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
             data: startData,
             value: startValue,
             chainId,
-            gasLimit: Number(START_GAS_LIMIT)
+            gasLimit: Number(TX_GAS_CAP),
+            gasNote: 'The per-transaction cap: this call cannot be estimated while the creator window is open. Estimate it yourself when you send it, or ask POST /api/jobs/:id/submissions/:subId/start for a limit then.'
           }
         },
         postEvaluation: {
@@ -6358,6 +6375,9 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
       });
     }
 
+    // a live limit for this bounty and this sender (the prepare transaction's sender is the hunter)
+    const startGas = await startGasGuidance(startData, startValue, receipt.from);
+
     return res.json({
       success: true,
       parsed: {
@@ -6375,9 +6395,10 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
           data: startData,
           value: startValue,
           chainId,
-          gasLimit: Number(START_GAS_LIMIT)
+          gasLimit: Number(startGas.gasLimit)
         }
       ],
+      gasEstimate: { source: startGas.source, estimatedGas: startGas.estimatedGas, ...(startGas.reason ? { reason: startGas.reason } : {}) },
       postEvaluation: {
         step: 3,
         name: 'finalizeSubmission',

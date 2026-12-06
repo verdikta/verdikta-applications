@@ -31,7 +31,16 @@ async function deployCore({ withAggregator = true } = {}) {
   const [deployer] = await ethers.getSigners();
   const link = await (await ethers.getContractFactory("MockLinkToken")).deploy(10n ** 27n);
   const token = await (await ethers.getContractFactory("TestToken")).deploy();
-  const keeper = await (await ethers.getContractFactory("ReputationKeeper")).deploy(await token.getAddress());
+  // The keeper serves its lens's views (getArbiter, isFrozen, classStats, ...) at its own address, so
+  // it is called with both ABIs (the dispatcher's scripts/lib/keeperAbi.js does the same).
+  const hre = require("hardhat");
+  const own = hre.artifacts.readArtifactSync("ReputationKeeper");
+  const sig = (f) => `${f.type}:${f.name || ""}(${(f.inputs || []).map((i) => i.type).join(",")})`;
+  const seen = new Set(own.abi.map(sig));
+  const lensAbi = hre.artifacts.readArtifactSync("ReputationKeeperLens").abi
+    .filter((f) => f.type !== "constructor" && !seen.has(sig(f)));
+  const keeper = await new ethers.ContractFactory([...own.abi, ...lensAbi], own.bytecode, deployer)
+    .deploy(await token.getAddress());
   let agg = null, aggLib = null, scoring = null, beacons = null;
   if (withAggregator) {
     aggLib = await (await ethers.getContractFactory("AggregatorLib")).deploy();

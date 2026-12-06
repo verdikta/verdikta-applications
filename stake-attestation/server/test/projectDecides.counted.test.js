@@ -11,7 +11,7 @@ import { ethers } from 'ethers';
 import { mergedAbi } from './helpers/chain.js';
 import { fakeBuilder, testConfig } from './helpers/fixtures.js';
 import { startApi } from './helpers/http.js';
-import { bareListing, chainContext, freshCommit, listing, replay, revealedClaim, judgeAndSettle, settled, siteFor } from './helpers/scenario.js';
+import { bareListing, chainContext, freshCommit, fundListing, listing, replay, revealedClaim, judgeAndSettle, settled, siteFor } from './helpers/scenario.js';
 
 const ids = (list) => list.map((l) => String(l.listingId));
 const RETRY_MAX_MS = 6 * 3600_000; // src/control/index.js: the longest wait after a failed check
@@ -211,6 +211,15 @@ describe('what counts', () => {
       assert.match(v.notCounted.listings[0].detail, /jury settings/);
       assert.equal(ids((await feed()).listings).includes(String(l.listingId)), false, 'the site offers no commit on it');
     }
+    // the site's own oracle settings, and a class left out of the juries (set after list, before the opening fund)
+    const filtered = await listing(ctx, { fund: false });
+    await (await ctx.sa.connect(ctx.maker).excludeClasses(filtered.listingId, 128n)).wait();
+    await fundListing(ctx, filtered.listingId);
+    await settled(site);
+    const fv = await view(filtered.artifactHash);
+    assert.deepEqual(fv.record.listings, [], 'excluded classes');
+    assert.equal(fv.notCounted.listings[0].reason, 'ORACLE_NOT_SITE', 'excluded classes');
+    assert.equal(ids((await feed()).listings).includes(String(filtered.listingId)), false, 'the site offers no commit on a listing with excluded classes');
     // a higher fee floor pays every juror more and boosts nobody: it still counts
     const floor = await listing(ctx, { oracle: { ...site0, minOracleFee: '1' } });
     await settled(site);

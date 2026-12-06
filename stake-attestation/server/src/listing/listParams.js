@@ -200,6 +200,11 @@ const JURY_FIELDS = ['K', 'M', 'N', 'P', 'timeout'];
  * its own claims and takes its hunters' bonds. Only what can favour nobody is accepted besides: a higher fee
  * floor (it pays every juror more and scores every fee below it the same) and a smaller price boost (with
  * none, scaling 1, the base cost does nothing).
+ * Excluded classes (StakeAttestation.excludeClasses, set by the maker before the opening fund) are
+ * the same power by another door: a maker that leaves out every class but its own arbiters' picks
+ * its juries, and one that leaves out all of them gets no jury at all. This site's flow never
+ * writes any, so any exclusion differs; so does an answer that does not say (it is read from the
+ * lens beside getListing, and a listing is not counted on half an answer).
  * @param {{ oracle: object, oracleJuryFixed?: boolean }} config - loadConfig()
  * @param {object} onchain - getListing (chain/codec.js's JSON)
  */
@@ -207,6 +212,7 @@ export function oracleDiffers(config, onchain) {
   const o = onchain?.oracle;
   const site = config.oracle;
   if (!o || !o.jury) return true;
+  if (!/^[0-9]+$/.test(String(onchain.excludedClasses ?? '')) || BigInt(onchain.excludedClasses) !== 0n) return true;
   if (ORACLE_FIELDS.some((f) => String(o[f]) !== String(site[f]))) return true;
   if (BigInt(o.minOracleFee) < BigInt(site.minOracleFee)) return true;
   const scaling = BigInt(o.maxFeeBasedScaling);

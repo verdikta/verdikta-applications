@@ -158,7 +158,10 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
     checkFork: checkFork ?? createForkChecker({ timeoutMs: config.control.forkTimeoutMs ?? FORK_TIMEOUT_MS, env }),
     readListing: async (listingId) => {
       const { block } = snapshot();
-      return outputJson('getListing', (await at(block)('getListing', [listingId]))[0]);
+      const read = at(block);
+      // the classes the maker left out of its juries are not in getListing: the lens has them
+      const [listing, excluded] = await Promise.all([read('getListing', [listingId]), read('excludedClasses', [listingId])]);
+      return { ...outputJson('getListing', listing[0]), excludedClasses: excluded[0].toString() };
     },
   });
 

@@ -41,7 +41,7 @@ describe("BountyEscrow", function () {
   // immutable of the shared code, no per-clone init), start 707k (of which
   // the mock's request, which stores every forwarded parameter for inspection, is most; the real
   // v2 request is ~205k), finalize 154k (reads every counted score for the Q-of-N rule).
-  const GAS_CEILING = { create: 415_000n, prepare: 380_000n, start: 815_000n, finalize: 180_000n };
+  const GAS_CEILING = { create: 415_000n, prepare: 380_000n, start: 815_000n, submit: 1_080_000n, finalize: 180_000n };
 
   async function deployBountyEscrowFixture() {
     const [owner, creator, hunter, hunter2, other] = await ethers.getSigners();
@@ -162,18 +162,34 @@ describe("BountyEscrow", function () {
     return { bountyId: event.args.bountyId, deadline, tx };
   }
 
-  // Helper: prepare a submission and return submissionId + evalWallet + ethMaxBudget
+  // A bounty WITHOUT a creator window has no prepare step since submitAndStart (review 2026-12-08):
+  // the work is submitted and its round started in one call. These two helpers keep the shape the
+  // tests were written in. On such a bounty prepareDefaultSubmission sends nothing: it returns a
+  // TICKET (the id the submission will get, and the prepay a start takes now), and startSubmission
+  // redeems the ticket with submitAndStart, sent by whoever the test starts as (that sender is the
+  // hunter). Tickets must be redeemed in the order they were taken: an index can no longer be held
+  // without starting, and a test that wants that order is testing what the contract removed.
+  // On a windowed bounty both helpers are the two real calls, as before.
+  const tickets = new Map();
+  const ticketKey = async (escrow, bountyId, submissionId) => `${await escrow.getAddress()}:${bountyId}:${submissionId}`;
+  const isWindowed = async (escrow, bountyId) => (await escrow.getBounty(bountyId)).creatorAssessmentWindowSize > 0n;
+
   async function prepareDefaultSubmission(
     bountyEscrow,
     hunter,
     bountyId,
     overrides = {}
   ) {
-    const tx = await bountyEscrow.connect(hunter).prepareSubmission(
-      bountyId,
-      overrides.evalCid ?? EVAL_CID,
-      overrides.hunterCid ?? HUNTER_CID
-    );
+    const evalCid = overrides.evalCid ?? EVAL_CID;
+    const hunterCid = overrides.hunterCid ?? HUNTER_CID;
+    if (!(await isWindowed(bountyEscrow, bountyId))) {
+      const prefix = `${await bountyEscrow.getAddress()}:${bountyId}:`;
+      const waiting = [...tickets.keys()].filter((k) => k.startsWith(prefix)).length;
+      const submissionId = (await bountyEscrow.getBounty(bountyId)).submissions + BigInt(waiting);
+      tickets.set(prefix + submissionId, { hunter, evalCid, hunterCid });
+      return { submissionId, evalWallet: undefined, ethMaxBudget: await bountyEscrow.requiredPrepay(bountyId), tx: undefined };
+    }
+    const tx = await bountyEscrow.connect(hunter).prepareSubmission(bountyId, evalCid, hunterCid);
     const receipt = await tx.wait();
     const event = receipt.logs.find(
       (l) => l.fragment && l.fragment.name === "SubmissionPrepared"
@@ -186,7 +202,8 @@ describe("BountyEscrow", function () {
     };
   }
 
-  // Helper: start a prepared submission by attaching the ETH prepay (no approval step)
+  // Helper: start a submission, attaching the ETH (a value, or ethers overrides with one). A ticket
+  // (no window) is redeemed with submitAndStart; anything else is startPreparedSubmission.
   async function startSubmission(
     bountyEscrow,
     funder,
@@ -194,11 +211,30 @@ describe("BountyEscrow", function () {
     submissionId,
     ethMaxBudget
   ) {
-    const tx = await bountyEscrow
-      .connect(funder)
-      .startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget });
+    const overrides = typeof ethMaxBudget === "object" && ethMaxBudget !== null ? ethMaxBudget : { value: ethMaxBudget };
+    const key = await ticketKey(bountyEscrow, bountyId, submissionId);
+    const ticket = tickets.get(key);
+    if (!ticket) return bountyEscrow.connect(funder).startPreparedSubmission(bountyId, submissionId, overrides);
+    const next = (await bountyEscrow.getBounty(bountyId)).submissions;
+    if (BigInt(submissionId) !== next) {
+      throw new Error(`test helper: ticket ${submissionId} is not the next submission (${next}) - without a window, starts follow submission order`);
+    }
+    const tx = await bountyEscrow.connect(funder).submitAndStart(bountyId, ticket.evalCid, ticket.hunterCid, overrides);
+    tickets.delete(key);
     return tx;
   }
+
+  beforeEach(function () { tickets.clear(); });
+
+  // submitAndStart itself (a bounty without a window): the call, not awaited, for expect(...)
+  async function submit(bountyEscrow, hunter, bountyId, overrides = {}) {
+    const value = overrides.value ?? (await bountyEscrow.startValue(bountyId));
+    return bountyEscrow.connect(hunter).submitAndStart(
+      bountyId, overrides.evalCid ?? EVAL_CID, overrides.hunterCid ?? HUNTER_CID, { value });
+  }
+
+  // The wallet of a started submission (a ticket has none until it is redeemed)
+  const walletOf = async (escrow, bountyId, submissionId) => (await escrow.getSubmission(bountyId, submissionId)).evalWallet;
 
   // Helper: full flow — prepare + start, return aggId
   async function submitFull(bountyEscrow, verdiktaAggregator, hunter, bountyId) {
@@ -218,7 +254,7 @@ describe("BountyEscrow", function () {
     );
     const aggId = workEvent.args.verdiktaAggId;
 
-    return { submissionId, evalWallet, ethMaxBudget, aggId };
+    return { submissionId, evalWallet: evalWallet ?? (await walletOf(bountyEscrow, bountyId, submissionId)), ethMaxBudget, aggId };
   }
 
   // =========================================================================
@@ -354,34 +390,73 @@ describe("BountyEscrow", function () {
 
   // =========================================================================
   describe("Submission Preparation", function () {
-    it("Should prepare a submission to an open bounty", async function () {
+    it("Should submit and start in one call on a bounty without a window", async function () {
       const { bountyEscrow, creator, hunter } = await loadFixture(
         deployBountyEscrowFixture
       );
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
-
-      const { submissionId, evalWallet, ethMaxBudget, tx } =
-        await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-
-      expect(submissionId).to.equal(0);
-      expect(evalWallet).to.not.equal(ethers.ZeroAddress);
+      const ethMaxBudget = await bountyEscrow.requiredPrepay(bountyId);
       expect(ethMaxBudget).to.be.gt(0);
+      expect(await bountyEscrow.connect(hunter).submitAndStart.staticCall(bountyId, EVAL_CID, HUNTER_CID, { value: ethMaxBudget })).to.equal(0n);
 
+      const tx = await submit(bountyEscrow, hunter, bountyId);
+      const sub = await bountyEscrow.getSubmission(bountyId, 0);
+      expect(sub.evalWallet).to.not.equal(ethers.ZeroAddress);
       await expect(tx)
         .to.emit(bountyEscrow, "SubmissionPrepared")
-        .withArgs(bountyId, 0, hunter.address, evalWallet, ethMaxBudget, EVAL_CID);
+        .withArgs(bountyId, 0, hunter.address, sub.evalWallet, ethMaxBudget, EVAL_CID)
+        .and.to.emit(bountyEscrow, "WorkSubmitted")
+        .withArgs(bountyId, 0, sub.verdiktaAggId);
 
-      const sub = await bountyEscrow.getSubmission(bountyId, submissionId);
       expect(sub.hunter).to.equal(hunter.address);
-      expect(sub.status).to.equal(0); // Prepared
-      expect(sub.evalWallet).to.equal(evalWallet);
+      expect(sub.status).to.equal(1); // PendingVerdikta: never left Prepared between calls
+      expect(sub.bondFunder).to.equal(hunter.address);
+      expect(await bountyEscrow.pendingSubmissionIds(bountyId)).to.deep.equal([0n]);
+    });
+
+    // security review 2026-12-08: an index taken by prepareSubmission alone, for gas, could be
+    // started late and paid ahead of a hunter's round already in flight
+    it("Should refuse prepareSubmission without a window, and submitAndStart with one", async function () {
+      const { bountyEscrow, creator, hunter } = await loadFixture(
+        deployBountyEscrowFixture
+      );
+      const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
+      await expect(bountyEscrow.connect(hunter).prepareSubmission(bountyId, EVAL_CID, HUNTER_CID))
+        .to.be.revertedWith("no window - use submitAndStart");
+      expect((await bountyEscrow.getBounty(bountyId)).submissions).to.equal(0n);
+
+      const windowed = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
+      await expect(submit(bountyEscrow, hunter, windowed.bountyId))
+        .to.be.revertedWith("windowed - use prepareSubmission");
+      await expect(bountyEscrow.connect(hunter).submitAndStart(999, EVAL_CID, HUNTER_CID, { value: 1n }))
+        .to.be.revertedWith("bad bountyId");
+    });
+
+    it("A creator cannot hold an early index unstarted and start it once a hunter's round is in flight", async function () {
+      const { bountyEscrow, verdiktaAggregator, creator, hunter, other } =
+        await loadFixture(deployBountyEscrowFixture);
+      const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
+      // the creator's second address cannot take index 0 without starting
+      await expect(bountyEscrow.connect(other).prepareSubmission(bountyId, EVAL_CID, mkCid("creators-own")))
+        .to.be.revertedWith("no window - use submitAndStart");
+      // the hunter starts; the creator's own work, started after it, ranks behind
+      await submit(bountyEscrow, hunter, bountyId);
+      await submit(bountyEscrow, other, bountyId, { hunterCid: mkCid("creators-own") });
+      const [h, c] = [await bountyEscrow.getSubmission(bountyId, 0), await bountyEscrow.getSubmission(bountyId, 1)];
+      expect([h.hunter, c.hunter]).to.deep.equal([hunter.address, other.address]);
+      await verdiktaAggregator.setEvaluation(c.verdiktaAggId, PASSING_SCORES, JUST_CIDS, true);
+      await verdiktaAggregator.setEvaluation(h.verdiktaAggId, PASSING_SCORES, JUST_CIDS, true);
+      await expect(bountyEscrow.finalizeSubmission(bountyId, 1)).to.be.revertedWith("earlier submission pending - retry after it resolves");
+      await expect(bountyEscrow.finalizeSubmission(bountyId, 0)).to.changeEtherBalance(hunter, BOUNTY_WEI);
+      await bountyEscrow.finalizeSubmission(bountyId, 1);
+      expect((await bountyEscrow.getSubmission(bountyId, 1)).status).to.equal(4); // PassedUnpaid
     });
 
     it("Should emit SubmissionPrepared with static fields first so a naive decode reads ethMaxBudget", async function () {
       const { bountyEscrow, creator, hunter } = await loadFixture(
         deployBountyEscrowFixture
       );
-      const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
+      const { bountyId } = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
       const { tx, evalWallet, ethMaxBudget } =
         await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
       const receipt = await tx.wait();
@@ -411,9 +486,11 @@ describe("BountyEscrow", function () {
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
 
       await expect(
-        prepareDefaultSubmission(bountyEscrow, hunter, bountyId, {
-          evalCid: mkCid("QmWrongCid"),
-        })
+        submit(bountyEscrow, hunter, bountyId, { evalCid: mkCid("QmWrongCid") })
+      ).to.be.revertedWith("evaluationCid mismatch");
+      const windowed = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
+      await expect(
+        prepareDefaultSubmission(bountyEscrow, hunter, windowed.bountyId, { evalCid: mkCid("QmWrongCid") })
       ).to.be.revertedWith("evaluationCid mismatch");
     });
 
@@ -423,13 +500,8 @@ describe("BountyEscrow", function () {
       );
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
 
-      await expect(
-        bountyEscrow.connect(hunter).prepareSubmission(
-          bountyId,
-          EVAL_CID,
-          "" // empty hunterCid — fails CID validation
-        )
-      ).to.be.revertedWith("bad hunterCid");
+      // empty hunterCid — fails CID validation
+      await expect(submit(bountyEscrow, hunter, bountyId, { hunterCid: "" })).to.be.revertedWith("bad hunterCid");
     });
 
     it("Should reject submission to non-existent bounty", async function () {
@@ -450,9 +522,7 @@ describe("BountyEscrow", function () {
 
       await time.increaseTo(deadline);
 
-      await expect(
-        prepareDefaultSubmission(bountyEscrow, hunter, bountyId)
-      ).to.be.revertedWith("deadline passed");
+      await expect(submit(bountyEscrow, hunter, bountyId)).to.be.revertedWith("deadline passed");
     });
 
     it("Should reject submission to awarded bounty", async function () {
@@ -467,10 +537,8 @@ describe("BountyEscrow", function () {
       await verdiktaAggregator.setEvaluation(aggId, PASSING_SCORES, JUST_CIDS, true);
       await bountyEscrow.finalizeSubmission(bountyId, submissionId);
 
-      // Second hunter tries to prepare — bounty is now Awarded
-      await expect(
-        prepareDefaultSubmission(bountyEscrow, hunter2, bountyId)
-      ).to.be.revertedWith("bounty not open");
+      // Second hunter tries to submit — bounty is now Awarded
+      await expect(submit(bountyEscrow, hunter2, bountyId)).to.be.revertedWith("bounty not open");
     });
   });
 
@@ -485,7 +553,7 @@ describe("BountyEscrow", function () {
         await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
 
       await expect(
-        bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+        startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
           value: ethMaxBudget,
         })
       ).to.emit(bountyEscrow, "WorkSubmitted");
@@ -508,25 +576,23 @@ describe("BountyEscrow", function () {
 
       // No ETH attached — should revert with wrong amount
       await expect(
-        bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+        startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
           value: 0,
         })
       ).to.be.revertedWith("wrong eth amount");
     });
 
-    it("Should reject start by non-hunter", async function () {
+    it("Whoever sends submitAndStart is the hunter: nobody starts another's work", async function () {
       const { bountyEscrow, creator, hunter, other } = await loadFixture(
         deployBountyEscrowFixture
       );
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
-      const { submissionId, ethMaxBudget } =
-        await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-
-      await expect(
-        bountyEscrow.connect(other).startPreparedSubmission(bountyId, submissionId, {
-          value: ethMaxBudget,
-        })
-      ).to.be.revertedWith("only hunter");
+      await submit(bountyEscrow, other, bountyId);
+      const sub = await bountyEscrow.getSubmission(bountyId, 0);
+      expect([sub.hunter, sub.funder, sub.bondFunder]).to.deep.equal([other.address, other.address, other.address]);
+      // and a started submission is not startPreparedSubmission's to start
+      await expect(bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, 0, { value: await bountyEscrow.startValue(bountyId) }))
+        .to.be.revertedWith("already started or resolved");
     });
 
     it("Should reject starting an already-started submission", async function () {
@@ -537,13 +603,13 @@ describe("BountyEscrow", function () {
       const { submissionId, ethMaxBudget } =
         await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
 
-      await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+      await startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
         value: ethMaxBudget,
       });
 
       // Try starting again
       await expect(
-        bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+        startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
           value: ethMaxBudget,
         })
       ).to.be.revertedWith("already started or resolved");
@@ -563,9 +629,8 @@ describe("BountyEscrow", function () {
     async function hunterFlow(bountyEscrow, verdiktaAggregator, r, addr, creator, other) {
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
       await other.sendTransaction({ to: addr, value: ethers.parseEther("0.01"), data: r.interface.encodeFunctionData("fund") });
-      await r.prepare(await bountyEscrow.getAddress(), bountyId, EVAL_CID, HUNTER_CID);
+      await r.submit(await bountyEscrow.getAddress(), bountyId, EVAL_CID, HUNTER_CID);
       const sid = await r.lastSubId();
-      await r.start(await bountyEscrow.getAddress(), bountyId, sid);
       const aggId = (await bountyEscrow.getSubmission(bountyId, sid)).verdiktaAggId;
       await verdiktaAggregator.setEvaluation(aggId, PASSING_SCORES, JUST_CIDS, true);
       return { bountyId, sid };
@@ -656,7 +721,7 @@ describe("BountyEscrow", function () {
     const CIDV1 = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi";    // 59, base32
 
     async function prep(bountyEscrow, hunter, bountyId, cid) {
-      return bountyEscrow.connect(hunter).prepareSubmission(bountyId, EVAL_CID, cid);
+      return submit(bountyEscrow, hunter, bountyId, { hunterCid: cid });
     }
 
     it("Should expose the CID length bounds", async function () {
@@ -768,7 +833,7 @@ describe("BountyEscrow", function () {
       expect(sa.ethMaxBudget).to.equal(await verdiktaAggregator.maxTotalFee(lowFee, 0, false, SMALL.K, SMALL.P));
       expect(sb.ethMaxBudget).to.equal(await verdiktaAggregator.maxTotalFee(highFee, 0, false, SMALL.K, SMALL.P));
       expect(sb.ethMaxBudget).to.be.gt(sa.ethMaxBudget);
-      await expect(bountyEscrow.connect(hunter).startPreparedSubmission(a.bountyId, sa.submissionId, { value: sb.ethMaxBudget }))
+      await expect(startSubmission(bountyEscrow, hunter, a.bountyId, sa.submissionId, { value: sb.ethMaxBudget }))
         .to.be.revertedWith("wrong eth amount");
     });
 
@@ -780,7 +845,7 @@ describe("BountyEscrow", function () {
         minOracleFee: fee * 2n, withBeacons: true,
       });
       const { submissionId, ethMaxBudget } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-      await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget });
+      await startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: ethMaxBudget });
       const aggId = (await bountyEscrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
       const rp = await verdiktaAggregator.requestParams(aggId);
       expect(rp.addendum).to.equal("");
@@ -794,14 +859,15 @@ describe("BountyEscrow", function () {
       expect(await verdiktaAggregator.getRequestCids(aggId)).to.deep.equal([EVAL_CID, HUNTER_CID]);
     });
 
-    it("Submission struct no longer carries oracle settings; prepare takes only the two CIDs", async function () {
+    it("Submission struct no longer carries oracle settings; a submission takes only the two CIDs", async function () {
       const { bountyEscrow, creator, hunter } = await loadFixture(deployBountyEscrowFixture);
-      const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
+      const { bountyId } = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
       const { submissionId } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
       const sub = await bountyEscrow.getSubmission(bountyId, submissionId);
       expect(sub.hunter).to.equal(hunter.address);
       expect(sub.hunterCid).to.equal(HUNTER_CID);
       expect(sub.funder).to.equal(ethers.ZeroAddress); // set at start
+      expect(bountyEscrow.interface.getFunction("submitAndStart").inputs.length).to.equal(3);
       expect(sub.alpha).to.equal(undefined);
       expect(sub.addendum).to.equal(undefined);
       expect(sub.maxOracleFee).to.equal(undefined);
@@ -852,7 +918,7 @@ describe("BountyEscrow", function () {
       const a = await submitFull(bountyEscrow, verdiktaAggregator, hunter, bountyId);
       await verdiktaAggregator.setEvaluation(a.aggId, OVER, JUST_CIDS, true);
       const { submissionId, ethMaxBudget } = await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
-      await expect(bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget }))
+      await expect(startSubmission(bountyEscrow, hunter2, bountyId, submissionId, { value: ethMaxBudget }))
         .to.emit(bountyEscrow, "WorkSubmitted");
     });
 
@@ -862,7 +928,7 @@ describe("BountyEscrow", function () {
       const a = await submitFull(bountyEscrow, verdiktaAggregator, hunter, bountyId);
       await verdiktaAggregator.setEvaluation(a.aggId, PASSING_SCORES, JUST_CIDS, true);
       const { submissionId, ethMaxBudget } = await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
-      await expect(bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget }))
+      await expect(startSubmission(bountyEscrow, hunter2, bountyId, submissionId, { value: ethMaxBudget }))
         .to.be.revertedWith("another submission already passed - finalize it first");
     });
 
@@ -896,7 +962,7 @@ describe("BountyEscrow", function () {
       await verdiktaAggregator.setEvaluation(A.aggId, boundary, JUST_CIDS, true);
       // start scan sees it as passing
       const p = await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
-      await expect(bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, p.submissionId, { value: p.ethMaxBudget }))
+      await expect(startSubmission(bountyEscrow, hunter2, bountyId, p.submissionId, { value: p.ethMaxBudget }))
         .to.be.revertedWith("another submission already passed - finalize it first");
       // finalize agrees
       await expect(bountyEscrow.finalizeSubmission(bountyId, A.submissionId))
@@ -910,7 +976,7 @@ describe("BountyEscrow", function () {
         const { bountyEscrow, verdiktaAggregator, creator, hunter, hunter2 } = await loadFixture(deployBountyEscrowFixture);
         const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
         expect(await bountyEscrow.getSubmissions(bountyId)).to.have.length(0);
-        const a = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
+        const a = await submitFull(bountyEscrow, verdiktaAggregator, hunter, bountyId);
         const b = await submitFull(bountyEscrow, verdiktaAggregator, hunter2, bountyId);
         const all = await bountyEscrow.getSubmissions(bountyId);
         expect(all).to.have.length(2);
@@ -941,13 +1007,16 @@ describe("BountyEscrow", function () {
     describe("getOracleResult", function () {
       it("reports not started, then the round's phase, its result and the Q-of-N outcome, then a failed round — with no aggregator ABI", async function () {
         const { bountyEscrow, verdiktaAggregator, creator, hunter, hunter2 } = await loadFixture(deployBountyEscrowFixture);
-        const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
-        const p = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-        let r = await bountyEscrow.getOracleResult(bountyId, p.submissionId);
+        // "not started" exists only in a creator's window: without one, a submission starts as it lands
+        const windowed = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
+        const w = await prepareDefaultSubmission(bountyEscrow, hunter, windowed.bountyId);
+        let r = await bountyEscrow.getOracleResult(windowed.bountyId, w.submissionId);
         expect(r.started).to.equal(false); expect(r.hasResult).to.equal(false); expect(r.scores).to.have.length(0);
         expect(r.phase).to.equal(0); expect(r.rounds).to.equal(0);
 
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, p.submissionId, { value: p.ethMaxBudget });
+        const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
+        const p = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
+        await startSubmission(bountyEscrow, hunter, bountyId, p.submissionId, { value: p.ethMaxBudget });
         r = await bountyEscrow.getOracleResult(bountyId, p.submissionId);
         expect(r.started).to.equal(true); expect(r.hasResult).to.equal(false);
         expect(r.phase).to.equal(1); expect(r.rounds).to.equal(1); expect(r.outcome).to.equal(0);   // undrawn, not ready
@@ -975,25 +1044,45 @@ describe("BountyEscrow", function () {
     describe("nextAction", function () {
       const act = (e, b, s) => e.nextAction(b, s);
 
-      it("Prepared: DEAD (not START) once an in-flight sibling already has a passing result", async function () {
-        const { bountyEscrow, verdiktaAggregator, creator, hunter, hunter2 } = await loadFixture(deployBountyEscrowFixture);
-        const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
-        const A = await submitFull(bountyEscrow, verdiktaAggregator, hunter, bountyId);
-        const { submissionId, ethMaxBudget } = await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
-        expect(await act(bountyEscrow, bountyId, submissionId)).to.equal("START");
+      // A submission waits unstarted only on a windowed bounty (its creator's window, then until
+      // someone starts it); without a window submitAndStart leaves nothing to wait.
+      async function expiredWindowPair(f) {
+        const { bountyEscrow, creator, hunter, hunter2 } = f;
+        const { bountyId, deadline } = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
+        const A = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
+        const B = await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
+        await time.increase(3601);
+        await startSubmission(bountyEscrow, hunter, bountyId, A.submissionId, { value: A.ethMaxBudget });
+        return { bountyId, deadline, A: { ...A, aggId: (await bountyEscrow.getSubmission(bountyId, A.submissionId)).verdiktaAggId }, B };
+      }
+
+      it("Expired window, unstarted: DEAD (not START) once an in-flight sibling already has a passing result", async function () {
+        const f = await loadFixture(deployBountyEscrowFixture);
+        const { bountyEscrow, verdiktaAggregator, hunter2 } = f;
+        const { bountyId, A, B } = await expiredWindowPair(f);
+        expect(await act(bountyEscrow, bountyId, B.submissionId)).to.equal("START");
         await verdiktaAggregator.setEvaluation(A.aggId, PASSING_SCORES, JUST_CIDS, true);
-        expect(await act(bountyEscrow, bountyId, submissionId)).to.equal("DEAD");
-        await expect(bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget }))
+        expect(await act(bountyEscrow, bountyId, B.submissionId)).to.equal("DEAD");
+        await expect(startSubmission(bountyEscrow, hunter2, bountyId, B.submissionId, { value: B.ethMaxBudget }))
           .to.be.revertedWith("another submission already passed - finalize it first");
       });
 
-      it("Prepared: a failing in-flight sibling does not kill it", async function () {
+      it("Expired window, unstarted: a failing in-flight sibling does not kill it", async function () {
+        const f = await loadFixture(deployBountyEscrowFixture);
+        const { bountyEscrow, verdiktaAggregator } = f;
+        const { bountyId, A, B } = await expiredWindowPair(f);
+        await verdiktaAggregator.setEvaluation(A.aggId, FAILING_SCORES, JUST_CIDS, true);
+        expect(await act(bountyEscrow, bountyId, B.submissionId)).to.equal("START");
+      });
+
+      it("Without a window a new submission is refused once an in-flight sibling passes", async function () {
         const { bountyEscrow, verdiktaAggregator, creator, hunter, hunter2 } = await loadFixture(deployBountyEscrowFixture);
         const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
         const A = await submitFull(bountyEscrow, verdiktaAggregator, hunter, bountyId);
-        const { submissionId } = await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
-        await verdiktaAggregator.setEvaluation(A.aggId, FAILING_SCORES, JUST_CIDS, true);
-        expect(await act(bountyEscrow, bountyId, submissionId)).to.equal("START");
+        await verdiktaAggregator.setEvaluation(A.aggId, PASSING_SCORES, JUST_CIDS, true);
+        await expect(submit(bountyEscrow, hunter2, bountyId))
+          .to.be.revertedWith("another submission already passed - finalize it first");
+        expect((await bountyEscrow.getBounty(bountyId)).submissions).to.equal(1n); // the refused call left nothing behind
       });
 
       it("PendingVerdikta with a PASSING result: AWAIT_EARLIER while a lower-index other-hunter round is in flight, then FINALIZE", async function () {
@@ -1031,10 +1120,11 @@ describe("BountyEscrow", function () {
         expect(await act(bountyEscrow, bountyId, dead.submissionId)).to.equal("RERUN");
       });
 
-      it("Prepared: START before the deadline, DEAD after", async function () {
+      it("Expired window, unstarted: START before the deadline, DEAD after", async function () {
         const { bountyEscrow, creator, hunter } = await loadFixture(deployBountyEscrowFixture);
-        const { bountyId, deadline } = await createDefaultBounty(bountyEscrow, creator);
+        const { bountyId, deadline } = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
         const { submissionId } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
+        await time.increase(3601);
         expect(await act(bountyEscrow, bountyId, submissionId)).to.equal("START");
         await time.increaseTo(deadline);
         expect(await act(bountyEscrow, bountyId, submissionId)).to.equal("DEAD");
@@ -1154,7 +1244,7 @@ describe("BountyEscrow", function () {
       const live = await bountyEscrow.requiredPrepay(bountyId);
       expect(live).to.equal(await verdiktaAggregator.maxTotalFee(newCeiling, 0, false, SMALL.K, SMALL.P));
       expect(live).to.be.lt(estimate);
-      await expect(bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: live }))
+      await expect(startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: live }))
         .to.emit(bountyEscrow, "WorkSubmitted");
       const rp = await verdiktaAggregator.requestParams((await bountyEscrow.getSubmission(bountyId, submissionId)).verdiktaAggId);
       expect(rp.maxFee).to.equal(newCeiling); expect(rp.estimatedBaseCost).to.equal(BASE);
@@ -1170,7 +1260,7 @@ describe("BountyEscrow", function () {
       expect(e.maxOracleFee).to.equal(newCeiling);
       expect(e.estimatedBaseCost).to.equal(newCeiling - 1n);
       const live = await bountyEscrow.requiredPrepay(bountyId);
-      await expect(bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: live }))
+      await expect(startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: live }))
         .to.emit(bountyEscrow, "WorkSubmitted");
       const rp = await verdiktaAggregator.requestParams((await bountyEscrow.getSubmission(bountyId, submissionId)).verdiktaAggId);
       expect(rp.maxFee).to.equal(newCeiling); expect(rp.estimatedBaseCost).to.equal(newCeiling - 1n);
@@ -1196,7 +1286,7 @@ describe("BountyEscrow", function () {
       await verdiktaAggregator.setMaxOracleFee(ethers.parseEther("0.00005"));
       await time.increase(3601);
       const live = await bountyEscrow.requiredPrepay(bountyId);
-      await expect(bountyEscrow.connect(other).startPreparedSubmission(bountyId, submissionId, { value: live }))
+      await expect(startSubmission(bountyEscrow, other, bountyId, submissionId, { value: live }))
         .to.emit(bountyEscrow, "WorkSubmitted");
     });
   });
@@ -1220,9 +1310,9 @@ describe("BountyEscrow", function () {
       await verdiktaAggregator.setBonusMultiplier(5); // was 3
       const live = await bountyEscrow.requiredPrepay(bountyId);
       expect(live).to.be.gt(estimate);
-      await expect(bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: estimate }))
+      await expect(startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: estimate }))
         .to.be.revertedWith("wrong eth amount");
-      await expect(bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: live }))
+      await expect(startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: live }))
         .to.emit(bountyEscrow, "WorkSubmitted");
       expect((await bountyEscrow.getSubmission(bountyId, submissionId)).ethMaxBudget).to.equal(live);
     });
@@ -1234,9 +1324,9 @@ describe("BountyEscrow", function () {
       await verdiktaAggregator.setBonusMultiplier(1);
       const live = await bountyEscrow.requiredPrepay(bountyId);
       expect(live).to.be.lt(estimate);
-      await expect(bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: estimate }))
+      await expect(startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: estimate }))
         .to.be.revertedWith("wrong eth amount");
-      await expect(bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: live }))
+      await expect(startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: live }))
         .to.emit(bountyEscrow, "WorkSubmitted");
       expect((await bountyEscrow.getSubmission(bountyId, submissionId)).ethMaxBudget).to.equal(live);
     });
@@ -1250,7 +1340,7 @@ describe("BountyEscrow", function () {
       await verdiktaAggregator.setBonusMultiplier(7);
       await time.increase(3601);
       const live = await bountyEscrow.requiredPrepay(bountyId);
-      await expect(bountyEscrow.connect(other).startPreparedSubmission(bountyId, submissionId, { value: live }))
+      await expect(startSubmission(bountyEscrow, other, bountyId, submissionId, { value: live }))
         .to.emit(bountyEscrow, "WorkSubmitted");
       expect((await bountyEscrow.getSubmission(bountyId, submissionId)).funder).to.equal(other.address);
     });
@@ -1266,7 +1356,7 @@ describe("BountyEscrow", function () {
       const { bountyEscrow, verdiktaAggregator, creator, hunter } = await loadFixture(deployWithRewardsFixture);
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
       const { submissionId, ethMaxBudget } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-      await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget });
+      await startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: ethMaxBudget });
       expect((await bountyEscrow.getSubmission(bountyId, submissionId)).funder).to.equal(hunter.address);
       const aggId = (await bountyEscrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
       await verdiktaAggregator.setEvaluation(aggId, FAILING_SCORES, JUST_CIDS, true);
@@ -1284,7 +1374,7 @@ describe("BountyEscrow", function () {
       });
       const { submissionId, ethMaxBudget } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
       await time.increase(3601);
-      await bountyEscrow.connect(other).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget });
+      await startSubmission(bountyEscrow, other, bountyId, submissionId, { value: ethMaxBudget });
       expect((await bountyEscrow.getSubmission(bountyId, submissionId)).funder).to.equal(other.address);
       const aggId = (await bountyEscrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
       await verdiktaAggregator.setEvaluation(aggId, FAILING_SCORES, JUST_CIDS, true);
@@ -1304,7 +1394,7 @@ describe("BountyEscrow", function () {
       });
       const { submissionId, ethMaxBudget } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
       await time.increase(3601);
-      await bountyEscrow.connect(creator).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget });
+      await startSubmission(bountyEscrow, creator, bountyId, submissionId, { value: ethMaxBudget });
       const aggId = (await bountyEscrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
       await verdiktaAggregator.setEvaluation(aggId, PASSING_SCORES, JUST_CIDS, true);
       const left = await verdiktaAggregator.leftover(aggId);
@@ -1323,7 +1413,7 @@ describe("BountyEscrow", function () {
       });
       const { submissionId, ethMaxBudget } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
       await time.increase(3601);
-      await bountyEscrow.connect(other).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget });
+      await startSubmission(bountyEscrow, other, bountyId, submissionId, { value: ethMaxBudget });
       const aggId = (await bountyEscrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
       await verdiktaAggregator.expire(aggId);                  // drawn, no commits, past the deadline
       const ob = await ethers.provider.getBalance(other.address);
@@ -1342,9 +1432,9 @@ describe("BountyEscrow", function () {
     async function startedWithRefund(bountyEscrow, verdiktaAggregator, creator, hunter, funder) {
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
       const { submissionId, ethMaxBudget, evalWallet } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-      await bountyEscrow.connect(funder ?? hunter).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget });
-      const aggId = (await bountyEscrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
-      return { bountyId, submissionId, ethMaxBudget, evalWallet, aggId };
+      await startSubmission(bountyEscrow, funder ?? hunter, bountyId, submissionId, { value: ethMaxBudget });
+      const started = await bountyEscrow.getSubmission(bountyId, submissionId);
+      return { bountyId, submissionId, ethMaxBudget, evalWallet: evalWallet ?? started.evalWallet, aggId: started.verdiktaAggId };
     }
 
     it("A broken aggregator withdraw does not block a PASSING finalize: winner paid, RefundDeferred emitted", async function () {
@@ -1395,9 +1485,10 @@ describe("BountyEscrow", function () {
 
     it("recoverLeftoverEth refuses unresolved submissions", async function () {
       const { bountyEscrow, verdiktaAggregator, creator, hunter, hunter2 } = await loadFixture(deployWithRewardsFixture);
+      const windowed = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
+      const prepared = await prepareDefaultSubmission(bountyEscrow, hunter, windowed.bountyId);
+      await expect(bountyEscrow.recoverLeftoverEth(windowed.bountyId, prepared.submissionId)).to.be.revertedWith("not resolved");
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
-      const prepared = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-      await expect(bountyEscrow.recoverLeftoverEth(bountyId, prepared.submissionId)).to.be.revertedWith("not resolved");
       const started = await submitFull(bountyEscrow, verdiktaAggregator, hunter2, bountyId);
       await expect(bountyEscrow.recoverLeftoverEth(bountyId, started.submissionId)).to.be.revertedWith("not resolved");
     });
@@ -1409,7 +1500,7 @@ describe("BountyEscrow", function () {
       });
       const { submissionId, ethMaxBudget } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
       await time.increase(3601);
-      await bountyEscrow.connect(other).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget }); // third-party funder
+      await startSubmission(bountyEscrow, other, bountyId, submissionId, { value: ethMaxBudget }); // third-party funder
       const aggId = (await bountyEscrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
       await verdiktaAggregator.expire(aggId);
       await verdiktaAggregator.setWithdrawBroken(true);
@@ -1471,7 +1562,7 @@ describe("BountyEscrow", function () {
       // B: a refund credit (rewards on: the unearned rewards come back)
       await verdiktaAggregator.setRewards(...REWARDS);
       const p = await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
-      await bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, p.submissionId, { value: p.ethMaxBudget });
+      await startSubmission(bountyEscrow, hunter2, bountyId, p.submissionId, { value: p.ethMaxBudget });
       const bAgg = (await bountyEscrow.getSubmission(bountyId, p.submissionId)).verdiktaAggId;
       await verdiktaAggregator.setEvaluation(bAgg, FAILING_SCORES, JUST_CIDS, true);
       const gasWithRefund = await bountyEscrow.finalizeSubmission.estimateGas(bountyId, p.submissionId);
@@ -1604,32 +1695,23 @@ describe("BountyEscrow", function () {
         .to.emit(bountyEscrow, "BountyClosed").withArgs(bountyId, creator.address, BOUNTY_WEI);
     });
 
-    it("non-windowed bounty: NO prepare cap — the 129th+ prepare succeeds, and junk never reaches the scans", async function () {
-      this.timeout(300000);
+    it("non-windowed bounty: nothing unstarted can pile up — a submission exists only once its round is paid for", async function () {
       const { bountyEscrow, verdiktaAggregator, creator, hunter, other } =
         await loadFixture(deployBountyEscrowFixture);
-
-      // Baseline: a clean bounty, one submission, passing finalize
-      const clean = await createDefaultBounty(bountyEscrow, creator);
-      const c = await submitFull(bountyEscrow, verdiktaAggregator, hunter, clean.bountyId);
-      await verdiktaAggregator.setEvaluation(c.aggId, PASSING_SCORES, JUST_CIDS, true);
-      const cleanGas = (await (await bountyEscrow.finalizeSubmission(clean.bountyId, c.submissionId)).wait()).gasUsed;
-
-      // Flooded: 200 junk prepares by a griefer, then the real hunter (index 200)
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
-      await fillBounty(bountyEscrow, other, bountyId, 200);
-      expect(await bountyEscrow.submissionCount(bountyId)).to.equal(200);
+      // the junk prepares a griefer could once flood a bounty with, for gas, are refused
+      await expect(bountyEscrow.connect(other).prepareSubmission(bountyId, EVAL_CID, mkCid("junk")))
+        .to.be.revertedWith("no window - use submitAndStart");
+      expect(await bountyEscrow.submissionCount(bountyId)).to.equal(0);
       const h = await submitFull(bountyEscrow, verdiktaAggregator, hunter, bountyId);
-      expect(h.submissionId).to.equal(200);
+      expect(h.submissionId).to.equal(0);
+      // every submission is on the pending list from its first moment
+      expect(await bountyEscrow.submissionCount(bountyId)).to.equal(1);
       expect(await bountyEscrow.activeEvaluations(bountyId)).to.equal(1);
-      expect(await bountyEscrow.pendingSubmissionIds(bountyId)).to.deep.equal([200n]);
-
+      expect(await bountyEscrow.pendingSubmissionIds(bountyId)).to.deep.equal([0n]);
       await verdiktaAggregator.setEvaluation(h.aggId, PASSING_SCORES, JUST_CIDS, true);
-      const tx = await bountyEscrow.finalizeSubmission(bountyId, h.submissionId);
-      await expect(tx).to.emit(bountyEscrow, "PayoutSent").withArgs(bountyId, hunter.address, BOUNTY_WEI);
-      const floodedGas = (await tx.wait()).gasUsed;
-      // The 200 never-started siblings are not on the pending list: same cost as the clean case.
-      expect(floodedGas).to.be.lessThanOrEqual(cleanGas + 2000n);
+      await expect(bountyEscrow.finalizeSubmission(bountyId, h.submissionId))
+        .to.emit(bountyEscrow, "PayoutSent").withArgs(bountyId, hunter.address, BOUNTY_WEI);
     });
 
     it("non-windowed bounty: start reverts at MAX_ACTIVE_EVALUATIONS and a slot frees when a round resolves", async function () {
@@ -1647,21 +1729,16 @@ describe("BountyEscrow", function () {
       expect(await bountyEscrow.activeEvaluations(bountyId)).to.equal(cap);
       expect((await bountyEscrow.pendingSubmissionIds(bountyId)).length).to.equal(cap);
 
-      // Prepare still works (no prepare cap); start is what is bounded
-      const { submissionId, ethMaxBudget } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-      expect(await bountyEscrow.nextAction(bountyId, submissionId)).to.equal("AWAIT_SLOT");
-      await expect(
-        startSubmission(bountyEscrow, hunter, bountyId, submissionId, ethMaxBudget)
-      ).to.be.revertedWith("evaluation slots full - retry later");
+      // A further submission is refused whole (nothing is recorded) while the slots are full
+      const submissionId = BigInt(cap);
+      await expect(submit(bountyEscrow, hunter, bountyId)).to.be.revertedWith("evaluation slots full - retry later");
+      expect(await bountyEscrow.submissionCount(bountyId)).to.equal(cap);
 
       // One junk round fails → its slot is free → the hunter starts
       await verdiktaAggregator.setEvaluation(started[0].aggId, FAILING_SCORES, JUST_CIDS, true);
       await bountyEscrow.finalizeSubmission(bountyId, started[0].submissionId);
       expect(await bountyEscrow.activeEvaluations(bountyId)).to.equal(cap - 1);
-      expect(await bountyEscrow.nextAction(bountyId, submissionId)).to.equal("START");
-      await expect(
-        startSubmission(bountyEscrow, hunter, bountyId, submissionId, ethMaxBudget)
-      ).to.emit(bountyEscrow, "WorkSubmitted");
+      await expect(submit(bountyEscrow, hunter, bountyId)).to.emit(bountyEscrow, "WorkSubmitted");
       expect(await bountyEscrow.activeEvaluations(bountyId)).to.equal(cap);
 
       // The hunter's round passes, but 255 lower-index rounds by another hunter are still in
@@ -1757,7 +1834,7 @@ describe("BountyEscrow", function () {
       await time.increaseTo(deadline);
 
       await expect(
-        bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+        startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
           value: ethMaxBudget,
         })
       ).to.be.revertedWith("deadline passed");
@@ -1769,7 +1846,7 @@ describe("BountyEscrow", function () {
 
       // And it can never be started afterwards either
       await expect(
-        bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+        startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
           value: ethMaxBudget,
         })
       ).to.be.revertedWith("bounty not open");
@@ -1784,7 +1861,7 @@ describe("BountyEscrow", function () {
 
       await time.setNextBlockTimestamp(deadline - 1);
       await expect(
-        bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+        startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
           value: ethMaxBudget,
         })
       ).to.emit(bountyEscrow, "WorkSubmitted");
@@ -2040,9 +2117,9 @@ describe("BountyEscrow", function () {
     it("Should reject finalization of non-pending submission", async function () {
       const { bountyEscrow, creator, hunter } =
         await loadFixture(deployBountyEscrowFixture);
-      const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
+      const { bountyId } = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
 
-      // Only prepared, not started
+      // Only prepared (in its creator window), not started
       const { submissionId } = await prepareDefaultSubmission(
         bountyEscrow, hunter, bountyId
       );
@@ -2105,10 +2182,8 @@ describe("BountyEscrow", function () {
       await bountyEscrow.finalizeSubmission(bountyId, sub1.submissionId);
       expect((await bountyEscrow.getBounty(bountyId)).status).to.equal(1); // Awarded
 
-      // A second hunter can no longer prepare against an awarded bounty
-      await expect(
-        prepareDefaultSubmission(bountyEscrow, hunter2, bountyId)
-      ).to.be.revertedWith("bounty not open");
+      // A second hunter can no longer submit against an awarded bounty
+      await expect(submit(bountyEscrow, hunter2, bountyId)).to.be.revertedWith("bounty not open");
     });
 
     // Regression: bounty 222 on Base deadlocked with two passing submissions and
@@ -2236,12 +2311,15 @@ describe("BountyEscrow", function () {
           .to.emit(bountyEscrow, "PayoutSent").withArgs(bountyId, other.address, BOUNTY_WEI);
       });
 
-      it("A prepared-but-unstarted earlier submission holds NO priority", async function () {
+      it("Windowed: a prepared-but-unstarted earlier submission holds NO priority", async function () {
         const { bountyEscrow, verdiktaAggregator, creator, hunter, other } =
           await loadFixture(deployBountyEscrowFixture);
-        const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
+        const { bountyId } = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
         await prepareDefaultSubmission(bountyEscrow, hunter, bountyId); // index 0, never started
-        const later = await submitFull(bountyEscrow, verdiktaAggregator, other, bountyId); // index 1
+        const p = await prepareDefaultSubmission(bountyEscrow, other, bountyId); // index 1
+        await time.increase(3601);
+        await startSubmission(bountyEscrow, other, bountyId, p.submissionId, { value: p.ethMaxBudget });
+        const later = { submissionId: p.submissionId, aggId: (await bountyEscrow.getSubmission(bountyId, p.submissionId)).verdiktaAggId };
         await verdiktaAggregator.setEvaluation(later.aggId, PASSING_SCORES, JUST_CIDS, true);
         await expect(bountyEscrow.finalizeSubmission(bountyId, later.submissionId))
           .to.emit(bountyEscrow, "PayoutSent").withArgs(bountyId, other.address, BOUNTY_WEI);
@@ -2561,9 +2639,8 @@ describe("BountyEscrow", function () {
       // Fund the grief contract so it can pay the ETH prepay (it accepts ETH while not rejecting).
       await other.sendTransaction({ to: griefAddr, value: ethers.parseEther("0.01") });
 
-      await grief.prepare(escrowAddr, bountyId, EVAL_CID, HUNTER_CID);
+      await grief.submit(escrowAddr, bountyId, EVAL_CID, HUNTER_CID);
       const subId = await grief.lastSubId();
-      await grief.start(escrowAddr, bountyId, subId);
       const aggId = (await bountyEscrow.getSubmission(bountyId, subId)).verdiktaAggId;
 
       // Now the hunter rejects all incoming ETH, and its round dies.
@@ -2696,9 +2773,9 @@ describe("BountyEscrow", function () {
     it("Should close regardless of how many unstarted submissions exist (no loop DoS)", async function () {
       const { bountyEscrow, creator, hunter, hunter2 } =
         await loadFixture(deployBountyEscrowFixture);
-      const { bountyId, deadline } = await createDefaultBounty(bountyEscrow, creator);
+      const { bountyId, deadline } = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
 
-      // Pile up many Prepared (never-started) submissions — the cheap spam that an
+      // Pile up many prepared (never-started) submissions on a windowed bounty — the cheap spam that an
       // unbounded loop in closeExpiredBounty would have let grow past the gas limit.
       for (let i = 0; i < 6; i++) {
         await prepareDefaultSubmission(bountyEscrow, i % 2 === 0 ? hunter : hunter2, bountyId);
@@ -2857,9 +2934,7 @@ describe("BountyEscrow", function () {
       await verdiktaAggregator.setEvaluation(aggId, PASSING_SCORES, JUST_CIDS, true);
       await bountyEscrow.finalizeSubmission(bountyId, submissionId);
 
-      await expect(
-        prepareDefaultSubmission(bountyEscrow, hunter2, bountyId)
-      ).to.be.revertedWith("bounty not open");
+      await expect(submit(bountyEscrow, hunter2, bountyId)).to.be.revertedWith("bounty not open");
     });
 
     it("Should accept direct ETH transfers via receive()", async function () {
@@ -2949,7 +3024,7 @@ describe("BountyEscrow", function () {
 
       // ...but starting should revert because sub1 already passed on Verdikta
       await expect(
-        bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, sub2Id, {
+        startSubmission(bountyEscrow, hunter2, bountyId, sub2Id, {
           value: ethMaxBudget,
         })
       ).to.be.revertedWith("another submission already passed - finalize it first");
@@ -3060,8 +3135,10 @@ describe("BountyEscrow", function () {
         targetHunter: hunter.address,
       });
 
+      await expect(submit(bountyEscrow, hunter2, bountyId)).to.be.revertedWith("bounty is targeted");
+      const windowed = await createDefaultBounty(bountyEscrow, creator, { targetHunter: hunter.address, windowSize: 3600 });
       await expect(
-        prepareDefaultSubmission(bountyEscrow, hunter2, bountyId)
+        prepareDefaultSubmission(bountyEscrow, hunter2, windowed.bountyId)
       ).to.be.revertedWith("bounty is targeted");
     });
 
@@ -3093,8 +3170,8 @@ describe("BountyEscrow", function () {
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
 
       // Both hunters can submit to an open bounty
-      await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-      await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
+      await submit(bountyEscrow, hunter, bountyId);
+      await submit(bountyEscrow, hunter2, bountyId);
 
       expect(await bountyEscrow.submissionCount(bountyId)).to.equal(2);
     });
@@ -3220,14 +3297,14 @@ describe("BountyEscrow", function () {
         expect(sub.creatorWindowEnd).to.equal(Number(sub.submittedAt) + WINDOW_SIZE);
       });
 
-      it("Should set status to Prepared for non-windowed bounties (unchanged behavior)", async function () {
+      it("Without a window a submission is in evaluation at once, with no creator window", async function () {
         const { bountyEscrow, creator, hunter } = await loadFixture(deployBountyEscrowFixture);
         const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
 
-        const { submissionId } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
+        await submit(bountyEscrow, hunter, bountyId);
 
-        const sub = await bountyEscrow.getSubmission(bountyId, submissionId);
-        expect(sub.status).to.equal(0); // Prepared
+        const sub = await bountyEscrow.getSubmission(bountyId, 0);
+        expect(sub.status).to.equal(1); // PendingVerdikta
         expect(sub.creatorWindowEnd).to.equal(0);
       });
     });
@@ -3323,10 +3400,11 @@ describe("BountyEscrow", function () {
 
       it("Should reject approval of non-PendingCreatorApproval submission", async function () {
         const { bountyEscrow, creator, hunter } = await loadFixture(deployBountyEscrowFixture);
-        // Non-windowed bounty — submissions start as Prepared
+        // Non-windowed bounty — a submission is in evaluation from the start
         const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
 
-        const { submissionId } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
+        await submit(bountyEscrow, hunter, bountyId);
+        const submissionId = 0;
 
         await expect(
           bountyEscrow.connect(creator).creatorApproveSubmission(bountyId, submissionId)
@@ -3359,7 +3437,7 @@ describe("BountyEscrow", function () {
 
         // Can't start during window
         await expect(
-          bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+          startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
             value: ethMaxBudget,
           })
         ).to.be.revertedWith("creator window still open");
@@ -3369,7 +3447,7 @@ describe("BountyEscrow", function () {
 
         // Now can start
         await expect(
-          bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+          startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
             value: ethMaxBudget,
           })
         ).to.emit(bountyEscrow, "WorkSubmitted");
@@ -3387,7 +3465,7 @@ describe("BountyEscrow", function () {
           await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
 
         await time.increase(WINDOW_SIZE + 1);
-        const startTx = await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+        const startTx = await startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
           value: ethMaxBudget,
         });
         const startReceipt = await startTx.wait();
@@ -3423,7 +3501,7 @@ describe("BountyEscrow", function () {
           await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
 
         await time.increase(WINDOW_SIZE + 1);
-        const startTx = await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+        const startTx = await startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
           value: ethMaxBudget,
         });
         const startReceipt = await startTx.wait();
@@ -3456,7 +3534,7 @@ describe("BountyEscrow", function () {
 
         // 'other' funds and starts arbitration (attaches the ETH prepay) — should succeed
         await expect(
-          bountyEscrow.connect(other).startPreparedSubmission(bountyId, submissionId, {
+          startSubmission(bountyEscrow, other, bountyId, submissionId, {
             value: ethMaxBudget,
           })
         ).to.emit(bountyEscrow, "WorkSubmitted");
@@ -3477,7 +3555,7 @@ describe("BountyEscrow", function () {
         await time.increase(WINDOW_SIZE + 1);
         expect(await bountyEscrow.nextAction(bountyId, sub1.submissionId)).to.equal("DEAD");
         await expect(
-          bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, sub1.submissionId, { value: sub1.ethMaxBudget })
+          startSubmission(bountyEscrow, hunter2, bountyId, sub1.submissionId, { value: sub1.ethMaxBudget })
         ).to.be.revertedWith("bounty not open");
         // ...and nothing further can be prepared
         await expect(prepareDefaultSubmission(bountyEscrow, hunter2, bountyId)).to.be.revertedWith("bounty not open");
@@ -3513,7 +3591,7 @@ describe("BountyEscrow", function () {
         // Sub 0 submitted, window expires, goes to arbitration
         const sub0 = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
         await time.increase(WINDOW_SIZE + 1);
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, sub0.submissionId, {
+        await startSubmission(bountyEscrow, hunter, bountyId, sub0.submissionId, {
           value: sub0.ethMaxBudget,
         });
 
@@ -3534,7 +3612,7 @@ describe("BountyEscrow", function () {
         // Sub 0: goes to arbitration and fails
         const sub0 = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
         await time.increase(WINDOW_SIZE + 1);
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, sub0.submissionId, {
+        await startSubmission(bountyEscrow, hunter, bountyId, sub0.submissionId, {
           value: sub0.ethMaxBudget,
         });
 
@@ -3563,10 +3641,10 @@ describe("BountyEscrow", function () {
         await time.increase(WINDOW_SIZE + 1);
 
         // Both go to arbitration
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, sub0.submissionId, {
+        await startSubmission(bountyEscrow, hunter, bountyId, sub0.submissionId, {
           value: sub0.ethMaxBudget,
         });
-        await bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, sub1.submissionId, {
+        await startSubmission(bountyEscrow, hunter2, bountyId, sub1.submissionId, {
           value: sub1.ethMaxBudget,
         });
 
@@ -3604,10 +3682,10 @@ describe("BountyEscrow", function () {
         const sub0 = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
         const sub1 = await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
         await time.increase(WINDOW_SIZE + 1);
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, sub0.submissionId, {
+        await startSubmission(bountyEscrow, hunter, bountyId, sub0.submissionId, {
           value: sub0.ethMaxBudget,
         });
-        await bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, sub1.submissionId, {
+        await startSubmission(bountyEscrow, hunter2, bountyId, sub1.submissionId, {
           value: sub1.ethMaxBudget,
         });
         const sub0Data = await bountyEscrow.getSubmission(bountyId, sub0.submissionId);
@@ -3637,10 +3715,10 @@ describe("BountyEscrow", function () {
         const sub0 = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
         const sub1 = await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
         await time.increase(WINDOW_SIZE + 1);
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, sub0.submissionId, {
+        await startSubmission(bountyEscrow, hunter, bountyId, sub0.submissionId, {
           value: sub0.ethMaxBudget,
         });
-        await bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, sub1.submissionId, {
+        await startSubmission(bountyEscrow, hunter2, bountyId, sub1.submissionId, {
           value: sub1.ethMaxBudget,
         });
         const sub1Data = await bountyEscrow.getSubmission(bountyId, sub1.submissionId);
@@ -3749,7 +3827,7 @@ describe("BountyEscrow", function () {
 
         // Creator ignores both. v2's window ends; hunter appeals v2 only.
         await time.increase(WINDOW_SIZE + 1);
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, v2.submissionId, {
+        await startSubmission(bountyEscrow, hunter, bountyId, v2.submissionId, {
           value: v2.ethMaxBudget,
         });
         const aggId = (await bountyEscrow.getSubmission(bountyId, v2.submissionId)).verdiktaAggId;
@@ -3778,7 +3856,7 @@ describe("BountyEscrow", function () {
         });
         await time.increase(WINDOW_SIZE + 1);
         for (const v of [v1, v2]) {
-          await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, v.submissionId, {
+          await startSubmission(bountyEscrow, hunter, bountyId, v.submissionId, {
             value: v.ethMaxBudget,
           });
         }
@@ -3805,7 +3883,7 @@ describe("BountyEscrow", function () {
         });
         const v1 = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
         await time.increase(WINDOW_SIZE + 1);
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, v1.submissionId, {
+        await startSubmission(bountyEscrow, hunter, bountyId, v1.submissionId, {
           value: v1.ethMaxBudget,
         });
         const agg1 = (await bountyEscrow.getSubmission(bountyId, v1.submissionId)).verdiktaAggId;
@@ -3835,7 +3913,7 @@ describe("BountyEscrow", function () {
         });
         const v1 = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
         await time.increase(WINDOW_SIZE + 1);
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, v1.submissionId, {
+        await startSubmission(bountyEscrow, hunter, bountyId, v1.submissionId, {
           value: v1.ethMaxBudget,
         });
         const v2 = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId, { hunterCid: mkCid("QmV2") });
@@ -3852,7 +3930,7 @@ describe("BountyEscrow", function () {
         });
         const v1 = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
         await time.increase(WINDOW_SIZE + 1);
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, v1.submissionId, {
+        await startSubmission(bountyEscrow, hunter, bountyId, v1.submissionId, {
           value: v1.ethMaxBudget,
         });
         const agg1 = (await bountyEscrow.getSubmission(bountyId, v1.submissionId)).verdiktaAggId;
@@ -3875,7 +3953,7 @@ describe("BountyEscrow", function () {
         const v2 = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId, { hunterCid: mkCid("QmV2") });
         await time.increase(WINDOW_SIZE + 1);
         for (const v of [v1, v2]) {
-          await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, v.submissionId, {
+          await startSubmission(bountyEscrow, hunter, bountyId, v.submissionId, {
             value: v.ethMaxBudget,
           });
         }
@@ -3910,7 +3988,7 @@ describe("BountyEscrow", function () {
 
         const sub1 = await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
         await time.increase(WINDOW_SIZE + 1);
-        await bountyEscrow.connect(hunter2).startPreparedSubmission(bountyId, sub1.submissionId, {
+        await startSubmission(bountyEscrow, hunter2, bountyId, sub1.submissionId, {
           value: sub1.ethMaxBudget,
         });
         const aggId = (await bountyEscrow.getSubmission(bountyId, sub1.submissionId)).verdiktaAggId;
@@ -3972,7 +4050,7 @@ describe("BountyEscrow", function () {
 
         // Window expires, start arbitration
         await time.increase(WINDOW_SIZE + 1);
-        await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+        await startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
           value: ethMaxBudget,
         });
 
@@ -4026,7 +4104,7 @@ describe("BountyEscrow", function () {
         // Still inside the window: hunter locked out
         await time.setNextBlockTimestamp(deadline - 2);
         await expect(
-          bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+          startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
             value: ethMaxBudget,
           })
         ).to.be.revertedWith("creator window still open");
@@ -4034,7 +4112,7 @@ describe("BountyEscrow", function () {
         // Window over, deadline not yet reached: start succeeds
         await time.setNextBlockTimestamp(deadline - 1);
         await expect(
-          bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+          startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
             value: ethMaxBudget,
           })
         ).to.emit(bountyEscrow, "WorkSubmitted");
@@ -4058,7 +4136,7 @@ describe("BountyEscrow", function () {
         // Neither the hunter nor a third party can start it now
         for (const signer of [hunter, other]) {
           await expect(
-            bountyEscrow.connect(signer).startPreparedSubmission(bountyId, submissionId, {
+            startSubmission(bountyEscrow, signer, bountyId, submissionId, {
               value: ethMaxBudget,
             })
           ).to.be.revertedWith("deadline passed");
@@ -4133,7 +4211,7 @@ describe("BountyEscrow", function () {
         await time.increase(WINDOW_SIZE + 1);
 
         // Hunter starts arbitration (attaches the ETH prepay)
-        const startTx = await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, {
+        const startTx = await startSubmission(bountyEscrow, hunter, bountyId, submissionId, {
           value: ethMaxBudget,
         });
         const startReceipt = await startTx.wait();
@@ -4310,9 +4388,9 @@ describe("BountyEscrow", function () {
       const { bountyEscrow, verdiktaAggregator, creator, hunter, hunter2, other } =
         await loadFixture(deployBountyEscrowFixture);
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
-      await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-      await prepareDefaultSubmission(bountyEscrow, hunter2, bountyId);
-      await prepareDefaultSubmission(bountyEscrow, other, bountyId);
+      await submit(bountyEscrow, hunter, bountyId);
+      await submit(bountyEscrow, hunter2, bountyId);
+      await submit(bountyEscrow, other, bountyId);
       const p0 = await bountyEscrow.getSubmissionsPage(bountyId, 0, 2);
       expect(p0.length).to.equal(2);
       expect(p0[0].hunter).to.equal(hunter.address);
@@ -4350,9 +4428,8 @@ describe("BountyEscrow", function () {
       const escrowAddr = await bountyEscrow.getAddress();
       const [funder] = await ethers.getSigners();
       await funder.sendTransaction({ to: await r.getAddress(), value: ethers.parseEther("0.01") });
-      await r.prepare(escrowAddr, bountyId, EVAL_CID, mkCid("reenter"));
+      await r.submit(escrowAddr, bountyId, EVAL_CID, mkCid("reenter"));
       const subId = await r.lastSubId();
-      await r.start(escrowAddr, bountyId, subId);
       await r.setAttack(escrowAddr, attackData(subId));
       const sub = await bountyEscrow.getSubmission(bountyId, subId);
       await verdiktaAggregator.setEvaluation(sub.verdiktaAggId, PASSING_SCORES, JUST_CIDS, true);
@@ -4401,9 +4478,8 @@ describe("BountyEscrow", function () {
       const grief = await Grief.deploy();
       const escrowAddr = await bountyEscrow.getAddress();
       await other.sendTransaction({ to: await grief.getAddress(), value: ethers.parseEther("0.01") });
-      await grief.prepare(escrowAddr, bountyId, EVAL_CID, mkCid("grief"));
+      await grief.submit(escrowAddr, bountyId, EVAL_CID, mkCid("grief"));
       const subId = await grief.lastSubId();
-      await grief.start(escrowAddr, bountyId, subId);
       await grief.setRejecting(true);
       const sub = await bountyEscrow.getSubmission(bountyId, subId);
       await verdiktaAggregator.setEvaluation(sub.verdiktaAggId, PASSING_SCORES, JUST_CIDS, true);
@@ -4429,24 +4505,28 @@ describe("BountyEscrow", function () {
       expect(await bountyEscrow.nextAction(bountyId, submissionId)).to.equal("DONE");
     });
 
-    it("'bad budget': a zero aggregator quote is refused at prepare and start (create refuses the fee first)", async function () {
+    it("'bad budget': a zero aggregator quote is refused at submit, prepare and start (create refuses the fee first)", async function () {
       const { bountyEscrow, verdiktaAggregator, creator, hunter } = await loadFixture(deployBountyEscrowFixture);
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
-      const { submissionId } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
+      const windowed = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
+      const { submissionId } = await prepareDefaultSubmission(bountyEscrow, hunter, windowed.bountyId);
+      await time.increase(3601);
       // The real formula quotes 0 only for a zero fee: a ceiling of 0 clamps every request to it
       const ceiling = await verdiktaAggregator.maxOracleFee();
       await verdiktaAggregator.setMaxOracleFee(0);
       await expect(createDefaultBounty(bountyEscrow, creator)).to.be.revertedWith("oracle fee above ceiling");
-      await expect(prepareDefaultSubmission(bountyEscrow, hunter, bountyId)).to.be.revertedWith("bad budget");
+      await expect(submit(bountyEscrow, hunter, bountyId, { value: 0 })).to.be.revertedWith("bad budget");
+      await expect(prepareDefaultSubmission(bountyEscrow, hunter, windowed.bountyId)).to.be.revertedWith("bad budget");
       expect(await bountyEscrow.requiredPrepay(bountyId)).to.equal(0);
       await expect(
-        bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: 0 })
+        startSubmission(bountyEscrow, hunter, windowed.bountyId, submissionId, { value: 0 })
       ).to.be.revertedWith("bad budget");
-      // Quote restored → the prepared submission is not stranded
+      // Quote restored → the prepared submission is not stranded, and a new one is taken
       await verdiktaAggregator.setMaxOracleFee(ceiling);
       await expect(
-        bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: await bountyEscrow.requiredPrepay(bountyId) })
+        startSubmission(bountyEscrow, hunter, windowed.bountyId, submissionId, { value: await bountyEscrow.requiredPrepay(windowed.bountyId) })
       ).to.emit(bountyEscrow, "WorkSubmitted");
+      await expect(submit(bountyEscrow, hunter, bountyId)).to.emit(bountyEscrow, "WorkSubmitted");
     });
 
     it("createBounty: 'no arbiter payment' (checked before the ETH-amount rule)", async function () {
@@ -4462,7 +4542,7 @@ describe("BountyEscrow", function () {
       const { bountyEscrow, verdiktaAggregator, owner, hunter, other } = await loadFixture(deployBountyEscrowFixture);
       // A wallet created by the escrow rejects strangers, and is already bound
       const { bountyId } = await createDefaultBounty(bountyEscrow, owner);
-      const { evalWallet } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
+      const { evalWallet } = await submitFull(bountyEscrow, verdiktaAggregator, hunter, bountyId);
       const w = await ethers.getContractAt("EvaluationWallet", evalWallet);
       expect(await w.verdikta()).to.equal(await verdiktaAggregator.getAddress());
       const req = ["", ALPHA, MAX_ORACLE_FEE, 0, EST_BASE_COST, MAX_FEE_SCALING, CLASS_ID, false, JURY, 0];
@@ -4497,7 +4577,7 @@ describe("BountyEscrow", function () {
         // Hunter's start is submitted FIRST (higher gas price too), creator's approve second
         // Explicit gas limits: a failing estimate would otherwise default to the block gas
         // limit and crowd the second tx out of the block.
-        const startTx = await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: ethMaxBudget, gasPrice: 20_000_000_000n, gasLimit: 700_000 });
+        const startTx = await startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: ethMaxBudget, gasPrice: 20_000_000_000n, gasLimit: 700_000 });
         const approveTx = await bountyEscrow.connect(creator).creatorApproveSubmission(bountyId, submissionId, { gasPrice: 10_000_000_000n, gasLimit: 300_000 });
         await network.provider.send("evm_mine", []);
         const startRc = await ethers.provider.getTransactionReceipt(startTx.hash);
@@ -4518,17 +4598,24 @@ describe("BountyEscrow", function () {
       const deadline = (await time.latest()) + 86400;
       const cRc = await (await bountyEscrow.connect(creator).createBounty(bountyParams({}, deadline), { value: BOUNTY_WEI })).wait();
       const bountyId = cRc.logs.find((l) => l.fragment && l.fragment.name === "BountyCreated").args.bountyId;
-      const pTx = await bountyEscrow.connect(hunter).prepareSubmission(bountyId, EVAL_CID, HUNTER_CID);
+      // the windowed pair (prepare, then start once the window has expired), on a bounty of its own
+      const windowed = await createDefaultBounty(bountyEscrow, creator, { windowSize: 3600 });
+      const pTx = await bountyEscrow.connect(hunter).prepareSubmission(windowed.bountyId, EVAL_CID, HUNTER_CID);
       const pRc = await pTx.wait();
-      const submissionId = pRc.logs.find((l) => l.fragment && l.fragment.name === "SubmissionPrepared").args.submissionId;
-      const sRc = await (await bountyEscrow.connect(hunter).startPreparedSubmission(bountyId, submissionId, { value: await bountyEscrow.requiredPrepay(bountyId) })).wait();
-      const aggId = sRc.logs.find((l) => l.fragment && l.fragment.name === "WorkSubmitted").args[2];
+      const windowedId = pRc.logs.find((l) => l.fragment && l.fragment.name === "SubmissionPrepared").args.submissionId;
+      await time.increase(3601);
+      const sRc = await (await startSubmission(bountyEscrow, hunter, windowed.bountyId, windowedId, { value: await bountyEscrow.requiredPrepay(windowed.bountyId) })).wait();
+      // the one call a bounty without a window takes
+      const oRc = await (await submit(bountyEscrow, hunter, bountyId)).wait();
+      const submissionId = 0n;
+      const aggId = oRc.logs.find((l) => l.fragment && l.fragment.name === "WorkSubmitted").args[2];
       await verdiktaAggregator.setEvaluation(aggId, PASSING_SCORES, JUST_CIDS, true);
       const fRc = await (await bountyEscrow.finalizeSubmission(bountyId, submissionId)).wait();
       // Measured 2026-11-23 on the v2 mock (Q-of-N reads every counted score; prepare binds the
       // wallet to the bounty's aggregator): see the console line. Ceilings leave ~15% headroom; a
       // regression past them fails the suite.
-      console.log(`      gas: create ${cRc.gasUsed}, prepare ${pRc.gasUsed}, start ${sRc.gasUsed}, finalize ${fRc.gasUsed}`);
+      console.log(`      gas: create ${cRc.gasUsed}, prepare ${pRc.gasUsed}, start ${sRc.gasUsed}, submitAndStart ${oRc.gasUsed}, finalize ${fRc.gasUsed}`);
+      expect(oRc.gasUsed).to.be.lessThan(GAS_CEILING.submit);   // measured 939,771 on 2026-12-08
       expect(cRc.gasUsed).to.be.lessThan(GAS_CEILING.create);
       expect(pRc.gasUsed).to.be.lessThan(GAS_CEILING.prepare);
       expect(sRc.gasUsed).to.be.lessThan(GAS_CEILING.start);

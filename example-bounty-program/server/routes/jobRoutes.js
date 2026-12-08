@@ -640,6 +640,39 @@ async function startGasGuidance(data, value, from) {
   }
 }
 
+/**
+ * A bounty WITHOUT a creator window takes a submission in one call: submitAndStart(bountyId,
+ * evaluationCid, hunterCid) with startValue(bountyId) attached records the submission and starts
+ * its round together, so a submission's index is also its place in the start order and nobody can
+ * hold an early index (payout priority) without paying for a round. prepareSubmission reverts
+ * there ("no window - use submitAndStart"); it is the first of a WINDOWED bounty's two calls.
+ * Whether the bounty has a window is read from the chain, and from the stored job only when the
+ * read fails. Returns null for a windowed bounty, else { data, value, gas }; throws
+ * START_VALUE_UNREADABLE when the value to attach cannot be read.
+ */
+const SUBMIT_AND_START_SIG = 'function submitAndStart(uint256 bountyId, string evaluationCid, string hunterCid) payable returns (uint256 submissionId)';
+const submitAndStartIface = new ethers.Interface([SUBMIT_AND_START_SIG]);
+async function oneCallSubmission(job, onChainBountyId, hunterCid, from) {
+  let windowSize;
+  try {
+    windowSize = Number((await getContractService().contract.getBounty(onChainBountyId)).creatorAssessmentWindowSize);
+  } catch (err) {
+    windowSize = Number(job.creatorAssessmentWindowSize || 0);
+  }
+  if (windowSize > 0) return null;
+  let value;
+  try {
+    value = (await getContractService().contract.startValue(onChainBountyId)).toString();
+  } catch (err) {
+    const e = new Error('Could not read startValue(bountyId) from the escrow (the prepay plus the hunter bond); retry shortly');
+    e.code = 'START_VALUE_UNREADABLE'; e.details = err.message;
+    throw e;
+  }
+  const data = submitAndStartIface.encodeFunctionData('submitAndStart', [onChainBountyId, job.evaluationCid, hunterCid]);
+  const gas = await startGasGuidance(data, value, from);
+  return { data, value, gas };
+}
+
 async function resolveGasGuidance(data, from, { fallbackLimit = RESOLVE_GAS_LIMIT_FALLBACK } = {}) {
   try {
     return await getContractService().estimateResolveGas({ data, from }, { fallbackLimit });
@@ -1365,7 +1398,7 @@ router.get('/admin/stuck', async (req, res) => {
               stuckInfo.verdiktaAggId = chainSub.verdiktaAggId;
 
               if (stuckInfo.onChainStatus === 'Prepared') {
-                stuckInfo.issue = 'Never started - startPreparedSubmission not called';
+                stuckInfo.issue = 'Never started - startPreparedSubmission not called (windowed bounty, window expired)';
                 stuckInfo.canTimeout = false;
               } else if (stuckInfo.onChainStatus === 'PendingVerdikta') {
                 const gate = await cs.getCloseFailedEligibility(onChainBountyId, sub.submissionId);
@@ -2226,6 +2259,43 @@ router.post('/:jobId/submit/prepare', async (req, res) => {
     // differently-malformed archive and every arbiter aborted).
     const archiveGate = await gateHunterArchive(res, hunterCid, 'submit/prepare');
     if (!archiveGate) return;
+
+    // No creator window: the submission and its start are ONE payable call (submitAndStart).
+    let oneCall;
+    try {
+      oneCall = await oneCallSubmission(job, onChainBountyId, hunterCid, hunter);
+    } catch (svErr) {
+      return res.status(503).json({ success: false, error: svErr.message, code: svErr.code || 'START_VALUE_UNREADABLE', details: svErr.details });
+    }
+    if (oneCall) {
+      logger.info('[submit/prepare] encoded submitAndStart', { jobId, onChainBountyId, hunter });
+      return res.json({
+        success: true,
+        method: 'submitAndStart',
+        transaction: {
+          to: contractAddress,
+          data: oneCall.data,
+          value: oneCall.value,
+          chainId: config.chainId,
+          gasLimit: oneCall.gas.gasLimit
+        },
+        gasEstimate: { source: oneCall.gas.source, estimatedGas: oneCall.gas.estimatedGas, ...(oneCall.gas.reason ? { reason: oneCall.gas.reason } : {}) },
+        info: {
+          bountyId: onChainBountyId,
+          evaluationCid,
+          hunterCid,
+          valueWei: oneCall.value,
+          oracleSettings: jobOracleSettings(job)
+        },
+        archiveShape: archiveGate.archiveShape,
+        ...(archiveGate.warnings.length ? { warnings: archiveGate.warnings } : {}),
+        ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+        ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are not arguments of the call; the bounty creator set the oracle settings at createBounty.' } : {}),
+        event: submissionPreparedEvent,
+        note: 'This bounty has no creator window, so the submission is recorded and its evaluation started in ONE payable transaction (submitAndStart). Attach transaction.value exactly: the live startValue(bountyId), which is the round\'s prepay (the unspent part is refunded when the round resolves) plus the hunter bond. prepareSubmission reverts on this bounty, and there is no separate start step.',
+        nextStep: 'After the tx confirms, parse SubmissionPrepared (match by `event.topic0`, decode with `event.abi`) for submissionId and evalWallet; the round is already running (status PendingVerdikta). Then POST /api/jobs/:id/submissions/confirm, and follow GET /api/jobs/:id/submissions/:submissionId/diagnose until FINALIZE. Do NOT call /submissions/:submissionId/start.'
+      });
+    }
 
     const iface = new ethers.Interface([
       'function prepareSubmission(uint256 bountyId, string evaluationCid, string hunterCid) returns (uint256 submissionId, address evalWallet, uint256 ethMaxBudget)'
@@ -5828,6 +5898,7 @@ router.post('/:jobId/submissions/confirm', async (req, res) => {
 const BUNDLE_ESCROW_ABI = [
   "function prepareSubmission(uint256 bountyId, string evaluationCid, string hunterCid) returns (uint256 submissionId, address evalWallet, uint256 ethMaxBudget)",
   "function startPreparedSubmission(uint256 bountyId, uint256 submissionId) payable",
+  "function submitAndStart(uint256 bountyId, string evaluationCid, string hunterCid) payable returns (uint256 submissionId)",
   "function finalizeSubmission(uint256 bountyId, uint256 submissionId)",
   "function creatorApproveSubmission(uint256 bountyId, uint256 submissionId)",
   SUBMISSION_PREPARED_ABI
@@ -6035,6 +6106,80 @@ router.post('/:jobId/submit/bundle', limitPins, async (req, res) => {
     // submission to this bounty.
     const bountyOracle = jobOracleSettings(job);
     const maxOracleFeeWei = BigInt(bountyOracle.maxOracleFee);
+
+    // No creator window: one payable call records the submission and starts its round.
+    let oneCall;
+    try {
+      oneCall = await oneCallSubmission(job, bountyIdNum, hunterCid, hunterAddress);
+    } catch (svErr) {
+      return res.status(503).json({ success: false, error: svErr.message, code: svErr.code || 'START_VALUE_UNREADABLE', details: svErr.details });
+    }
+    if (oneCall) {
+      return res.json({
+        success: true,
+        hunterCid,
+        hunterCidVerified,
+        archiveShape: archiveGate.archiveShape,
+        ...(archiveGate.warnings.length ? { warnings: archiveGate.warnings } : {}),
+        ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+        oracleSettings: bountyOracle,
+        ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are not arguments of the call; the bounty creator set the oracle settings at createBounty. They were not forwarded.' } : {}),
+        transactions: [
+          {
+            step: 1,
+            name: 'submitAndStart',
+            description: 'Records the submission and starts its oracle round in one payable transaction. The value is the live startValue(bountyId): the round\'s prepay (the unspent part is refunded when the round resolves) plus the hunter bond. Parse SubmissionPrepared from the receipt for submissionId and evalWallet.',
+            to: escrowAddress,
+            data: oneCall.data,
+            value: oneCall.value,
+            chainId,
+            gasLimit: Number(oneCall.gas.gasLimit)
+          }
+        ],
+        gasEstimate: { source: oneCall.gas.source, estimatedGas: oneCall.gas.estimatedGas, ...(oneCall.gas.reason ? { reason: oneCall.gas.reason } : {}) },
+        roundSteps: {
+          description: 'After step 1 the round must be drawn (drawJury, from two blocks on; twice for a beacon bounty) and later promoted. Anyone may send each step and the server\'s keeper usually does; POST /api/jobs/:id/submissions/:submissionId/round-step returns the one that succeeds now.',
+          endpoint: `POST /api/jobs/${jobId}/submissions/{SUBMISSION_ID}/round-step`
+        },
+        postEvaluation: {
+          step: 2,
+          name: 'finalizeSubmission',
+          description: 'Call after oracle completes to claim reward (if passed) or close submission (if failed). Replace {SUBMISSION_ID}.',
+          to: escrowAddress,
+          data: null,
+          dataTemplate: 'finalizeSubmission({BOUNTY_ID}, {SUBMISSION_ID})',
+          value: '0',
+          chainId,
+          gasLimit: Number(RESOLVE_GAS_LIMIT_FALLBACK),
+          note: 'Only call after GET /api/jobs/:id/submissions/:submissionId/diagnose shows the round has a result. A pass is paid and returns the bond; a soft fail lets you re-run (POST .../rerun, within 2 hours; keeps your place and bond); a hard fail forfeits the bond to the creator.'
+        },
+        contracts: { escrow: escrowAddress },
+        requirements: {
+          ethForGas: '~0.005 ETH (estimate)',
+          ethForOracle: 'step 1 carries startValue(bountyId) as msg.value: the round\'s prepay, of which the unspent part is refunded when the round resolves, plus the hunter bond, returned unless a hard fail forfeits it'
+        },
+        event: submissionPreparedEvent,
+        abis: {
+          SubmissionPrepared: SUBMISSION_PREPARED_ABI,
+          submitAndStart: SUBMIT_AND_START_SIG,
+          finalizeSubmission: 'function finalizeSubmission(uint256 bountyId, uint256 submissionId)',
+          drawJury: 'function drawJury(uint256 bountyId, uint256 submissionId)',
+          closeFailedRound: 'function closeFailedRound(uint256 bountyId, uint256 submissionId)',
+          rerunSubmission: 'function rerunSubmission(uint256 bountyId, uint256 submissionId) payable',
+          expireRerun: 'function expireRerun(uint256 bountyId, uint256 submissionId)'
+        },
+        nextStep: `POST /api/jobs/${jobId}/submit/bundle/complete with { "txHash": "0x..." } after broadcasting step 1 (it returns the submissionId and the exact finalize calldata)`,
+        tips: [
+          'This bounty has no creator window: ONE transaction (submitAndStart) submits and starts. prepareSubmission reverts on it and there is no separate start step.',
+          'Send transaction.value exactly as given: the call reverts "wrong eth amount" otherwise. It is read live; if the transaction reverts on the amount, request the bundle again.',
+          'A submission\'s index is its place in the payout order, and it is taken only by this paid call: nobody can reserve an earlier place without starting a round.',
+          `Confirm the submission with POST /api/jobs/${jobId}/submissions/confirm after step 1`,
+          `Poll GET /api/jobs/${jobId}/submissions until evaluation completes, then execute step 2`,
+          'Step 2 (finalizeSubmission) is REQUIRED — oracle completion does NOT trigger payment automatically',
+          'There is NO LINK approval step.'
+        ]
+      });
+    }
 
     // Step 1: prepareSubmission calldata (3 args — the contract reads the bounty's
     // oracle settings itself and forwards an empty addendum).
@@ -6303,8 +6448,11 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
     // creator approves or the window expires. Detect that here so we don't hand back
     // step-2 start calldata that's guaranteed to revert (the reported failure mode).
     let windowHold = null;
+    let alreadyStarted = false;
     try {
       const chainSub = await cs.contract.getSubmission(bountyIdNum, submissionId);
+      // a submitAndStart receipt (bounty without a window), or a start that has since been sent
+      alreadyStarted = Number(chainSub.status) !== 5 && Number(chainSub.status) !== 0;
       if (Number(chainSub.status) === 5) {
         const windowEnd = Number(chainSub.creatorWindowEnd) || 0;
         const nowSec = Math.floor(Date.now() / 1000);
@@ -6371,6 +6519,38 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
           `Register the submission now: POST /api/jobs/${jobId}/submissions/confirm`,
           `Poll GET /api/jobs/${jobId}/submissions — when submission #${Number(submissionId)} leaves PENDING_CREATOR_APPROVAL, the creator either approved (done) or the window expired (then broadcast pendingCreatorApproval.deferredStart).`,
           'The creator can approve + pay directly with pendingCreatorApproval.creatorApprove (creator wallet only).'
+        ]
+      });
+    }
+
+    if (alreadyStarted) {
+      return res.json({
+        success: true,
+        started: true,
+        parsed: {
+          submissionId: Number(submissionId),
+          evalWallet,
+          ethMaxBudget: ethMaxBudget.toString(),
+          ethMaxBudgetFormatted: ethers.formatEther(ethMaxBudget) + ' ETH'
+        },
+        // Nothing to start: submitAndStart did both (a bounty without a creator window), or the
+        // start has been sent already. startPreparedSubmission would revert.
+        transactions: [],
+        postEvaluation: {
+          step: 2,
+          name: 'finalizeSubmission',
+          description: `Finalize submission #${Number(submissionId)} after oracle completes`,
+          to: escrowAddress,
+          data: finalizeData,
+          value: '0',
+          chainId,
+          gasLimit: Number(RESOLVE_GAS_LIMIT_FALLBACK)
+        },
+        confirm: confirmBlock,
+        tips: [
+          `Submission #${Number(submissionId)} is already started: there is no start transaction to send.`,
+          `Register it for API tracking: POST /api/jobs/${jobId}/submissions/confirm`,
+          `Poll GET /api/jobs/${jobId}/submissions until status is EVALUATED_PASSED or EVALUATED_FAILED, then execute postEvaluation (finalize) to claim the reward or close the submission`
         ]
       });
     }

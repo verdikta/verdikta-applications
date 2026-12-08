@@ -198,7 +198,7 @@ export async function verifyDeployment(network, provider, docs) {
   return d.address;
 }
 
-export const DOCUMENTED_FUNCTIONS = Object.freeze(['createBounty', 'prepareSubmission', 'requiredPrepay', 'startValue']);
+export const DOCUMENTED_FUNCTIONS = Object.freeze(['createBounty', 'prepareSubmission', 'submitAndStart', 'requiredPrepay', 'startValue']);
 
 export function verifyCreatedBounty(bounty, expected, creator) {
   if (getAddress(bounty.creator) !== getAddress(creator)) throw new Error('Created bounty creator mismatch');

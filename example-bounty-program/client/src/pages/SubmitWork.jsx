@@ -444,24 +444,28 @@ function SubmitWork({ walletState }) {
         throw new Error('Evaluation CID not found in job data. The bounty may not have been properly created.');
       }
 
-      // STEP 2: Prepare submission on-chain (deploys EvaluationWallet)
-      // prepareSubmission(bountyId, evaluationCid, hunterCid) — the oracle request
-      // settings were chosen by the bounty creator at createBounty and are applied by
-      // the contract; the narrative is already inside the hunter package
-      // (primary_query.json), it is NOT an on-chain addendum any more.
-      setLoadingMessage('Preparing submission on blockchain...');
-      const { submissionId, evalWallet, ethMaxBudget } = await contractService.prepareSubmission(
-        onChainId,           // Use on-chain ID, not URL parameter
-        evaluationCid,       // Evaluation package CID (must match bounty's stored evaluationCid)
-        hunterCid            // Hunter's work product CID (bare CID, 46-100 alphanumeric chars)
-      );
+      // STEP 2: on-chain. Without a creator window this is ONE transaction: submitAndStart records
+      // the submission and starts its first round, with msg.value = startValue (the round prepay +
+      // the hunter bond), read live by contractService. With a window it is prepareSubmission, and
+      // the start comes after the window (see the windowed branch below). The oracle request
+      // settings were chosen by the bounty creator at createBounty; the narrative is inside the
+      // hunter package (primary_query.json), not an on-chain addendum.
+      let evalResult = null;
+      let submissionId, evalWallet, ethMaxBudget;
+      if (isWindowed) {
+        setLoadingMessage('Preparing submission on blockchain...');
+        ({ submissionId, evalWallet, ethMaxBudget } = await contractService.prepareSubmission(
+          onChainId,           // Use on-chain ID, not URL parameter
+          evaluationCid,       // Evaluation package CID (must match bounty's stored evaluationCid)
+          hunterCid            // Hunter's work product CID (bare CID, 46-100 alphanumeric chars)
+        ));
+      } else {
+        setLoadingMessage(`Submitting and starting AI evaluation (attaching ${startCostText})...`);
+        evalResult = await contractService.submitAndStart(onChainId, evaluationCid, hunterCid);
+        ({ submissionId, evalWallet, ethMaxBudget } = evalResult);
+      }
 
-      console.log('✅ Submission prepared:', {
-        submissionId,
-        evalWallet,
-        ethMaxBudget,
-        ethMaxBudgetFormatted: `${Number(ethMaxBudget) / 1e18} ETH`
-      });
+      console.log('✅ Submission on chain:', { submissionId, evalWallet, ethMaxBudget, started: !isWindowed });
 
       // STEP 2.5: Confirm submission in backend (now that we have the on-chain submissionId)
       // This creates the backend record with the correct ID, preventing orphaned submissions
@@ -525,15 +529,6 @@ function SubmitWork({ walletState }) {
         setShowCIDDialog(true);
         return;
       }
-
-      // STEP 3: Start the evaluation's first round, funding it with ETH: msg.value = startValue
-      // (the round prepay + the hunter bond), read live by contractService. No ERC20 approval;
-      // the unspent prepay comes back to the hunter, and the bond unless a hard fail forfeits it.
-      // hunterCid was already stored in prepareSubmission, no need to pass again
-      setLoadingMessage(`Starting AI evaluation (attaching ${startCostText})...`);
-      console.log('🔄 Starting evaluation for bountyId:', onChainId, 'submissionId:', submissionId);
-      const evalResult = await contractService.startPreparedSubmission(onChainId, submissionId);
-      console.log('✅ Evaluation started:', evalResult);
 
       // STEP 5: Sync backend status from blockchain
       // This updates the backend from "Prepared" to "PENDING_EVALUATION"

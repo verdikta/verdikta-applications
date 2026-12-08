@@ -121,9 +121,10 @@ function Blockchain() {
   "function drawJury(uint256 bountyId, uint256 submissionId)",  // anyone, from 2 blocks after a start or re-run; twice for a beacon bounty
   "function expireRerun(uint256 bountyId, uint256 submissionId)",  // anyone, once the re-run window closed (or the bounty/deadline ended); bond back to its funder
   "function finalizeSubmission(uint256 bountyId, uint256 submissionId)",
-  "function prepareSubmission(uint256 bountyId, string evaluationCid, string hunterCid) returns (uint256 submissionId, address evalWallet, uint256 ethMaxBudget)",
+  "function prepareSubmission(uint256 bountyId, string evaluationCid, string hunterCid) returns (uint256 submissionId, address evalWallet, uint256 ethMaxBudget)",  // WINDOWED bounties only
   "function recoverLeftoverEth(uint256 bountyId, uint256 submissionId)",  // retry a deferred oracle-prepay refund (RefundDeferred)
   "function rerunSubmission(uint256 bountyId, uint256 submissionId) payable",  // hunter or bond funder, msg.value = requiredPrepay, within rerunDeadline, max 6 rounds
+  "function submitAndStart(uint256 bountyId, string evaluationCid, string hunterCid) payable returns (uint256 submissionId)",  // bounties WITHOUT a creator window: submit and start in one call; msg.value = startValue(bountyId)
   "function startPreparedSubmission(uint256 bountyId, uint256 submissionId) payable",  // msg.value = startValue(bountyId): the round prepay + the hunter bond
   "function withdraw()",  // claim a deferred payout/refund from the pull ledger
 
@@ -225,48 +226,38 @@ async function createBounty() {
   }
 }
 
-// Submit work to a bounty (2-step process)
+// Submit work to a bounty. Without a creator window it is ONE payable call, which records the
+// submission and starts its round together (a submission's index is its place in the payout
+// order, and only a paid start takes one). With a window: prepareSubmission, then, once the
+// window has expired without the creator's approval, startPreparedSubmission (anyone).
 async function submitWork(bountyId, hunterCid) {
-  // Step 1: Prepare submission (deploys EvaluationWallet)
   const bounty = await escrow.getBounty(bountyId);
-  const evaluationCid = bounty.evaluationCid;
+  const evaluationCid = bounty.evaluationCid;   // must equal the bounty's (a guard)
 
   // The oracle request is built entirely from the bounty (its evaluation package, class
   // and the creator's oracle settings) plus an empty addendum; you supply only your work
-  // CID. The prepay (ethMaxBudget) is the same for every submission to this bounty.
-  const prepareTx = await escrow.prepareSubmission(
-    bountyId,
-    evaluationCid,                        // must equal the bounty's evaluationCid (a guard)
-    hunterCid                             // Your work's IPFS CID: bare CID, 46-100 alphanumeric chars
-  );
-
-  const prepareReceipt = await prepareTx.wait();
-
-  let submissionId, evalWallet, ethMaxBudget;
-  for (const log of prepareReceipt.logs) {
-    const parsed = escrow.interface.parseLog(log);
-    if (parsed?.name === 'SubmissionPrepared') {
-      // Use named access with the FULL event ABI (above). ethMaxBudget comes before the
-      // dynamic 'string evaluationCid'; it is the same for every submission to a bounty.
-      submissionId = Number(parsed.args.submissionId);
-      evalWallet = parsed.args.evalWallet;
-      ethMaxBudget = parsed.args.ethMaxBudget;
-      break;
-    }
+  // CID: a bare CID, 46-100 alphanumeric chars.
+  let receipt;
+  if (bounty.creatorAssessmentWindowSize === 0n) {
+    // startValue = the round's oracle prepay (requiredPrepay; the unspent part is refunded)
+    // PLUS the bounty's hunter bond (returned on a pass, a no-result or an expired re-run;
+    // forfeited to the creator on a hard fail). Read it LIVE right before sending.
+    const value = await escrow.startValue(bountyId);
+    receipt = await (await escrow.submitAndStart(bountyId, evaluationCid, hunterCid, { value })).wait();
+    console.log('Submitted and started! The round must now be drawn (drawJury, 2 blocks on).');
+  } else {
+    receipt = await (await escrow.prepareSubmission(bountyId, evaluationCid, hunterCid)).wait();
+    console.log('Prepared. The creator may approve during the window; after it, start with');
+    console.log('escrow.startPreparedSubmission(bountyId, submissionId, { value: await escrow.startValue(bountyId) })');
   }
 
-  console.log(\`Submission #\${submissionId} prepared, prepay estimate \${ethers.formatEther(ethMaxBudget)} ETH\`);
-
-  // Step 2: Start evaluation — attach startValue as msg.value (no approval needed):
-  // the round's oracle prepay (requiredPrepay; the unspent part is refunded) PLUS the
-  // bounty's hunter bond (returned on a pass, a no-result or an expired re-run; forfeited
-  // to the creator on a hard fail). Read it LIVE right before starting.
-  const value = await escrow.startValue(bountyId);
-  const startTx = await escrow.startPreparedSubmission(bountyId, submissionId, { value });
-  await startTx.wait();
-  console.log('Evaluation started! The round must now be drawn (drawJury, 2 blocks on).');
-
-  return submissionId;
+  for (const log of receipt.logs) {
+    let parsed = null;
+    try { parsed = escrow.interface.parseLog(log); } catch {}
+    // Named access with the FULL event ABI (above)
+    if (parsed?.name === 'SubmissionPrepared') return Number(parsed.args.submissionId);
+  }
+  throw new Error('SubmissionPrepared not found');
 }
 
 // Move a round on: ask the lens which call succeeds now, then send it (anyone may).
@@ -486,45 +477,33 @@ def creator_approve_submission(bounty_id, submission_id):
     return w3.eth.wait_for_transaction_receipt(tx_hash)
 
 def submit_work(bounty_id, hunter_cid):
-    """Submit work (2-step process): prepare, then start with ETH prepay attached"""
+    """Submit work to a bounty WITHOUT a creator window: one payable call, submitAndStart.
+    (With a window: prepareSubmission, then startPreparedSubmission once the window expired.)"""
     bounty = escrow.functions.getBounty(bounty_id).call()
     evaluation_cid = bounty[1]
 
-    # Step 1: prepareSubmission (deploys EvaluationWallet)
-    # Only the two CIDs: the bounty's evaluation package (a guard) and your work. The
-    # oracle settings come from the bounty; the prepay is the same for every submission.
-    prepare_tx = escrow.functions.prepareSubmission(
+    # Only the two CIDs: the bounty's evaluation package (a guard) and your work. The oracle
+    # settings come from the bounty. Attach startValue, read live: the round prepay (unspent
+    # part refunded) + the hunter bond (back unless a hard fail).
+    value = escrow.functions.startValue(bounty_id).call()
+    tx = escrow.functions.submitAndStart(
         bounty_id,
         evaluation_cid,
         hunter_cid,                               # your work's IPFS CID (bare CID)
     ).build_transaction({
         'from': account.address,
+        'value': value,
         'nonce': w3.eth.get_transaction_count(account.address),
-        'gas': 1500000,
+        'gas': w3.eth.estimate_gas({'from': account.address, 'to': escrow.address, 'value': value,
+                                    'data': escrow.encode_abi('submitAndStart', [bounty_id, evaluation_cid, hunter_cid])}) * 13 // 10,
     })
-    signed = account.sign_transaction(prepare_tx)
+    signed = account.sign_transaction(tx)
     tx_hash = w3.eth.send_raw_transaction(signed.rawTransaction)
     receipt = w3.eth.wait_for_transaction_receipt(tx_hash)
 
-    # Parse SubmissionPrepared to get the submissionId and ETH prepay budget
+    # Parse SubmissionPrepared to get the submissionId
     event = escrow.events.SubmissionPrepared().process_receipt(receipt)[0]
     submission_id = event['args']['submissionId']
-    eth_max_budget = event['args']['ethMaxBudget']
-    print(f'Prepared #{submission_id}, prepay estimate {w3.from_wei(eth_max_budget, "ether")} ETH')
-
-    # Step 2: startPreparedSubmission — attach startValue as value (no approval needed):
-    # the round prepay (unspent part refunded) + the hunter bond (back unless a hard fail).
-    # Read it live right before starting.
-    value = escrow.functions.startValue(bounty_id).call()
-    start_tx = escrow.functions.startPreparedSubmission(bounty_id, submission_id).build_transaction({
-        'from': account.address,
-        'value': value,
-        'nonce': w3.eth.get_transaction_count(account.address),
-        'gas': 500000,
-    })
-    signed = account.sign_transaction(start_tx)
-    tx_hash = w3.eth.send_raw_transaction(signed.rawTransaction)
-    w3.eth.wait_for_transaction_receipt(tx_hash)
     print('Evaluation started! Draw it (drawJury) from 2 blocks on, or let the keeper do it.')
     return submission_id
 
@@ -874,6 +853,18 @@ submission-package.zip
           ETH (as <code>msg.value</code>) when you start the prepared submission — no token
           approval is needed. Any unspent prepay is refunded to you when the submission finalizes.
         </p>
+        <div className="callout callout-info" style={{ marginBottom: '1rem' }}>
+          <div>
+            <strong>No creator window: one call.</strong> On a bounty with{' '}
+            <code>creatorAssessmentWindowSize == 0</code>, <code>submitAndStart(bountyId, evaluationCid, hunterCid)</code>{' '}
+            with <code>msg.value = startValue(bountyId)</code> records the submission and opens its first round in one
+            transaction; <code>prepareSubmission</code> reverts there (<code>no window - use submitAndStart</code>). A
+            submission's index is its place in the payout order, and this paid call is the only way to take one, so
+            nobody can hold an earlier place without starting a round. The two steps below are a{' '}
+            <strong>windowed</strong> bounty's: prepare, then, once the window has expired without the creator's
+            approval, start (anyone may). The rules for the CIDs, the value and the caps are the same.
+          </div>
+        </div>
         <div className="workflow-steps">
           <div className="workflow-step">
             <div className="step-number">1</div>
@@ -907,7 +898,7 @@ submission-package.zip
                 A <code>hunterCid</code> containing anything but letters and digits (a comma, colon, slash or space)
                 reverts with <code>bad hunterCid</code>. Non-windowed bounties accept any number of submissions;
                 windowed bounties accept at most 128 (<code>submission limit reached</code>). Every bounty allows at most
-                64 evaluations in flight at once — <code>startPreparedSubmission</code> (and <code>rerunSubmission</code>) revert
+                64 evaluations in flight at once — <code>submitAndStart</code>, <code>startPreparedSubmission</code> and <code>rerunSubmission</code> revert
                 <code>evaluation slots full - retry later</code> while full, and a slot frees when any round resolves.
               </p>
             </div>
@@ -1067,7 +1058,7 @@ submission-package.zip
               <div className="submission-state">
                 <span className="state-code">0</span>
                 <span className="state-name">Prepared</span>
-                <span className="state-desc">EvaluationWallet ready, awaiting startPreparedSubmission (non-windowed bounties)</span>
+                <span className="state-desc">Not observable: without a window a submission is started by the call that makes it; with one it begins at PendingCreatorApproval</span>
               </div>
               <div className="submission-state">
                 <span className="state-code">1</span>

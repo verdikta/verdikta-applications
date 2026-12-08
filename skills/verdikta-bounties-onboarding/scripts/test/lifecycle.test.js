@@ -88,7 +88,7 @@ test('submit retries lagging confirmation; resume confirms without preparing aga
  const dir=await mkdtemp(`${tmpdir()}/verdikta-submit-test-`);t.after(()=>rm(dir,{recursive:true,force:true}));
  const file=`${dir}/result.txt`;await writeFile(file,'test');
  const args={jobId:'7',file:[file],state:`${dir}/state.json`},f=harness(args);let confirms=0,uploads=0,prepares=0;const pauses=[];let action='AWAIT_CREATOR';
- const bounty={evaluationCid:cid,targetHunter:creator};
+ const bounty={evaluationCid:cid,targetHunter:creator,creatorAssessmentWindowSize:3600n};
  const transaction={to:d.address,chainId:d.chainId,value:'0',data:iface.encodeFunctionData('prepareSubmission',[7,cid,hunterCid])};
  const env={baseUrl:'https://mock.invalid',pause:async ms=>pauses.push(ms),contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,juryProblem:async()=>'',getSubmission:async()=>({hunter:creator,hunterCid}),nextAction:async()=> action,startValue:async()=>123n,requiredPrepay:async()=>100n}),fetchApi:async(url)=>{
    if(url.endsWith('/7'))return json({job:{jobId:7,onChain:true,evaluationCid:cid}});
@@ -113,7 +113,7 @@ test('submit refuses, before any upload, a bounty whose jury the aggregator refu
  const dir=await mkdtemp(`${tmpdir()}/verdikta-submit-jury-`);t.after(()=>rm(dir,{recursive:true,force:true}));
  const file=`${dir}/result.txt`;await writeFile(file,'test');
  const args={jobId:'7',file:[file],state:`${dir}/state.json`},f=harness(args);const urls=[];
- const bounty={evaluationCid:cid,targetHunter:creator};
+ const bounty={evaluationCid:cid,targetHunter:creator,creatorAssessmentWindowSize:3600n};
  const env={baseUrl:'https://mock.invalid',pause:async()=>{},contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,juryProblem:async()=>'K above maxJury'}),fetchApi:async(url)=>{
    urls.push(url);
    if(url.endsWith('/7'))return json({job:{jobId:7,onChain:true,evaluationCid:cid}});
@@ -123,10 +123,34 @@ test('submit refuses, before any upload, a bounty whose jury the aggregator refu
  await assert.rejects(runSubmit(f.lib,env),/jury cannot run under the aggregator's current limits \(K above maxJury\)/);
  assert.ok(!urls.some(u=>u.endsWith('/submit')||u.endsWith('/prepare')));assert.deepEqual(f.sent,[]);
 });
+test('no creator window: one transaction, submitAndStart, carrying the live start value; no start is sent after it',async t=>{
+ const dir=await mkdtemp(`${tmpdir()}/verdikta-submit-once-`);t.after(()=>rm(dir,{recursive:true,force:true}));
+ const file=`${dir}/result.txt`;await writeFile(file,'test');
+ const args={jobId:'7',file:[file],state:`${dir}/state.json`},f=harness(args);let prepares=0;
+ const bounty={evaluationCid:cid,targetHunter:creator,creatorAssessmentWindowSize:0n};
+ const transaction={to:d.address,chainId:d.chainId,value:'123',data:iface.encodeFunctionData('submitAndStart',[7,cid,hunterCid])};
+ const env={baseUrl:'https://mock.invalid',pause:async()=>{},contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,juryProblem:async()=>'',getSubmission:async()=>({hunter:creator,hunterCid}),nextAction:async()=>'DRAW',startValue:async()=>123n,requiredPrepay:async()=>100n}),fetchApi:async(url)=>{
+   if(url.endsWith('/7'))return json({job:{jobId:7,onChain:true,evaluationCid:cid}});
+   if(url.endsWith('/validate'))return json({valid:true});
+   if(url.endsWith('/submit'))return json({submission:{hunterCid}});
+   if(url.endsWith('/prepare')){prepares++;return json({transaction});}
+   if(url.endsWith('/confirm'))return json({success:true});
+   throw Error(url);
+ }};
+ const send=f.lib.sendTx;let seen;f.lib.sendTx=async(signer,method,tx,opts)=>{seen={method,exact:opts.exactValueWei};const r=await send(signer,method,tx,opts);r.logs=[log('SubmissionPrepared',[7,0,creator,target,100n,cid])];return r;};
+ await runSubmit(f.lib,env);
+ assert.deepEqual(f.sent,['submitAndStart']);assert.deepEqual(seen,{method:'submitAndStart',exact:123n});assert.equal(prepares,1);
+ const state=JSON.parse(await readFile(args.state));assert.equal(state.method,'submitAndStart');assert.equal(state.submissionId,'0');
+ // a server that answers with prepareSubmission calldata for such a bounty is refused before signing
+ const g=harness({jobId:'7',file:[file],state:`${dir}/state2.json`});
+ const wrong={to:d.address,chainId:d.chainId,value:'0',data:iface.encodeFunctionData('prepareSubmission',[7,cid,hunterCid])};
+ await assert.rejects(runSubmit(g.lib,{...env,fetchApi:async url=>url.endsWith('/prepare')?json({transaction:wrong}):env.fetchApi(url)}));
+ assert.deepEqual(g.sent,[]);
+});
 test('submit retries a lagging getSubmission after prepare and never prepares again',async t=>{
  const dir=await mkdtemp(`${tmpdir()}/verdikta-submit-lag-`);t.after(()=>rm(dir,{recursive:true,force:true}));
  const file=`${dir}/result.txt`;await writeFile(file,'test');
- const bounty={evaluationCid:cid,targetHunter:creator};
+ const bounty={evaluationCid:cid,targetHunter:creator,creatorAssessmentWindowSize:3600n};
  const transaction={to:d.address,chainId:d.chainId,value:'0',data:iface.encodeFunctionData('prepareSubmission',[7,cid,hunterCid])};
  const badId=()=>Object.assign(Error('execution reverted: "bad submissionId"'),{reason:'bad submissionId'});
  async function run(lagReads){

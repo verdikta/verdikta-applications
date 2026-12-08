@@ -19,7 +19,12 @@ jest.mock('../config', () => ({ config: { network: 'base-sepolia', bountyEscrowA
   ipfsReadGateways: ['https://ipfs.io', 'https://dweb.link'],
   submissionDefaults: { maxOracleFeeWei: '20000000000000', alpha: 500, estimatedBaseCostWei: '10000000000000', maxFeeBasedScaling: 3 } } }));
 let mockGetSubmission = jest.fn();
-jest.mock('../utils/contractService', () => ({ getContractService: () => ({ contract: { getSubmission: (...a) => mockGetSubmission(...a) } }) }));
+let mockWindowSize = 0n;   // the bounty's creator window on chain: 0 = one call (submitAndStart)
+jest.mock('../utils/contractService', () => ({ getContractService: () => ({ contract: {
+  getSubmission: (...a) => mockGetSubmission(...a),
+  getBounty: async () => ({ creatorAssessmentWindowSize: mockWindowSize }),
+  startValue: async () => 123456789n,
+} }) }));
 
 const AdmZip = require('adm-zip');
 const express = require('express');
@@ -63,6 +68,7 @@ const unreachable = () => { global.fetch = jest.fn(async () => { throw new Error
 beforeEach(() => {
   mockStorageData = { jobs: [makeJob()], nextId: 8 };
   mockGetSubmission = jest.fn().mockResolvedValue(chainPrepared());
+  mockWindowSize = 0n;
 });
 afterAll(() => { global.fetch = realFetch; });
 
@@ -76,6 +82,24 @@ describe('POST /:jobId/submit/prepare shape check', () => {
     expect(res.body.transaction.data).toMatch(/^0x/);
     expect(res.body.archiveShape).toBe('ok');
     expect(res.body.warnings).toBeUndefined();
+  });
+
+  it('without a creator window the transaction is submitAndStart, carrying the live start value', async () => {
+    serve(conforming);
+    const res = await prepare();
+    const { ethers } = require('ethers');
+    const iface = new ethers.Interface(['function submitAndStart(uint256,string,string) payable returns (uint256)', 'function prepareSubmission(uint256,string,string)']);
+    expect(res.body.method).toBe('submitAndStart');
+    expect(res.body.transaction.data.slice(0, 10)).toBe(iface.getFunction('submitAndStart').selector);
+    expect(iface.decodeFunctionData('submitAndStart', res.body.transaction.data)[2]).toBe(CID);
+    expect(res.body.transaction.value).toBe('123456789');
+    expect(Number(res.body.transaction.gasLimit)).toBeGreaterThan(0);
+
+    mockWindowSize = 3600n;   // with a window: prepareSubmission, no value
+    const windowed = await prepare();
+    expect(windowed.body.method).toBeUndefined();
+    expect(windowed.body.transaction.data.slice(0, 10)).toBe(iface.getFunction('prepareSubmission').selector);
+    expect(windowed.body.transaction.value).toBe('0');
   });
 
   it('rejects the bounty-59 shape with 400 MALFORMED_HUNTER_CID naming primary-not-json', async () => {
@@ -107,6 +131,15 @@ describe('POST /:jobId/submit/bundle shape check (caller-supplied hunterCid)', (
     expect(res.status).toBe(200);
     expect(res.body.transactions[0].data).toMatch(/^0x/);
     expect(res.body.archiveShape).toBe('ok');
+    // no creator window: the bundle is the one payable call
+    expect(res.body.transactions).toHaveLength(1);
+    expect(res.body.transactions[0].name).toBe('submitAndStart');
+    expect(res.body.transactions[0].value).toBe('123456789');
+
+    mockWindowSize = 3600n;
+    const windowed = await bundle();
+    expect(windowed.body.transactions.map((t) => t.name)).toEqual(['prepareSubmission', 'startPreparedSubmission']);
+    expect(windowed.body.transactions[0].value).toBe('0');
   });
 
   it('rejects a malformed archive with 400 MALFORMED_HUNTER_CID and no calldata', async () => {

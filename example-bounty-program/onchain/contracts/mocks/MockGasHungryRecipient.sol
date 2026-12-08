@@ -19,14 +19,12 @@ contract MockGasHungryRecipient {
     function setBurnAll(bool v) external { burnAll = v; }
 
     // --- act as a hunter ---
-    function prepare(address escrow, uint256 bountyId, string calldata evalCid, string calldata hunterCid) external {
-        (uint256 sid, , uint256 budget) =
-            BountyEscrow(payable(escrow)).prepareSubmission(bountyId, evalCid, hunterCid);
-        lastSubId = sid;
-        lastBudget = budget;
-    }
-    function start(address escrow, uint256 bountyId, uint256 subId) external {
-        BountyEscrow(payable(escrow)).startPreparedSubmission{value: lastBudget}(bountyId, subId);
+    /// @dev submit and start in one call (a bounty without a window), paying the prepay from this
+    ///      contract's balance (fund it first); the bounties these mocks submit to carry no bond
+    function submit(address escrow, uint256 bountyId, string calldata evalCid, string calldata hunterCid) external {
+        uint256 v = BountyEscrow(payable(escrow)).requiredPrepay(bountyId);
+        lastBudget = v;
+        lastSubId = BountyEscrow(payable(escrow)).submitAndStart{value: v}(bountyId, evalCid, hunterCid);
     }
     // --- act as a creator ---
     function createBounty(address escrow, string calldata evalCid, uint64 deadline) external payable returns (uint256) {

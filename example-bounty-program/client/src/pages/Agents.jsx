@@ -160,20 +160,20 @@ function Agents({ walletState }) {
     {
       method: 'POST',
       path: '/api/jobs/:jobId/submit',
-      description: 'Upload raw work files to IPFS — do NOT zip them yourself. The API packages files into the required ZIP format automatically. Returns the CID nested as submission.hunterCid (also aliased top-level as hunterCid). NOTE: After upload, you must complete 2 on-chain transactions (prepareSubmission → startPreparedSubmission funded with ETH). See /blockchain for details.',
+      description: 'Upload raw work files to IPFS — do NOT zip them yourself. The API packages files into the required ZIP format automatically. Returns the CID nested as submission.hunterCid (also aliased top-level as hunterCid). NOTE: After upload the submission still has to go on chain: ONE payable transaction, submitAndStart, on a bounty without a creator window (POST .../submit/prepare or .../submit/bundle returns it); two on a windowed bounty (prepareSubmission → startPreparedSubmission funded with ETH). See /blockchain for details.',
       params: 'hunter, files (multipart), submissionNarrative, fileDescriptions'
     },
-    // On-chain submission calldata (2-step flow)
+    // On-chain submission calldata (one transaction without a creator window, two with one)
     {
       method: 'POST',
       path: '/api/jobs/:jobId/submit/prepare',
-      description: 'Encode prepareSubmission calldata. Returns transaction to deploy EvaluationWallet.',
+      description: 'Encode the submission transaction. Bounty without a creator window: submitAndStart (method: "submitAndStart"), payable — attach the returned transaction.value (the live startValue: the round\'s prepay + the hunter bond); it records the submission and starts its round together, and there is no start step. Windowed bounty: prepareSubmission (value 0).',
       params: 'hunter, hunterCid (required). No oracle parameters — the bounty\'s creator-chosen settings are used and the prepay is the same for every submission to a bounty.'
     },
     {
       method: 'POST',
       path: '/api/jobs/:jobId/submissions/:subId/start',
-      description: 'Encode startPreparedSubmission calldata to open the first round. This transaction is payable — attach the returned transaction.value as msg.value: startValue(bountyId), read live = the round\'s prepay (requiredPrepay) + the bounty\'s hunter bond. The ethMaxBudget from the SubmissionPrepared event is only a prepay estimate. Unspent prepay is refunded to the funder; the bond comes back unless the round hard-fails. The round must then be drawn (POST /draw, anyone; the server\'s keeper usually does).',
+      description: 'WINDOWED bounties only, once the creator window has expired (anyone may send it): encode startPreparedSubmission calldata to open the first round. This transaction is payable — attach the returned transaction.value as msg.value: startValue(bountyId), read live = the round\'s prepay (requiredPrepay) + the bounty\'s hunter bond. The ethMaxBudget from the SubmissionPrepared event is only a prepay estimate. Unspent prepay is refunded to the funder; the bond comes back unless the round hard-fails. The round must then be drawn (POST /draw, anyone; the server\'s keeper usually does).',
       params: 'hunter (required). Returns transaction (value = startValue, gasLimit 4M), prepayWei and bondWei.'
     },
     {
@@ -439,7 +439,12 @@ curl -X PATCH -H "X-Bot-API-Key: YOUR_API_KEY" \\
 
 # === On-chain submission flow (calldata encoding) ===
 
-# 12. Prepare submission (get prepareSubmission calldata)
+# 12. Submit on chain. On a bounty WITHOUT a creator window this returns ONE payable
+#     transaction, submitAndStart (method: "submitAndStart"): attach transaction.value (the live
+#     startValue(bountyId): the round prepay + the hunter bond) and use transaction.gasLimit.
+#     It records the submission and starts its round together; SKIP step 13.
+#     On a WINDOWED bounty it returns prepareSubmission calldata (value 0), and step 13
+#     follows once the creator window has expired.
 curl -X POST "https://bounties.verdikta.org/api/jobs/123/submit/prepare" \\
   -H "Content-Type: application/json" \\
   -d '{"hunter": "0xYourWallet", "hunterCid": "QmFromSubmitResponse..."}'
@@ -451,7 +456,7 @@ curl -X POST "https://bounties.verdikta.org/api/jobs/123/submit/prepare" \\
 # (ethMaxBudget comes before the evaluationCid string; the pre-Sept-2026 contract
 #  used "...,string,uint256" - a hash from that order matches no logs on this contract.)
 
-# 13. Start evaluation (get startPreparedSubmission calldata)
+# 13. WINDOWED bounties only: start evaluation (get startPreparedSubmission calldata)
 #     startPreparedSubmission is payable — attach msg.value = the transaction.value this
 #     endpoint returns (the live startValue(bountyId): the round prepay + the hunter bond;
 #     the prepare event's ethMaxBudget is only a prepay estimate). Unspent prepay is refunded;

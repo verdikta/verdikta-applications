@@ -9,26 +9,16 @@ import "../BountyEscrow.sol";
 contract MockRejectingHunter {
     bool    public rejecting;
     uint256 public lastSubId;
-    address public lastWallet;
     uint256 public lastBudget;
 
     function setRejecting(bool v) external { rejecting = v; }
 
-    function prepare(
-        address escrow,
-        uint256 bountyId,
-        string calldata evalCid,
-        string calldata hunterCid
-    ) external {
-        (uint256 sid, address w, uint256 budget) =
-            BountyEscrow(payable(escrow)).prepareSubmission(bountyId, evalCid, hunterCid);
-        lastSubId = sid;
-        lastWallet = w;
-        lastBudget = budget;
-    }
-
-    function start(address escrow, uint256 bountyId, uint256 subId) external {
-        BountyEscrow(payable(escrow)).startPreparedSubmission{value: lastBudget}(bountyId, subId);
+    /// @dev submit and start in one call (a bounty without a window), paying the prepay from this
+    ///      contract's balance (fund it first); the bounties these mocks submit to carry no bond
+    function submit(address escrow, uint256 bountyId, string calldata evalCid, string calldata hunterCid) external {
+        uint256 v = BountyEscrow(payable(escrow)).requiredPrepay(bountyId);
+        lastBudget = v;
+        lastSubId = BountyEscrow(payable(escrow)).submitAndStart{value: v}(bountyId, evalCid, hunterCid);
     }
 
     function claim(address escrow) external {

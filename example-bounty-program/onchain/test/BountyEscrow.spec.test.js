@@ -175,10 +175,13 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
     }
     const x = r.int(20);
     switch (x) {
-      case 0: case 1: {   // prepare (a copy of an existing CID sometimes)
+      case 0: case 1: {   // a new submission (a copy of an existing CID sometimes): prepared on a windowed
+        // bounty, submitted and started in one call on the others; now and then the wrong one of the two
         const cid = r.next() < 0.3 && cids.length ? r.pick(cids) : mkCid(`work-${cids.length}-${r.int(1e9)}`);
         cids.push(cid);
-        return tryIt(f.escrow.connect(who).prepareSubmission(b.id, EVAL_CID, cid));
+        const windowed = b.p.creatorAssessmentWindowSize > 0;
+        if (windowed !== (r.next() < 0.1)) return tryIt(f.escrow.connect(who).prepareSubmission(b.id, EVAL_CID, cid));
+        return tryIt(f.escrow.connect(who).submitAndStart(b.id, EVAL_CID, cid, { value: await f.escrow.startValue(b.id) }));
       }
       case 2: case 3: {   // start, by the hunter or anyone
         if (!s) return;
@@ -234,8 +237,7 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
       jury, quota: 3, forfeitLine: 1, bond: 0, outcomes: 2,
     }, { value: BOUNTY });
     const [h] = f.hunters;
-    await f.escrow.connect(h).prepareSubmission(0, EVAL_CID, mkCid("promote-late"));
-    await f.escrow.connect(h).startPreparedSubmission(0, 0, { value: await f.escrow.startValue(0) });
+    await f.escrow.connect(h).submitAndStart(0, EVAL_CID, mkCid("promote-late"), { value: await f.escrow.startValue(0) });
     const aggId = (await f.escrow.getSubmission(0, 0)).verdiktaAggId;
     await mine(2);
     await f.escrow.drawJury(0, 0);
@@ -265,15 +267,13 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
     }, { value: BOUNTY });
     const [h] = f.hunters;
     for (let i = 0; i < 4; i++) {   // four rounds nobody drew: each prepay (18 fees) goes to the pool
-      await f.escrow.connect(h).prepareSubmission(0, EVAL_CID, mkCid(`pool-${i}`));
-      await f.escrow.connect(h).startPreparedSubmission(0, i, { value: await f.escrow.startValue(0) });
+      await f.escrow.connect(h).submitAndStart(0, EVAL_CID, mkCid(`pool-${i}`), { value: await f.escrow.startValue(0) });
     }
     await mine(8200);
     for (let i = 0; i < 4; i++) await f.escrow.closeFailedRound(0, i);
     const pool = await f.agg.ethOwed(ethers.ZeroAddress);
     expect(pool).to.equal(4n * 18n * FEE);
-    await f.escrow.connect(h).prepareSubmission(0, EVAL_CID, mkCid("pool-draw"));
-    await f.escrow.connect(h).startPreparedSubmission(0, 4, { value: await f.escrow.startValue(0) });
+    await f.escrow.connect(h).submitAndStart(0, EVAL_CID, mkCid("pool-draw"), { value: await f.escrow.startValue(0) });
     await mine(2);
     const aggId = (await f.escrow.getSubmission(0, 4)).verdiktaAggId;
     await expect(f.escrow.drawJury(0, 4)).to.emit(f.agg, "PoolPayment").withArgs(aggId, anyValue, 6n * FEE);   // not pool / 8 = 9 fees

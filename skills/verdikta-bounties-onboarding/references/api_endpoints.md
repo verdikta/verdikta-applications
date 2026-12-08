@@ -205,11 +205,11 @@ Returns `hunterCid`. After upload, prepare and start on-chain using the flow bel
 
 These endpoints return transaction descriptors. Independently verify chain, destination, exact calldata/value and owner limits before signing.
 
-### Step 1: Prepare submission
+### Step 1: Submit on chain
 
 `POST /api/jobs/:jobId/submit/prepare`
 
-Returns a prepareSubmission(bountyId, evaluationCid, hunterCid) descriptor. It does not broadcast. Read submissionId, evalWallet and ethMaxBudget (before evaluationCid) from the matching escrow SubmissionPrepared receipt event after the verified transaction succeeds.
+On a bounty without a creator window: returns a submitAndStart(bountyId, evaluationCid, hunterCid) descriptor (`method: "submitAndStart"`), payable, whose value is the live startValue(bountyId) (prepay plus hunter bond); it records the submission and starts its round in one transaction, and no start step follows. On a windowed bounty: returns a prepareSubmission(bountyId, evaluationCid, hunterCid) descriptor. It does not broadcast. Read submissionId, evalWallet and ethMaxBudget (before evaluationCid) from the matching escrow SubmissionPrepared receipt event after the verified transaction succeeds.
 
 Use `POST /api/jobs/:jobId/submit` to build the hunter archive — it always
 produces a conforming one. If you pin `hunterCid` yourself instead, the archive

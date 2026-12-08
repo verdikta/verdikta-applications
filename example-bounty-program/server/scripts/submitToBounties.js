@@ -724,6 +724,80 @@ async function startSubmissionOnChain(wallet, bountyId, evaluationCid, hunterCid
     console.log(`    ETH balance: ${ethers.formatEther(ethBalance)} ETH`);
   }
 
+  // No creator window: ONE call, submitAndStart, records the submission and starts its round, with
+  // startValue(bountyId) as msg.value: the round's prepay (requiredPrepay; the unspent part is
+  // refunded when the round resolves) plus the bounty's hunter bond (returned unless a hard fail
+  // forfeits it to the creator), read live. A call that reverts leaves nothing behind, so a retry
+  // cannot create an orphan. (prepareSubmission reverts on these bounties.)
+  if (!isWindowed) {
+  console.log('    Submitting and starting evaluation...');
+  let startReceipt;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const [value, prepay] = await Promise.all([contract.startValue(bountyId), contract.requiredPrepay(bountyId)]);
+      console.log(`    Start value: ${ethers.formatEther(value)} ETH (prepay ${ethers.formatEther(prepay)} + bond ${ethers.formatEther(value - prepay)})`);
+      // Check if we have enough ETH (plus gas headroom is the caller's concern)
+      if (ethBalance < value) {
+        throw new Error(`Insufficient ETH: need ${ethers.formatEther(value)} ETH, have ${ethers.formatEther(ethBalance)} ETH`);
+      }
+      const startTx = await contract.submitAndStart(bountyId, evaluationCid, hunterCid, { value });
+      startReceipt = await startTx.wait();
+      console.log(`    Submit tx: ${startReceipt.hash}`);
+      break;
+    } catch (error) {
+      // Try custom error decoding, then fall back to reason/message
+      let decoded = null;
+      if (error.data) {
+        try {
+          const parsed = contract.interface.parseError(error.data);
+          if (parsed) {
+            const args = parsed.args.length ? `(${parsed.args.join(', ')})` : '';
+            decoded = parsed.name + args;
+          }
+        } catch {}
+      }
+      const msg = (decoded || error.message || '').toLowerCase();
+      const reason = (error.reason || '').toLowerCase();
+      // Check for non-retryable errors
+      if (msg.includes('another submission already passed') || msg.includes('anothersubmissionalreadypassed') ||
+          reason.includes('another submission already passed') || msg.includes('insufficient eth')) {
+        throw error; // Don't retry
+      }
+      if (attempt < 3) {
+        console.log(`    ⚠ Submit failed (attempt ${attempt}/3): ${decoded || error.reason || error.message}`);
+        console.log(`    Waiting 3s before retry...`);
+        await new Promise(resolve => setTimeout(resolve, 3000));
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  let submissionId, evalWallet;
+  for (const log of startReceipt.logs) {
+    try {
+      const parsed = contract.interface.parseLog(log);
+      if (parsed?.name === 'SubmissionPrepared') {
+        submissionId = parsed.args.submissionId;
+        evalWallet = parsed.args.evalWallet;
+        break;
+      }
+    } catch (e) {
+      // Not our event
+    }
+  }
+  if (submissionId == null) {
+    throw new Error('Failed to parse SubmissionPrepared event');
+  }
+  console.log(`    Submission ID: ${submissionId}, EvalWallet: ${evalWallet}`);
+  return {
+    submissionId: submissionId.toString(),
+    evalWallet,
+    txHash: startReceipt.hash,
+    blockNumber: startReceipt.blockNumber,
+  };
+  }
+
   // Step 1: Prepare submission on-chain (only do this ONCE, not on retry)
   //
   // The oracle request settings (maxOracleFee, alpha, estimatedBaseCost,
@@ -765,75 +839,17 @@ async function startSubmissionOnChain(wallet, bountyId, evaluationCid, hunterCid
   console.log(`    Submission ID: ${submissionId}, EvalWallet: ${evalWallet}`);
   console.log(`    ETH prepay estimate: ${ethers.formatEther(ethMaxBudget)} ETH (the start attaches the live startValue: prepay + bond)`);
 
-  // For windowed bounties, stop here. The submission is in PendingCreatorApproval status.
-  // The creator may approve directly, or after window expires anyone can call
-  // startPreparedSubmission (which attaches the ETH prepay then). Calling
-  // startPreparedSubmission now would revert with "creator window still open".
-  if (isWindowed) {
-    return {
-      submissionId: submissionId.toString(),
-      evalWallet,
-      txHash: prepareReceipt.hash,
-      blockNumber: prepareReceipt.blockNumber,
-      windowed: true,
-    };
-  }
-
-  // Step 2: Start the prepared submission, attaching startValue(bountyId) as msg.value: the
-  // round's prepay (requiredPrepay; the unspent part is refunded when the round resolves) plus the
-  // bounty's hunter bond (returned unless a hard fail forfeits it to the creator). Read LIVE: the
-  // prepare-time ethMaxBudget is only the prepay estimate, without the bond ("wrong eth amount").
-  // Retry logic handles transient failures.
-  console.log('    Starting evaluation...');
-  let startReceipt;
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      const [value, prepay] = await Promise.all([contract.startValue(bountyId), contract.requiredPrepay(bountyId)]);
-      console.log(`    Start value: ${ethers.formatEther(value)} ETH (prepay ${ethers.formatEther(prepay)} + bond ${ethers.formatEther(value - prepay)})`);
-      // Check if we have enough ETH (plus gas headroom is the caller's concern)
-      if (ethBalance < value) {
-        throw new Error(`Insufficient ETH: need ${ethers.formatEther(value)} ETH, have ${ethers.formatEther(ethBalance)} ETH`);
-      }
-      const startTx = await contract.startPreparedSubmission(bountyId, submissionId, { value });
-      startReceipt = await startTx.wait();
-      console.log(`    Start tx: ${startReceipt.hash}`);
-      break;
-    } catch (error) {
-      // Try custom error decoding, then fall back to reason/message
-      let decoded = null;
-      if (error.data) {
-        try {
-          const parsed = contract.interface.parseError(error.data);
-          if (parsed) {
-            const args = parsed.args.length ? `(${parsed.args.join(', ')})` : '';
-            decoded = parsed.name + args;
-          }
-        } catch {}
-      }
-      const msg = (decoded || error.message || '').toLowerCase();
-      const reason = (error.reason || '').toLowerCase();
-      // Check for non-retryable errors
-      if (msg.includes('another submission already passed') || msg.includes('anothersubmissionalreadypassed') ||
-          reason.includes('another submission already passed') || msg.includes('insufficient eth')) {
-        throw error; // Don't retry
-      }
-      if (attempt < 3) {
-        console.log(`    ⚠ Start failed (attempt ${attempt}/3): ${decoded || error.reason || error.message}`);
-        console.log(`    Waiting 3s before retry...`);
-        await new Promise(resolve => setTimeout(resolve, 3000));
-      } else {
-        throw error;
-      }
-    }
-  }
-
+  // Stop here: the submission is in PendingCreatorApproval. The creator may approve directly, or
+  // after the window expires anyone can call startPreparedSubmission (which attaches the ETH then).
   return {
     submissionId: submissionId.toString(),
     evalWallet,
-    txHash: startReceipt.hash,
-    blockNumber: startReceipt.blockNumber,
+    txHash: prepareReceipt.hash,
+    blockNumber: prepareReceipt.blockNumber,
+    windowed: true,
   };
 }
+
 
 /**
  * --draw: get the started round's jury drawn. The server's keeper normally does this; here the
@@ -1047,8 +1063,8 @@ async function main() {
           const windowSize = Number(details.creatorAssessmentWindowSize || 0);
           const isWindowed = windowSize > 0;
 
-          // Call directly - startSubmissionOnChain has internal retry logic for startPreparedSubmission
-          // Do NOT wrap in withRetry, as that would re-run prepareSubmission creating orphans
+          // Call directly - startSubmissionOnChain has its own retry logic
+          // Do NOT wrap in withRetry: on a windowed bounty that would re-run prepareSubmission, creating orphans
           // For windowed bounties, only step 1 (prepareSubmission) runs — the rest waits for window expiry.
           const chainResult = await startSubmissionOnChain(wallet, bounty.jobId, evaluationCid, hunterCid, isWindowed);
 

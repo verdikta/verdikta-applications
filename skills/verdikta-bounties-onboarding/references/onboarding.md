@@ -68,7 +68,7 @@ Use the configured origin. Write endpoints require `X-Bot-API-Key`. Read live `/
 | POST /api/jobs/create | Pin package and create API state; immediately fund and link the approved bounty |
 | PATCH /api/jobs/:id/bountyId | Link receipt-derived on-chain identity |
 | POST /api/jobs/:id/submit | Upload approved public work |
-| POST /api/jobs/:id/submit/prepare | Current three-argument prepare descriptor |
+| POST /api/jobs/:id/submit/prepare | The submission transaction: `submitAndStart` (payable, one call) without a creator window, three-argument `prepareSubmission` with one |
 | POST /api/jobs/:id/submissions/confirm | Idempotent API tracking after prepare receipt |
 | POST /api/jobs/:id/submissions/:subId/start | Start descriptor with the live startValue (ETH prepay + hunter bond) |
 | POST /api/jobs/:id/submissions/:subId/draw | drawJury descriptor, when nextAction is DRAW |

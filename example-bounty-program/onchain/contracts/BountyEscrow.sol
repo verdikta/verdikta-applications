@@ -31,7 +31,7 @@ contract BountyEscrow {
     }
 
     enum SubmissionStatus {
-        Prepared,               // 0: Wallet created, awaiting ETH funding and start
+        Prepared,               // 0: never held between calls since submitAndStart (kept for the numbering)
         PendingVerdikta,        // 1: Evaluation in progress
         Failed,                 // 2: Did not meet threshold
         PassedPaid,             // 3: Met threshold and was paid
@@ -201,7 +201,7 @@ contract BountyEscrow {
     ///      and never refunded, and the slot is released as soon as the round resolves
     ///      (result, or closeFailedRound — both callable by anyone). Keeping
     ///      a bounty full therefore costs real ETH every response-timeout period rather than
-    ///      a one-off few dollars of gas. startPreparedSubmission reverts
+    ///      a one-off few dollars of gas. A start (submitAndStart, startPreparedSubmission) reverts
     ///      "evaluation slots full - retry later" while the bounty is at the cap; nothing
     ///      else is affected (prepare, finalize, closeFailedRound and close all still work).
     ///      Counts rounds in flight only, not submissions awaiting a re-run.
@@ -568,13 +568,13 @@ contract BountyEscrow {
 
     // ------------- Submissions & Verdikta -------------
 
-    /// @notice STEP 1: Prepare a submission. Deploys an EvaluationWallet and records the work.
+    /// @notice WINDOWED BOUNTIES, STEP 1: Prepare a submission for the creator's assessment window.
+    ///         Deploys an EvaluationWallet and records the work; status PendingCreatorApproval.
+    ///         A bounty WITHOUT a window takes submitAndStart instead (one call), and this reverts.
     /// @dev The emitted ethMaxBudget is the aggregator's maxTotalFee for the BOUNTY's oracle fee
     ///      at prepare time — an ESTIMATE of what to attach at start. startPreparedSubmission
     ///      recomputes it live (see requiredPrepay()); every submission to a bounty prepays the
     ///      same amount at any given moment.
-    /// @dev If the bounty has a creator assessment window, status starts as PendingCreatorApproval.
-    ///      Otherwise, status starts as Prepared (classic behavior).
     /// @dev Can only be called before the submission deadline. On windowed bounties the
     ///      effective cutoff is earlier: the creator window must end before the deadline.
     /// @dev The oracle request is built entirely from the bounty (evaluation package, class,
@@ -589,7 +589,44 @@ contract BountyEscrow {
         string calldata evaluationCid,
         string calldata hunterCid
     ) external returns (uint256 submissionId, address evalWallet, uint256 ethMaxBudget) {
+        require(_mustBounty(bountyId).creatorAssessmentWindowSize > 0, "no window - use submitAndStart");
         return _prepareSubmission(bountyId, evaluationCid, hunterCid);
+    }
+
+    /// @notice BOUNTIES WITHOUT A WINDOW: submit work and start its evaluation in ONE call. Attach
+    ///         msg.value == startValue(bountyId): the round's prepay (requiredPrepay) plus the
+    ///         bounty's hunter bond, exactly as startPreparedSubmission takes them. The caller is
+    ///         the hunter. Parameters as prepareSubmission's.
+    /// @dev WHY ONE CALL (security review 2026-12-08). Payout follows submission index, and an index
+    ///      used to be taken by prepareSubmission alone, for gas: nothing staked, nothing started.
+    ///      A creator could prepare its own passing work from a second address when the bounty
+    ///      opened, leave it unstarted, and start it only once a hunter's round was in flight: the
+    ///      lower index was paid first, so the creator kept the bounty and the hunter lost the
+    ///      round's fees and the work. Here an index is taken only together with the prepay and the
+    ///      bond, so on these bounties index order IS start order, and whoever starts after a
+    ///      hunter ranks behind it. The work CID is also never public before its stake is down, so
+    ///      a copy can no longer be started in the gap between a prepare and its start.
+    ///      A windowed bounty keeps prepare-then-start: its work waits in the creator's window, and
+    ///      it requires trust in the creator anyway (see creatorApproveSubmission).
+    function submitAndStart(
+        uint256 bountyId,
+        string calldata evaluationCid,
+        string calldata hunterCid
+    ) external payable nonReentrant returns (uint256 submissionId) {
+        Bounty storage b = _mustBounty(bountyId);
+        require(b.creatorAssessmentWindowSize == 0, "windowed - use prepareSubmission");
+        (submissionId, , ) = _prepareSubmission(bountyId, evaluationCid, hunterCid);
+        _firstStart(b, subs[bountyId][submissionId], bountyId, submissionId);
+    }
+
+    /// @dev The first start of a submission: hold the bond, list it as pending, start the round.
+    function _firstStart(Bounty storage b, Submission storage s, uint256 bountyId, uint256 submissionId) private {
+        uint256 bond = b.bond;
+        require(msg.value >= bond, "wrong eth amount");
+        s.bondFunder = msg.sender;
+        s.bondHeld = uint96(bond);           // bounded at createBounty
+        _addPending(bountyId, submissionId);
+        _startRound(b, s, bountyId, submissionId, msg.value - bond);
     }
 
     function _prepareSubmission(
@@ -703,13 +740,13 @@ contract BountyEscrow {
         _award(b, s, bountyId, pay);
     }
 
-    /// @notice STEP 2: Fund and start the Verdikta evaluation by attaching ETH.
+    /// @notice WINDOWED BOUNTIES, STEP 2: once the creator's window has expired, fund and start the
+    ///         Verdikta evaluation by attaching ETH. (Without a window: submitAndStart.)
     /// @dev The caller attaches msg.value == startValue(bountyId): the round's prepay
     ///      (requiredPrepay) plus the bounty's hunter bond. The prepay goes to the EvaluationWallet,
     ///      which escrows it with the aggregator; the bond stays here until the submission resolves
     ///      (returned to the caller unless a hard fail forfeits it to the creator). No ERC20 approval.
-    /// @dev For Prepared submissions (no window): only the hunter can call.
-    /// @dev For PendingCreatorApproval submissions (window expired): anyone can call and fund.
+    /// @dev Anyone can call and fund.
     /// @dev Must be called BEFORE the submission deadline. Everything the hunter has to do
     ///      (prepare, wait out any creator window, start) happens before the deadline, so at
     ///      the deadline every submission is either paid, in evaluation (or awaiting a re-run),
@@ -723,22 +760,10 @@ contract BountyEscrow {
 
         _requireOpen(b);
 
-        bool fromCreatorWindow = s.status == SubmissionStatus.PendingCreatorApproval;
-
-        if (fromCreatorWindow) {
-            // After window expires, anyone can start arbitration and fund the evaluation
-            require(block.timestamp > s.creatorWindowEnd, "creator window still open");
-        } else {
-            require(s.status == SubmissionStatus.Prepared, "already started or resolved");
-            require(msg.sender == s.hunter, "only hunter");
-        }
-
-        uint256 bond = b.bond;
-        require(msg.value >= bond, "wrong eth amount");
-        s.bondFunder = msg.sender;
-        s.bondHeld = uint96(bond);           // bounded at createBounty
-        _addPending(bountyId, submissionId);
-        _startRound(b, s, bountyId, submissionId, msg.value - bond);
+        require(s.status == SubmissionStatus.PendingCreatorApproval, "already started or resolved");
+        // After window expires, anyone can start arbitration and fund the evaluation
+        require(block.timestamp > s.creatorWindowEnd, "creator window still open");
+        _firstStart(b, s, bountyId, submissionId);
     }
 
     /// @notice Draw the jury of a submission's current round, as its requester (the wallet), so the
@@ -1140,9 +1165,8 @@ contract BountyEscrow {
     /// @dev PAYOUT PRIORITY, both bounty kinds: is a LOWER-index submission by ANOTHER hunter
     ///      still in evaluation? Walks the pending list (see _pending); no aggregator call.
     ///
-    ///      Why index, not "first to complete": the work CID is public from the moment
-    ///      prepareSubmission lands, so on an open bounty anyone can prepare + start a copy
-    ///      of it at a higher index. Two oracle rounds over identical content complete in
+    ///      Why index, not "first to complete": the work CID is public once its submission
+    ///      lands, so on an open bounty anyone can submit a copy of it at a higher index. Two oracle rounds over identical content complete in
     ///      random order; "first to complete wins" would hand the copier the bounty about
     ///      half the time (more, with several copies). Index priority makes the earlier
     ///      submitter win whenever their own round passes: a later passing submission waits
@@ -1153,14 +1177,15 @@ contract BountyEscrow {
     ///      RERUN_WINDOW or is expired by anyone (expireRerun), at most MAX_ROUNDS times. Once a round
     ///      passes, _requireNoPassingSubmission refuses every first start and every re-run of a
     ///      HIGHER index; an earlier submission awaiting a re-run may still re-run (it never left
-    ///      the pending list, so the later pass was already waiting for it). Before that, starts need not follow index order: an
-    ///      earlier prepared submission that starts late takes priority over a later one in flight
-    ///      (its CID, and so its index, was public first).
+    ///      the pending list, so the later pass was already waiting for it).
     ///
-    ///      Only submissions IN EVALUATION hold priority. A prepared-but-unstarted
-    ///      submission holds none (it may never be funded), so a hunter must start promptly
-    ///      after preparing — the website / bundle flow does both back to back. Residual
-    ///      exposure: if the original's own round fails or times out, a copy can still win.
+    ///      On a bounty WITHOUT a window, index order is start order: submitAndStart takes the
+    ///      index together with the prepay and the bond, so no unstarted submission can sit on
+    ///      an early index and start late (see submitAndStart). On a WINDOWED bounty starts need
+    ///      not follow index order: a submission whose window ended earlier and that starts late
+    ///      still takes priority over a later one in flight; that configuration requires trust
+    ///      in the creator. Residual exposure, both kinds: if the original's own round fails or
+    ///      times out, a copy can still win.
     ///
     ///      Same-hunter earlier siblings never block (both would pay the same address at the
     ///      same rate, so paying the later one first harms nobody), and resolved siblings

@@ -92,10 +92,16 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
     return (await f.escrow.getSubmission(bountyId, submissionId)).verdiktaAggId;
   }
 
+  // prepare and start are a WINDOWED bounty's two calls; without a window a submission is one call
+  // (submitAndStart, review 2026-12-08), and nothing can be prepared and left unstarted
+  const once = (f, bountyId, who, value, cid = HUNTER_CID) =>
+    f.escrow.connect(who).submitAndStart(bountyId, EVAL_CID, cid, { value });
+
   async function submit(f, bountyId, who = f.hunter) {
-    const p = await prepare(f, bountyId, who);
-    const aggId = await start(f, bountyId, p.submissionId, who);
-    return { ...p, aggId };
+    const submissionId = (await f.escrow.getBounty(bountyId)).submissions;
+    await once(f, bountyId, who, await f.escrow.startValue(bountyId));
+    const s = await f.escrow.getSubmission(bountyId, submissionId);
+    return { submissionId, wallet: s.evalWallet, aggId: s.verdiktaAggId };
   }
 
   const aggOf = async (f) => ethers.getContractAt("MockVerdiktaAggregator", await f.escrow.aggregator());
@@ -180,13 +186,12 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
     it("start takes exactly prepay + bond and holds the bond; the wallet is the requester", async function () {
       const f = await loadFixture(fixture);
       const { bountyId } = await createBounty(f);
-      const { submissionId, wallet } = await prepare(f, bountyId);
       const prepay = await f.escrow.requiredPrepay(bountyId);
-      await expect(f.escrow.connect(f.hunter).startPreparedSubmission(bountyId, submissionId, { value: prepay }))
-        .to.be.revertedWith("wrong eth amount");
-      await expect(f.escrow.connect(f.hunter).startPreparedSubmission(bountyId, submissionId, { value: prepay + BOND + 1n }))
-        .to.be.revertedWith("wrong eth amount");
-      const aggId = await start(f, bountyId, submissionId);
+      await expect(once(f, bountyId, f.hunter, prepay)).to.be.revertedWith("wrong eth amount");
+      await expect(once(f, bountyId, f.hunter, prepay + BOND + 1n)).to.be.revertedWith("wrong eth amount");
+      await expect(once(f, bountyId, f.hunter, BOND - 1n)).to.be.revertedWith("wrong eth amount");
+      expect(await f.escrow.submissionCount(bountyId)).to.equal(0);          // a refused call leaves no submission
+      const { submissionId, wallet, aggId } = await submit(f, bountyId);
       const s = await f.escrow.getSubmission(bountyId, submissionId);
       expect([s.bondHeld, s.bondFunder, s.rounds]).to.deep.equal([BOND, f.hunter.address, 1n]);
       expect(await f.agg.requesterOf(aggId)).to.equal(wallet);
@@ -216,7 +221,7 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
 
     it("refuses a draw of a submission that is not in evaluation", async function () {
       const f = await loadFixture(fixture);
-      const { bountyId } = await createBounty(f);
+      const { bountyId } = await createBounty(f, { windowSize: HOUR });
       const { submissionId } = await prepare(f, bountyId);
       await expect(f.escrow.drawJury(bountyId, submissionId)).to.be.revertedWith("not pending");
     });
@@ -224,10 +229,13 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
     it("a jury the aggregator's live limits refuse (K above maxJury) reverts at start, BadJury", async function () {
       const f = await loadFixture(fixture);
       const { bountyId } = await createBounty(f, { jury: LARGE });
-      const { submissionId } = await prepare(f, bountyId);
+      const windowed = await createBounty(f, { jury: LARGE, windowSize: HOUR });
+      const { submissionId } = await prepare(f, windowed.bountyId);
+      await time.increase(HOUR + 1);
       await f.agg.setLimits(8, 3600);                                       // the owner lowers maxJury below K = 10
       const value = await f.escrow.startValue(bountyId);
-      await expect(f.escrow.connect(f.hunter).startPreparedSubmission(bountyId, submissionId, { value }))
+      await expect(once(f, bountyId, f.hunter, value)).to.be.revertedWithCustomError(f.agg, "BadJury");
+      await expect(f.escrow.connect(f.hunter).startPreparedSubmission(windowed.bountyId, submissionId, { value }))
         .to.be.revertedWithCustomError(f.agg, "BadJury");
     });
   });
@@ -499,10 +507,8 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
         expect(await f.escrow.nextAction(bountyId, submissionId)).to.equal("RERUN");
         await rerun(f, bountyId, submissionId);
         // a NEW submission still cannot start: it could never beat the passing round
-        const third = await prepare(f, bountyId, f.other);
-        await expect(f.escrow.connect(f.other).startPreparedSubmission(bountyId, third.submissionId, { value: await f.escrow.startValue(bountyId) }))
+        await expect(once(f, bountyId, f.other, await f.escrow.startValue(bountyId), mkCid("third")))
           .to.be.revertedWith("another submission already passed - finalize it first");
-        expect(await f.escrow.nextAction(bountyId, third.submissionId)).to.equal("DEAD");
         await runRound(f, bountyId, submissionId, mix(4, 4));
         if (order === "later first") {
           await expect(f.escrow.finalizeSubmission(bountyId, later.submissionId))
@@ -659,9 +665,12 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
         const f = await loadFixture(fixture);
         const { bountyId } = await createBounty(f, { jury, quota: 3, forfeitLine: 1 });
         expect(await f.escrow.juryProblem(bountyId)).to.equal(reason);
-        const p = await prepare(f, bountyId);
-        expect(await f.escrow.nextAction(bountyId, p.submissionId)).to.equal("DEAD");
-        await expect(start(f, bountyId, p.submissionId)).to.be.reverted;
+        await expect(once(f, bountyId, f.hunter, await f.escrow.startValue(bountyId))).to.be.reverted;
+        const windowed = await createBounty(f, { jury, quota: 3, forfeitLine: 1, windowSize: HOUR });
+        const p = await prepare(f, windowed.bountyId);
+        await time.increase(HOUR + 1);
+        expect(await f.escrow.nextAction(windowed.bountyId, p.submissionId)).to.equal("DEAD");
+        await expect(start(f, windowed.bountyId, p.submissionId)).to.be.reverted;
       });
     }
 

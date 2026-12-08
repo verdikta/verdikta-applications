@@ -9,7 +9,7 @@ let reservedWei = 0n;
 // way: RESOLVE_GAS_LIMIT_FALLBACK). So its limit never drops below this floor; unused gas is not charged.
 export const MIN_GAS_LIMIT = Object.freeze({ closeFailedRound: 2_500_000n });
 // The live value each payable call must attach: a first start takes the prepay plus the hunter bond, a re-run the prepay.
-const LIVE_VALUE = Object.freeze({ startPreparedSubmission: 'startValue', rerunSubmission: 'requiredPrepay' });
+const LIVE_VALUE = Object.freeze({ submitAndStart: 'startValue', startPreparedSubmission: 'startValue', rerunSubmission: 'requiredPrepay' });
 export async function preflightDeployment(network, provider, baseUrl) {
   const d = escrowDeployment(network);
   if (`${baseUrl.replace(/\/+$/, '')}/api/docs` !== d.docsUrl) throw new Error('Use the reviewed network API origin');

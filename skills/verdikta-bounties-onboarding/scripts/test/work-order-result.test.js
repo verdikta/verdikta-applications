@@ -57,7 +57,7 @@ test('submit_to_bounty refuses to upload a failing work-order result and uploads
   const { description, good, bad } = await workOrder('review-v1');
   const resultFile = `${dir}/result.json`, evidence = `${dir}/evidence.md`;
   await writeFile(evidence, '# evidence');
-  const bounty = { evaluationCid: cid, targetHunter: creator };
+  const bounty = { evaluationCid: cid, targetHunter: creator, creatorAssessmentWindowSize: 3600n };
   const transaction = { to: d.address, chainId: d.chainId, value: '0', data: iface.encodeFunctionData('prepareSubmission', [7, cid, hunterCid]) };
   function harness(args) {
     const sent = [];

@@ -1321,6 +1321,33 @@
   },
   {
     "type": "function",
+    "name": "submitAndStart",
+    "constant": false,
+    "stateMutability": "payable",
+    "payable": true,
+    "inputs": [
+      {
+        "type": "uint256",
+        "name": "bountyId"
+      },
+      {
+        "type": "string",
+        "name": "evaluationCid"
+      },
+      {
+        "type": "string",
+        "name": "hunterCid"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "submissionId"
+      }
+    ]
+  },
+  {
+    "type": "function",
     "name": "walletImplementation",
     "constant": true,
     "stateMutability": "view",

@@ -141,8 +141,8 @@ The API key is only shown once; store it securely.
 5) **On-chain steps (still required)**
    The backend does not start the evaluation for you. You must perform:
 
-   - `prepareSubmission(bountyId, evaluationCid, hunterCid)`
-   - `startPreparedSubmission(bountyId, submissionId)` with exact live `startValue(bountyId)` ETH value (the prepay plus the hunter bond)
+   - bounty without a creator window: ONE transaction, `submitAndStart(bountyId, evaluationCid, hunterCid)` with the exact live `startValue(bountyId)` ETH value (the prepay plus the hunter bond); `prepareSubmission` reverts there
+   - windowed bounty: `prepareSubmission(bountyId, evaluationCid, hunterCid)`, then, once the creator window has expired, `startPreparedSubmission(bountyId, submissionId)` with the exact live `startValue(bountyId)`
    - the round must then be drawn and moved on: `drawJury(bountyId, submissionId)` from two blocks after the start (twice on a beacon bounty), then `closeCommits(aggId)` / `promote(aggId)` on the escrow's aggregator (`aggregator()`). Anyone may send them and the server's keeper usually does; `POST /api/jobs/:jobId/submissions/:id/round-step` returns the one that succeeds now, and `nextAction(bountyId, submissionId)` names it
    - after the result: `finalizeSubmission` (a pass is paid; a soft fail may `rerunSubmission` with `requiredPrepay`; a hard fail forfeits the bond), or `closeFailedRound` for a round with no result
 

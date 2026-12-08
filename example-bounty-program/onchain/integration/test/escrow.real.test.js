@@ -90,13 +90,12 @@ describe("BountyEscrow x real v2 aggregator", function () {
   }
 
   async function prepareStart(b, evalCid, label = "small", who = hunter) {
-    const rc = await (await escrow.connect(who).prepareSubmission(b, evalCid, mkCid("hunter" + Math.random()))).wait();
-    const ev = rc.logs.map((l) => { try { return escrow.interface.parseLog(l); } catch { return null; } }).find((x) => x && x.name === "SubmissionPrepared");
-    const s = ev.args.submissionId, wallet = ev.args.evalWallet;
+    // one call on a bounty without a window (submitAndStart, review 2026-12-08)
+    const s = (await escrow.getBounty(b)).submissions;
     const value = await escrow.startValue(b);
-    await sendExact(`startPreparedSubmission (${label})`, escrow.connect(who), "startPreparedSubmission", [b, s], { value });
-    const aggId = (await escrow.getSubmission(b, s)).verdiktaAggId;
-    return { s, wallet, aggId };
+    await sendExact(`submitAndStart (${label})`, escrow.connect(who), "submitAndStart", [b, evalCid, mkCid("hunter" + Math.random())], { value });
+    const sub = await escrow.getSubmission(b, s);
+    return { s, wallet: sub.evalWallet, aggId: sub.verdiktaAggId };
   }
 
   /** nextAction, cross-checked against what actually simulates */
@@ -675,11 +674,7 @@ describe("BountyEscrow x real v2 aggregator", function () {
     await keeper.connect(deployer).setSelection(5, scan, live);              // below K = 6
     try {
       expect(await escrow.juryProblem(ok.b)).to.equal("K above the keeper's shortlist");
-      const rc = await (await escrow.connect(hunter).prepareSubmission(ok.b, ok.evalCid, mkCid("hunter9"))).wait();
-      const s = rc.logs.map((l) => { try { return escrow.interface.parseLog(l); } catch { return null; } })
-        .find((x) => x && x.name === "SubmissionPrepared").args.submissionId;
-      expect(await escrow.nextAction(ok.b, s)).to.equal("DEAD");
-      await expect(escrow.connect(hunter).startPreparedSubmission(ok.b, s, { value: await escrow.startValue(ok.b) })).to.be.reverted;
+      await expect(escrow.connect(hunter).submitAndStart(ok.b, ok.evalCid, mkCid("hunter9"), { value: await escrow.startValue(ok.b) })).to.be.reverted;
     } finally {
       await keeper.connect(deployer).setSelection(sl, scan, live);
     }

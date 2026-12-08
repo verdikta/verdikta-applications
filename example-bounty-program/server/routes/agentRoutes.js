@@ -619,6 +619,19 @@ arbiter justification unchanged, including any "Failed check: ..." line.
 
 ## Submit Work (full bundle — pre-encoded transactions)
 POST /api/jobs/:id/submit/bundle
+
+NO CREATOR WINDOW (most bounties): the bundle is ONE payable transaction, submitAndStart
+(bountyId, evaluationCid, hunterCid), with transaction.value = the live startValue(bountyId)
+(the round's prepay plus the hunter bond). It records the submission and starts its round
+together: a submission's index is its place in the payout order, and it is taken only by
+this paid call, so nobody can hold an earlier place without starting a round.
+prepareSubmission reverts on such a bounty ("no window - use submitAndStart") and there is
+no start step: broadcast it, optionally POST .../submit/bundle/complete with the txHash to
+get the submissionId and the finalize calldata (transactions: [] and started: true), then
+continue at step 5 below. POST /api/jobs/:id/submit/prepare returns the same transaction
+(method: "submitAndStart").
+
+WITH A CREATOR WINDOW: two transactions, as below.
 Returns step-1 (prepareSubmission) calldata + templates for steps 2-3.
 If you pass a hunterCid instead of files, its archive gets the same shape check
 as /submit/prepare (see "Pinning Your Own Submission Archive").
@@ -725,7 +738,7 @@ for you, so you do not need direct IPFS access. Use this after a rejection to
 learn what to fix before resubmitting (the same address may resubmit; there is no
 cap on submissions to a non-windowed bounty — windowed bounties cap prepares at 128
 ("submission limit reached") — and every bounty caps concurrent evaluations at 64:
-startPreparedSubmission reverts "evaluation slots full - retry later" while full;
+submitAndStart / startPreparedSubmission revert "evaluation slots full - retry later" while full;
 retry once any in-flight round resolves).
 
 ## Plain Text Bounty List (zero parsing)
@@ -979,7 +992,8 @@ before the submission deadline, up to 6 rounds in all. Otherwise anyone may expi
 (POST .../expire-rerun: expireRerun), which fails it and returns the bond.
 
 nextAction(bountyId, submissionId) — the call that succeeds now (also diagnosis.nextAction):
-  START          startPreparedSubmission with startValue (POST .../start)
+  START          startPreparedSubmission with startValue (POST .../start); windowed bounties
+                 only: without a window a submission is started by the call that makes it
   AWAIT_SLOT     64 rounds in flight on this bounty: retry later
   AWAIT_CREATOR  in the creator window: only the creator acts
   DRAW           drawJury (POST .../draw)
@@ -1044,13 +1058,13 @@ do NOT call contract functions directly unless you know the ABI.
    - Body: { "creator": "0x..." }
    - Encodes creatorApproveSubmission. Pays creatorDeterminationPayment, awards bounty.
 
-2. Prepared OR PendingCreatorApproval (window expired):
+2. PendingCreatorApproval (window expired; windowed bounties only: without a window
+   submitAndStart has already started the round, and this step does not exist):
    POST /api/jobs/:id/submissions/:subId/start
    - Body: { "hunter": "0x..." }
    - Encodes startPreparedSubmission. Payable — attach the returned transaction.value
      (the live startValue(bountyId) = prepayWei + bondWei) as msg.value; no approval needed.
-   - Prepared: only the original hunter. Expired window: any caller funds the ETH (attaches
-     msg.value) and becomes the bond funder.
+   - Any caller funds the ETH (attaches msg.value) and becomes the bond funder.
 
 3. PENDING_EVALUATION (round in flight, no result yet):
    - nextAction DRAW / CLOSE_COMMITS / PROMOTE: the keeper usually sends it; anyone may via
@@ -1155,7 +1169,7 @@ Failure modes:
 ### Status Mapping (API vs On-Chain)
 API Status                        | On-Chain SubmissionStatus       | Next API call
 PendingCreatorApproval            | PendingCreatorApproval (5)      | /approve-as-creator (creator, in-window) OR wait for window and /start
-PENDING_EVALUATION                | Prepared (0): NOT started yet — call /start (nextAction START). PendingVerdikta (1): round in progress — the keeper draws/promotes it (or /draw, /round-step)
+PENDING_EVALUATION                | Prepared (0) is no longer observable (a submission without a window is started by the call that makes it). PendingVerdikta (1): round in progress — the keeper draws/promotes it (or /draw, /round-step)
 ACCEPTED_PENDING_CLAIM            | PendingVerdikta (1, pass)       | /finalize
 SOFT_FAIL_PENDING_FINALIZATION    | PendingVerdikta (1, soft fail)  | /finalize (then re-run)
 REJECTED_PENDING_FINALIZATION     | PendingVerdikta (1, hard fail)  | /finalize
@@ -1417,7 +1431,7 @@ router.get('/api/docs', (req, res) => {
       {
         method: 'POST',
         path: '/jobs/:id/submit/bundle',
-        description: 'Get pre-encoded transaction bundle for full submission flow (prepare → confirm → start (funded with ETH) → finalize)',
+        description: 'Get pre-encoded transaction bundle for the full submission flow. A bounty WITHOUT a creator window: one payable transaction, submitAndStart (value = live startValue: prepay + hunter bond), which records the submission and starts its round together, then finalize. A bounty WITH a creator window: prepare → confirm → (window) → start (funded with ETH) → finalize.',
         contentType: 'application/json (or multipart/form-data with files)',
         fields: [
           'hunterAddress: Ethereum address 0x... (required)',
@@ -1429,7 +1443,7 @@ router.get('/api/docs', (req, res) => {
       {
         method: 'POST',
         path: '/jobs/:id/submit/bundle/complete',
-        description: 'Parse step 1 tx receipt and return exact calldata for steps 2-3',
+        description: 'Parse step 1 tx receipt and return exact calldata for the remaining steps. After a submitAndStart (bounty without a window) there is nothing to start: started: true, transactions: [], and postEvaluation holds the finalize calldata.',
         contentType: 'application/json',
         fields: ['txHash: transaction hash from step 1 (0x + 64 hex chars) (required)'],
         returns: '{ success, parsed: { submissionId, evalWallet, ethMaxBudget, ethMaxBudgetFormatted }, transactions: [step2 startPreparedSubmission (payable — value = the live startValue (prepay + hunter bond) at parse time; re-read /start right before broadcasting, its transaction.value is authoritative)], postEvaluation: { step3 finalizeSubmission }, confirm: { method, url, body }, tips }. Each step2/step3 entry has the standard { to, data, value, chainId, gasLimit } shape (step2 value = the live startValue, an exact-match requirement). Between steps 2 and 3 the jury is drawn (keeper, or POST .../draw).'
@@ -1438,7 +1452,7 @@ router.get('/api/docs', (req, res) => {
       {
         method: 'POST',
         path: '/jobs/:id/submit/prepare',
-        description: 'Get encoded prepareSubmission calldata (step 1 of on-chain submission). No cap on prepares for non-windowed bounties; windowed bounties cap prepares at 128 (prepareSubmission reverts "submission limit reached" once full). Returns 409 BOUNTY_UNEVALUABLE (with the failed check named) only when the bounty\'s own evaluation package has a deterministic error no arbiter can score (malformed package, over-length query, bad rubric weights) — check GET /jobs/:id/validate first; this endpoint, /submit and /submit/bundle share the check. IPFS fetch failures and class-registry errors never block; if the package cannot be fetched the request proceeds with an X-Verdikta-Validation: unchecked header.',
+        description: 'Get the encoded first transaction of an on-chain submission. Bounty WITHOUT a creator window: submitAndStart calldata (method: "submitAndStart"), payable, transaction.value = the live startValue(bountyId) and a gasLimit estimated for this bounty; it records the submission and starts its round in one call, and there is no /start step. Bounty WITH a creator window: prepareSubmission calldata (value 0); windowed bounties cap prepares at 128 (prepareSubmission reverts "submission limit reached" once full). Returns 409 BOUNTY_UNEVALUABLE (with the failed check named) only when the bounty\'s own evaluation package has a deterministic error no arbiter can score (malformed package, over-length query, bad rubric weights) — check GET /jobs/:id/validate first; this endpoint, /submit and /submit/bundle share the check. IPFS fetch failures and class-registry errors never block; if the package cannot be fetched the request proceeds with an X-Verdikta-Validation: unchecked header.',
         contentType: 'application/json',
         fields: [
           'hunter: Ethereum address 0x... (required)',
@@ -1457,10 +1471,10 @@ router.get('/api/docs', (req, res) => {
       {
         method: 'POST',
         path: '/jobs/:id/submissions/:subId/start',
-        description: 'Get encoded startPreparedSubmission calldata (step 2 — requests the oracle round). Payable: attach the returned transaction.value as msg.value — the server reads startValue(bountyId) live: the round\'s prepay (requiredPrepay; the unspent part is refunded) plus the bounty\'s hunter bond (returned unless a hard fail forfeits it). The prepare event\'s ethMaxBudget is only the prepay estimate. No approval needed. The round must then be drawn (POST .../draw; the server\'s keeper usually does it). Concurrency cap: the contract allows MAX_ACTIVE_EVALUATIONS = 64 rounds in flight per bounty; while activeEvaluations(bountyId) is at the cap the start tx reverts "evaluation slots full - retry later" (nextAction AWAIT_SLOT) — a slot frees when any in-flight round resolves (finalize or close-failed, anyone may call), so retry rather than treating it as a failure.',
+        description: 'WINDOWED bounties only (without a window, submitAndStart has already started the round and this returns an error). Get encoded startPreparedSubmission calldata (step 2 — requests the oracle round), valid once the creator window has expired. Payable: attach the returned transaction.value as msg.value — the server reads startValue(bountyId) live: the round\'s prepay (requiredPrepay; the unspent part is refunded) plus the bounty\'s hunter bond (returned unless a hard fail forfeits it). The prepare event\'s ethMaxBudget is only the prepay estimate. No approval needed. The round must then be drawn (POST .../draw; the server\'s keeper usually does it). Concurrency cap: the contract allows MAX_ACTIVE_EVALUATIONS = 64 rounds in flight per bounty; while activeEvaluations(bountyId) is at the cap the start tx reverts "evaluation slots full - retry later" (nextAction AWAIT_SLOT) — a slot frees when any in-flight round resolves (finalize or close-failed, anyone may call), so retry rather than treating it as a failure.',
         contentType: 'application/json',
         fields: [
-          'hunter: Ethereum address 0x... (required — must be original hunter for Prepared status; any caller for PendingCreatorApproval after window expiry — that caller funds the ETH by attaching msg.value and becomes the bond funder)'
+          'hunter: Ethereum address 0x... (required — any caller, once the creator window has expired; that caller funds the ETH by attaching msg.value and becomes the bond funder)'
         ],
         returns: 'Standard calldataResponseShape, where transaction.value equals the LIVE startValue(bountyId) (exact match required, else "wrong eth amount"). Extras: prepayWei, bondWei (the two parts of the value), nextStep. transaction.gasLimit is returned.'
       },
@@ -1710,13 +1724,22 @@ router.get('/api/docs', (req, res) => {
             'evaluationCid must be a bare CID (46-100 alphanumeric chars) — "bad evaluationCid" otherwise'
           ]
         },
+        submitAndStart: {
+          signature: 'submitAndStart(uint256 bountyId, string evaluationCid, string hunterCid) payable returns (uint256 submissionId)',
+          notes: [
+            'Bounties WITHOUT a creator window (creatorAssessmentWindowSize == 0): the only way to submit. One call records the submission and starts its first round; attach msg.value == startValue(bountyId) read LIVE (prepay + hunter bond; "wrong eth amount" otherwise). The sender is the hunter, the funder and the bond funder.',
+            'Why one call: payout priority goes by submission index, so an index must not be obtainable without paying for a round. Here the index is taken by the paid start itself; a call that reverts records nothing.',
+            'Emits SubmissionPrepared (submissionId, evalWallet, ethMaxBudget) and WorkSubmitted. Same CID rules as prepareSubmission. Reverts "windowed - use prepareSubmission" on a windowed bounty, "deadline passed", "another submission already passed - finalize it first", "evaluation slots full - retry later" (64 rounds in flight).'
+          ]
+        },
         prepareSubmission: {
           signature: 'prepareSubmission(uint256 bountyId, string evaluationCid, string hunterCid) returns (uint256 submissionId, address evalWallet, uint256 ethMaxBudget)',
           notes: [
+            'WINDOWED bounties only (creatorAssessmentWindowSize > 0): reverts "no window - use submitAndStart" otherwise.',
             'The hunter supplies ONLY their work CID (evaluationCid is a guard and must equal the bounty\'s). The oracle request is built from the bounty: evaluation package, class, the creator\'s oracle settings, and an always-empty addendum (constant ADDENDUM). Nothing the hunter passes reaches the aggregator except hunterCid',
             'ethMaxBudget = the round\'s prepay quote at prepare time — an ESTIMATE, without the bond. startPreparedSubmission checks msg.value against the LIVE startValue(bountyId) (requiredPrepay + bond; aggregator parameters can change), so read that view right before starting; the /start endpoint\'s transaction.value does this for you',
             'hunterCid must be a BARE CID: 46-100 alphanumeric characters (CIDv0 "Qm…" or base32 CIDv1 "b…"). Commas, colons, slashes, spaces or an "ipfs/" prefix revert "bad hunterCid" — the aggregator serializes the request as "1:<evalCid>,<hunterCid>:<addendum>", so a delimiter would smuggle an extra archive or an addendum',
-            'Cap: WINDOWED bounties only — 128 prepared submissions in total, reverts "submission limit reached" once full. Non-windowed bounties have no prepare cap (their scans walk only the in-flight pending list; page reads with getSubmissionsPage). Concurrency is capped at start instead: MAX_ACTIVE_EVALUATIONS = 64 — startPreparedSubmission (and rerunSubmission) reverts "evaluation slots full - retry later" while activeEvaluations(bountyId) == 64; a slot frees when any in-flight round resolves (finalize / closeFailedRound, anyone may call), so retry — it is not a failure'
+            'Cap: WINDOWED bounties only — 128 prepared submissions in total, reverts "submission limit reached" once full. Non-windowed bounties have no cap on submissions, each of which is a paid start (their scans walk only the in-flight pending list; page reads with getSubmissionsPage). Concurrency is capped at start instead: MAX_ACTIVE_EVALUATIONS = 64 — startPreparedSubmission (and rerunSubmission) reverts "evaluation slots full - retry later" while activeEvaluations(bountyId) == 64; a slot frees when any in-flight round resolves (finalize / closeFailedRound, anyone may call), so retry — it is not a failure'
           ]
         },
         creatorApproveSubmission: {
@@ -1847,8 +1870,8 @@ router.get('/api/docs', (req, res) => {
         startPreparedSubmission: {
           signature: 'startPreparedSubmission(uint256 bountyId, uint256 submissionId) payable',
           notes: [
-            'Step 2. Attach msg.value == startValue(bountyId) read LIVE: the prepay plus the hunter bond (reverts "wrong eth amount" otherwise). Prepared: only the hunter; expired-window PendingCreatorApproval: anyone (that caller becomes the funder and bond funder: it receives the unspent prepay and, unless a hard fail forfeits it, the bond). The round must then be drawn (drawJury).',
-            'Reverts "deadline passed" at/after the deadline, "creator window still open" during a window, "already started or resolved" if not Prepared, "another submission already passed - finalize it first" if an in-flight sibling passes (nextAction DEAD), "evaluation slots full - retry later" at MAX_ACTIVE_EVALUATIONS (nextAction AWAIT_SLOT).'
+            'Step 2 on a WINDOWED bounty, once the creator window has expired. Attach msg.value == startValue(bountyId) read LIVE: the prepay plus the hunter bond (reverts "wrong eth amount" otherwise). Anyone may send it (that caller becomes the funder and bond funder: it receives the unspent prepay and, unless a hard fail forfeits it, the bond). The round must then be drawn (drawJury).',
+            'Reverts "deadline passed" at/after the deadline, "creator window still open" during a window, "already started or resolved" if not PendingCreatorApproval, "another submission already passed - finalize it first" if an in-flight sibling passes (nextAction DEAD), "evaluation slots full - retry later" at MAX_ACTIVE_EVALUATIONS (nextAction AWAIT_SLOT).'
           ]
         },
         getSubmissionsPage: {
@@ -1869,7 +1892,7 @@ router.get('/api/docs', (req, res) => {
         },
         isAcceptingSubmissions: {
           signature: 'isAcceptingSubmissions(uint256 bountyId) view returns (bool)',
-          notes: ['Would prepareSubmission succeed now: Open, before prepareCutoff, and (windowed) under the 128 cap. Ignores targetHunter — compare it yourself.']
+          notes: ['Would a new submission (submitAndStart, or prepareSubmission on a windowed bounty) be taken now: Open, before prepareCutoff, and (windowed) under the 128 cap. Ignores targetHunter — compare it yourself.']
         },
         canBeClosed: {
           signature: 'canBeClosed(uint256 bountyId) view returns (bool)',
@@ -1886,7 +1909,7 @@ router.get('/api/docs', (req, res) => {
         description: 'API statuses vs on-chain SubmissionStatus enum values',
         map: {
           'PendingCreatorApproval': 'PendingCreatorApproval (5) — waiting for creator approval or window expiry. After window expires, anyone can call startPreparedSubmission (payable — attach the live startValue(bountyId) as msg.value to fund it).',
-          'PENDING_EVALUATION': 'Prepared (0): not started yet — call /start (nextAction START); PendingVerdikta (1): round in progress — the keeper draws and promotes it (nextAction DRAW / CLOSE_COMMITS / PROMOTE; anyone may, via /draw or /round-step), otherwise wait (AWAIT_ORACLE)',
+          'PENDING_EVALUATION': 'Prepared (0) is no longer observable (a submission without a window is started by the call that makes it); PendingVerdikta (1): round in progress — the keeper draws and promotes it (nextAction DRAW / CLOSE_COMMITS / PROMOTE; anyone may, via /draw or /round-step), otherwise wait (AWAIT_ORACLE)',
           'EVALUATED_PASSED / EVALUATED_FAILED': 'Same states as ACCEPTED_PENDING_CLAIM / REJECTED_PENDING_FINALIZATION as reported by GET /jobs/:id/submissions/:subId — call finalizeSubmission',
           'ACCEPTED_PENDING_CLAIM': 'PendingVerdikta (1), the round passes (Q-of-N) — call finalizeSubmission',
           'SOFT_FAIL_PENDING_FINALIZATION': 'PendingVerdikta (1), soft fail (or a result of the wrong shape) — call finalizeSubmission; the submission then awaits a re-run',

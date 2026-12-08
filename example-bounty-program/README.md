@@ -134,7 +134,9 @@ Receipt URL format: `bounties.verdikta.org/r/{jobId}/{submissionId}`
 
 ## Submission Flow (prepare, start, draw, finalize)
 
-A submission takes two hunter transactions, then the oracle round is drawn and run, then a finalize call settles the result:
+**A bounty without a creator window takes ONE hunter transaction:** `submitAndStart(bountyId, evaluationCid, hunterCid)`, payable, with `msg.value = startValue(bountyId)`. It does steps 1 and 2 below together (same CID rules, same event, same value), and `prepareSubmission` reverts on such a bounty (`no window - use submitAndStart`). A submission's index is its place in the payout order, and this paid call is the only way to take one, so nobody can hold an earlier place without starting a round. `POST /api/jobs/:id/submit/prepare` and `/submit/bundle` return that one transaction.
+
+**A windowed bounty takes two transactions** (`submitAndStart` reverts on it: `windowed - use prepareSubmission`): prepare, then, once the creator window has expired without an approval, start (anyone may fund it). Then, for both kinds, the oracle round is drawn and run, and a finalize call settles the result:
 
 1. **Prepare Submission** (`prepareSubmission(bountyId, evaluationCid, hunterCid)`)
    - Deploys EvaluationWallet contract

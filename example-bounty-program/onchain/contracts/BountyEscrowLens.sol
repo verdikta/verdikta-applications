@@ -183,7 +183,8 @@ contract BountyEscrowLens {
         return "UNKNOWN"; // Should never happen
     }
 
-    /// @notice Would prepareSubmission succeed for this bounty RIGHT NOW (ignoring who calls)?
+    /// @notice Would a new submission (submitAndStart, or prepareSubmission on a windowed bounty) be
+    ///         accepted for this bounty RIGHT NOW (ignoring who calls, and what a start also needs)?
     /// @dev Open, before the effective prepare cutoff (see prepareCutoff — on windowed bounties
     ///      the creator window must still fit before the deadline), and on windowed bounties
     ///      below MAX_SUBMISSIONS_PER_BOUNTY. Does NOT consider targetHunter: on a targeted
@@ -240,7 +241,8 @@ contract BountyEscrowLens {
         return escrow.pendingSubmissionIds(bountyId).length == 0;
     }
 
-    /// @notice The last timestamp at which prepareSubmission can succeed for this bounty:
+    /// @notice The last timestamp at which a new submission (submitAndStart, or prepareSubmission on
+    ///         a windowed bounty) can succeed for this bounty:
     ///         deadline - 1 for plain bounties; on windowed bounties the creator window must
     ///         end at least two seconds before the deadline (one second to start), so it is
     ///         deadline - window - 2. May already be in the past. 0 if the bounty is not Open.
@@ -256,7 +258,8 @@ contract BountyEscrowLens {
         return d > w + 2 ? d - w - 2 : 0;
     }
 
-    /// @notice What startPreparedSubmission takes RIGHT NOW: requiredPrepay plus the hunter bond.
+    /// @notice What submitAndStart and startPreparedSubmission take RIGHT NOW: requiredPrepay plus
+    ///         the hunter bond.
     function startValue(uint256 bountyId) external view returns (uint256) {
         return escrow.requiredPrepay(bountyId) + escrow.getBounty(bountyId).bond;
     }
@@ -333,8 +336,9 @@ contract BountyEscrowLens {
     /// @notice What can be done with a submission RIGHT NOW — the on-chain "diagnose".
     /// @dev Every label is the call that will SUCCEED now (not merely the state the submission
     ///      is in). Returns one of:
-    ///   "START"          — startPreparedSubmission is callable (Prepared: by the hunter;
-    ///                      expired-window PendingCreatorApproval: by anyone) — attach startValue()
+    ///   "START"          — startPreparedSubmission is callable, by anyone (a windowed bounty's
+    ///                      submission whose creator window has expired) — attach startValue().
+    ///                      A bounty without a window has no such step: submitAndStart does both
     ///   "AWAIT_SLOT"     — a start or re-run would revert "evaluation slots full": wait for any
     ///                      round of the bounty to resolve
     ///   "AWAIT_CREATOR"  — in its creator window; only the creator can act (creatorApproveSubmission)

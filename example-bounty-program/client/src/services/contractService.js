@@ -741,7 +741,80 @@ class ContractService {
   }
 
   /**
-   * STEP 2: Start the prepared submission (opens the first round of its evaluation).
+   * A bounty WITHOUT a creator window: submit and start in ONE transaction.
+   *
+   * submitAndStart(bountyId, evaluationCid, hunterCid) records the submission and opens its first
+   * round together, with msg.value = startValue(bountyId) (the round prepay plus the hunter bond),
+   * read live here. A submission's index is its place in the payout order, and this paid call is
+   * the only way to take one, so nobody can hold an earlier place without starting a round.
+   * (prepareSubmission reverts on these bounties; it is a windowed bounty's first step.)
+   *
+   * @returns {Promise<{submissionId, evalWallet, ethMaxBudget, txHash, blockNumber, gasUsed, valueWei, prepayWei, bondWei}>}
+   */
+  async submitAndStart(bountyId, evaluationCid, hunterCid) {
+    if (!this.contract) {
+      throw new Error('Contract not initialized. Call connect() first.');
+    }
+
+    let sv;
+    try {
+      sv = await this.getStartValue(bountyId);
+    } catch (e) {
+      throw new Error(`Could not read startValue(bountyId) (the round prepay plus the hunter bond) from the escrow — retry shortly. ${e.shortMessage || e.message || ''}`.trim());
+    }
+    const value = sv.startValue;
+
+    try {
+      // Dry-run to surface revert reasons before prompting the wallet
+      try {
+        await this.contract.submitAndStart.staticCall(bountyId, evaluationCid, hunterCid, { value });
+      } catch (e) {
+        const decoded = this._decodeRevertReason(e, [this.contract]);
+        const msg = (decoded || e?.message || '').toLowerCase();
+        if (msg.includes('wrong eth amount')) throw new Error('Incorrect ETH amount: the submission attaches startValue (the round prepay plus the hunter bond), and it changed — retry');
+        if (msg.includes('already passed')) throw new Error('Another submission already passed — finalize it first');
+        if (msg.includes('deadline passed')) throw new Error('The submission deadline has passed — this bounty takes no more submissions');
+        const friendly = friendlyRevertMessage(msg);
+        if (friendly) throw new Error(friendly);
+        throw e;
+      }
+
+      const tx = await this.contract.submitAndStart(bountyId, evaluationCid, hunterCid, { value });
+      console.log('📤 Transaction sent:', tx.hash);
+      const receipt = await tx.wait();
+
+      for (const log of receipt.logs ?? []) {
+        try {
+          const parsed = this.contract.interface.parseLog(log);
+          if (parsed?.name === 'SubmissionPrepared') {
+            return {
+              submissionId: Number(parsed.args.submissionId),
+              evalWallet: parsed.args.evalWallet,
+              ethMaxBudget: parsed.args.ethMaxBudget.toString(),
+              txHash: receipt.hash,
+              blockNumber: receipt.blockNumber,
+              gasUsed: receipt.gasUsed.toString(),
+              valueWei: value.toString(),
+              prepayWei: sv.prepay.toString(),
+              bondWei: sv.bond.toString()
+            };
+          }
+        } catch { /* not the escrow's event */ }
+      }
+      throw new Error('Could not parse SubmissionPrepared event from transaction');
+
+    } catch (error) {
+      console.error('Error submitting and starting:', error);
+      if (error.code === 'ACTION_REJECTED') {
+        throw new Error('Transaction rejected by user');
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Windowed bounties, after the creator window has expired: start the prepared submission (opens
+   * the first round of its evaluation). Anyone may send it.
    *
    * msg.value must equal startValue(bountyId) — the round prepay plus the hunter bond — read
    * live here (the ethMaxBudget from prepareSubmission is only a prepay estimate and misses the
@@ -778,7 +851,6 @@ class ContractService {
         const decoded = this._decodeRevertReason(e, [this.contract]);
         const msg = (decoded || e?.message || '').toLowerCase();
         if (msg.includes('wrong eth amount')) throw new Error('Incorrect ETH amount: start attaches startValue (the round prepay plus the hunter bond), and it changed — retry');
-        if (msg.includes('only hunter')) throw new Error('Only the submitting hunter can start this evaluation');
         if (msg.includes('creator window still open')) throw new Error('The creator approval window is still open');
         if (msg.includes('already passed')) throw new Error('Another submission already passed — finalize it first');
         if (msg.includes('deadline passed')) throw new Error('The submission deadline has passed — evaluations can no longer be started for this bounty');

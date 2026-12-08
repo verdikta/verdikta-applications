@@ -60,7 +60,7 @@ describe('the hunter bond: a hard fail pays it to the creator', () => {
 
   test('the API and the agent documentation carry it', () => {
     const routes = fs.readFileSync(path.join(__dirname, '../routes/jobRoutes.js'), 'utf8');
-    expect((routes.match(/bondNotice: jobBondNotice\(job\)/g) || []).length).toBe(4);   // details, submit flow, both prepares
+    expect((routes.match(/bondNotice: jobBondNotice\(job\)/g) || []).length).toBe(6);   // details, submit flow, both prepares, each with and without a window
     const agents = fs.readFileSync(path.join(__dirname, '../routes/agentRoutes.js'), 'utf8');
     expect(agents).toMatch(/BOND_FORFEIT_TO_CREATOR/);
     expect(agents).toMatch(/The creator gains when you hard-fail/);

@@ -220,10 +220,16 @@ describe('what counts', () => {
     assert.deepEqual(fv.record.listings, [], 'excluded classes');
     assert.equal(fv.notCounted.listings[0].reason, 'ORACLE_NOT_SITE', 'excluded classes');
     assert.equal(ids((await feed()).listings).includes(String(filtered.listingId)), false, 'the site offers no commit on a listing with excluded classes');
-    // a higher fee floor pays every juror more and boosts nobody: it still counts
-    const floor = await listing(ctx, { oracle: { ...site0, minOracleFee: '1' } });
-    await settled(site);
-    assert.deepEqual(ids((await view(floor.artifactHash)).record.listings), [String(floor.listingId)]);
+    // a fee floor other than the site's: the hunter prepays it for every seat, so a maker could price
+    // every claim out of reach and keep a counted listing with a clean badge (review 2026-12-08)
+    for (const minOracleFee of ['1', String(2n ** 80n)]) {
+      const floor = await listing(ctx, { oracle: { ...site0, minOracleFee } });
+      await settled(site);
+      const flv = await view(floor.artifactHash);
+      assert.deepEqual(flv.record.listings, [], `fee floor ${minOracleFee}`);
+      assert.equal(flv.notCounted.listings[0].reason, 'ORACLE_NOT_SITE', `fee floor ${minOracleFee}`);
+      assert.equal(ids((await feed()).listings).includes(String(floor.listingId)), false, 'the site offers no commit on a listing with its own fee floor');
+    }
   });
 
   test('a valid finding under a listing that does not count stays off the project\'s badge and shows apart', async () => {

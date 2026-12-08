@@ -32,9 +32,10 @@ const RETRY_MAX_MS = 6 * 3600_000;
 const EMPTY = Object.freeze({ repositories: Object.freeze({}), deployments: Object.freeze({}), terms: Object.freeze({}), forks: Object.freeze({}), devKeys: Object.freeze([]) });
 const LISTING_ID = /^[1-9][0-9]{0,30}$/;
 
-// ":x": decisions made before the check read a listing's excluded classes (2026-12-06) were stored
-// without the suffix and are not used: each such listing is read again.
-const termsKey = (listing) => `${listing.listingId}:${listing.listedTx}:x`;
+// The suffix names the rule a decision was made under, so a decision stored under an older rule is
+// not used and its listing is read again: none before the check read excluded classes (2026-12-06),
+// ":x" until a fee floor above the site's stopped being accepted (2026-12-08), ":x2" since.
+const termsKey = (listing) => `${listing.listingId}:${listing.listedTx}:x2`;
 
 export class ControlError extends Error {
   constructor(code, detail, status) {

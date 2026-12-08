@@ -189,7 +189,7 @@ export function termsDiffer(terms, onchain) {
     || !sameList([...list(onchain.knownIssueIds)].sort(), [...terms.knownIssueIds].sort());
 }
 
-const ORACLE_FIELDS = ['requestedClass', 'maxOracleFee', 'disputeMaxOracleFee', 'alpha'];
+const ORACLE_FIELDS = ['requestedClass', 'maxOracleFee', 'disputeMaxOracleFee', 'minOracleFee', 'alpha'];
 const JURY_FIELDS = ['K', 'M', 'N', 'P', 'timeout'];
 
 /**
@@ -197,9 +197,12 @@ const JURY_FIELDS = ['K', 'M', 'N', 'P', 'timeout'];
  * (listingOracle, for one of the listing classes). The archive does not hold them, so termsDiffer cannot
  * compare them, and they decide who judges every claim: a maker who lists the signed archive with its own
  * class, a fee ceiling only its own arbiters post under, or a price boost they alone get, picks the jury of
- * its own claims and takes its hunters' bonds. Only what can favour nobody is accepted besides: a higher fee
- * floor (it pays every juror more and scores every fee below it the same) and a smaller price boost (with
- * none, scaling 1, the base cost does nothing).
+ * its own claims and takes its hunters' bonds. Only what can favour nobody is accepted besides: a smaller
+ * price boost (with none, scaling 1, the base cost does nothing).
+ * The fee floor must be the site's own. A higher one was accepted until 2026-12-08, as paying every juror
+ * more and favouring nobody; but a claim's hunter prepays max(floor, ceiling) for every seat, the contract
+ * bounds the floor only at 2^96, and a maker who listed with a floor no hunter can pay kept a listing that
+ * counted and a badge that said no finding was upheld, on code nobody could afford to claim against.
  * Excluded classes (StakeAttestation.excludeClasses, set by the maker before the opening fund) are
  * the same power by another door: a maker that leaves out every class but its own arbiters' picks
  * its juries, and one that leaves out all of them gets no jury at all. This site's flow never
@@ -214,7 +217,6 @@ export function oracleDiffers(config, onchain) {
   if (!o || !o.jury) return true;
   if (!/^[0-9]+$/.test(String(onchain.excludedClasses ?? '')) || BigInt(onchain.excludedClasses) !== 0n) return true;
   if (ORACLE_FIELDS.some((f) => String(o[f]) !== String(site[f]))) return true;
-  if (BigInt(o.minOracleFee) < BigInt(site.minOracleFee)) return true;
   const scaling = BigInt(o.maxFeeBasedScaling);
   if (scaling > BigInt(site.maxFeeBasedScaling)) return true;
   if (scaling !== 1n && String(o.estimatedBaseCost) !== String(site.estimatedBaseCost)) return true;

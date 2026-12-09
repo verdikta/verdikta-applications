@@ -22,6 +22,7 @@ function synced(overrides = {}) {
     targetHunter: null,
     oracleSettings: { maxOracleFee: '1', alpha: 500, estimatedBaseCost: '1', maxFeeBasedScaling: 10 },
     _chainFieldsHealed: true,
+    _chainTerms: 2,   // terms already read from the chain (the rule of test/chainTerms.test.js)
     bountyAmount: 0.004,
     bountyAmountWei: '4000000000000000',
     ...overrides,

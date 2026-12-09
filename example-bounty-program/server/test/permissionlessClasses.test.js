@@ -263,7 +263,7 @@ describe('POST /jobs/create', () => {
     expect(decoded.requestedClass).toBe(717n);
     // the bounty carries the class preset's jury (item 15), and coverage is checked against its K
     expect(decoded.jury.toObject()).toEqual({ K: 6n, M: 5n, N: 4n, P: 3n, timeout: 900n });
-    expect(mockEligibility).toHaveBeenCalledWith(717, expect.anything(), { jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 } });
+    expect(mockEligibility).toHaveBeenCalledWith(717, expect.anything(), expect.objectContaining({ jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 } }));
   });
 
   it('takes the creator\'s jury override over the preset, and refuses a jury the escrow would', async () => {

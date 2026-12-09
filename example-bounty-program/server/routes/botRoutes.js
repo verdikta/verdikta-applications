@@ -9,41 +9,24 @@
 
 const express = require('express');
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
 const logger = require('../utils/logger');
 const { sendError, ErrorCodes } = require('../utils/apiErrors');
 
 const router = express.Router();
-const BOTS_FILE = path.join(__dirname, '..', 'data', 'bots.json');
+const { getBotRegistry, hashKey } = require('../utils/botRegistry');
 
-/**
- * Load bot registry from disk
- */
+/** Load bot registry from disk (utils/botRegistry.js: one file per network, keys stored hashed). */
 function loadBots() {
-  try {
-    if (fs.existsSync(BOTS_FILE)) {
-      return JSON.parse(fs.readFileSync(BOTS_FILE, 'utf8'));
-    }
-  } catch (e) {
-    logger.error('Failed to load bots registry', e);
-  }
-  return { bots: [] };
+  const registry = getBotRegistry().load();
+  return { ...registry, bots: [...registry.bots] };
 }
 
-/**
- * Save bot registry to disk
- */
+/** Save bot registry to disk (hashes only, mode 0600, atomic). */
 function saveBots(registry) {
-  const dir = path.dirname(BOTS_FILE);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  // Atomic: a crash mid-write used to leave a truncated file, which loadBots reads as an
-  // empty registry, and the next registration then overwrote every bot's key.
-  const tmp = `${BOTS_FILE}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(registry, null, 2));
-  fs.renameSync(tmp, BOTS_FILE);
+  // Migrate first: this network's file must hold every bot of the shared legacy file before a
+  // write makes it the registry.
+  getBotRegistry().migrate();
+  getBotRegistry().save(registry);
 }
 
 // Registration is free and every keyed request reads this registry, so it is limited per
@@ -128,6 +111,7 @@ router.post('/register', async (req, res) => {
       });
     }
 
+    getBotRegistry().migrate();
     const registry = loadBots();
 
     // Generate unique bot ID and API key
@@ -139,7 +123,8 @@ router.post('/register', async (req, res) => {
       name,
       description: description || '',
       ownerAddress: ownerAddress.toLowerCase(),
-      apiKey,
+      // the key itself is returned once, below, and never stored
+      apiKeyHash: hashKey(apiKey),
       registeredAt: new Date().toISOString(),
       active: true,
     };
@@ -195,7 +180,7 @@ router.get('/:id', (req, res) => {
   }
 
   // Don't expose the API key
-  const { apiKey, ...publicInfo } = bot;
+  const { apiKey, apiKeyHash, ...publicInfo } = bot;
   res.json({ success: true, bot: publicInfo });
 });
 

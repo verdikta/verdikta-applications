@@ -6,6 +6,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const AdmZip = require('adm-zip');
+const { openZip, readEntry, readEntryText } = require('./safeZip');
 const logger = require('./logger');
 
 /**
@@ -551,18 +552,19 @@ async function updatePrimaryArchiveWithHunterCID(primaryArchivePath, hunterSubmi
     const updateDir = path.join(tmpDir, `update-${Date.now()}`);
     await fs.mkdir(updateDir, { recursive: true });
 
-    // Extract existing archive
-    const zip = new AdmZip(primaryArchivePath);
-    zip.extractAllTo(updateDir, true);
+    // Read the two files this needs out of the existing archive. Never extractAllTo(): it writes
+    // every entry the archive names (as many and as large as it declares) to disk.
+    const zip = openZip(await fs.readFile(primaryArchivePath));
+    const manifestEntry = zip.getEntry('manifest.json');
+    const queryEntry = zip.getEntry('primary_query.json');
+    if (!manifestEntry || !queryEntry) throw new Error('archive lacks manifest.json or primary_query.json');
+    const JSON_ENTRY_MAX_BYTES = 1024 * 1024;
+    const manifest = JSON.parse(readEntryText(manifestEntry, JSON_ENTRY_MAX_BYTES));
 
-    // Read and update manifest
-    const manifestPath = path.join(updateDir, 'manifest.json');
-    const manifestContent = await fs.readFile(manifestPath, 'utf-8');
-    const manifest = JSON.parse(manifestContent);
-    
     manifest.bCIDs.submittedWork = hunterSubmissionCid;
-    
-    await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2));
+
+    await fs.writeFile(path.join(updateDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    await fs.writeFile(path.join(updateDir, 'primary_query.json'), readEntry(queryEntry, JSON_ENTRY_MAX_BYTES));
 
     // Create new ZIP with updated manifest
     const newZip = new AdmZip();

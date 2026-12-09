@@ -15,7 +15,7 @@
  * already spent and every arbiter aborted.
  */
 
-const AdmZip = require('adm-zip');
+const { openZip } = require('./safeZip');
 const logger = require('./logger');
 const { config } = require('../config');
 const { MAX_FILE_SIZE } = require('./validation');
@@ -191,11 +191,18 @@ function readJsonEntry(entry) {
 function validateArchiveShape(buffer) {
   let zip;
   try {
-    zip = new AdmZip(buffer);
-    // AdmZip parses the central directory lazily; force it now so a
-    // corrupt/non-ZIP buffer throws here instead of on first getEntries().
-    zip.getEntries();
+    // Reads the end record first and refuses an archive that declares more entries than the
+    // arbiters accept, before adm-zip builds an object per declared record (safeZip.js).
+    zip = openZip(buffer, { maxEntries: ARBITER_MAX_ENTRIES });
   } catch (e) {
+    if (e && (e.reason === 'too-many-entries' || e.reason === 'directory-too-large')) {
+      return {
+        ok: false,
+        check: 'over-arbiter-limits',
+        message: `The ${e.message}; arbiters accept at most ${ARBITER_MAX_ENTRIES} entries and ` +
+          `${ARBITER_MAX_EXTRACTED_BYTES} bytes, and judge a larger archive malformed (DONT_FUND).`,
+      };
+    }
     return { ok: false, check: 'not-a-zip', message: 'Archive is not a readable ZIP file.' };
   }
 

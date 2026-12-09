@@ -15,8 +15,7 @@
  * now throws, so callers fail closed (503 / unknown state) and nothing is cached.
  */
 const crypto = require('crypto');
-const { readEntry } = require('./safeZip');
-const AdmZip = require('adm-zip');
+const { readEntry, openZip } = require('./safeZip');
 const wager = require('../../shared/mutualWager');
 const { evaluationPackageFiles } = require('./archiveGenerator');
 
@@ -52,8 +51,8 @@ async function verifyWagerPackage({ evaluationCid, description, ipfsClient }) {
 
   const buffer = await ipfsClient.fetchFromIPFS(evaluationCid);   // throws: caller fails closed
   let zip;
-  try { zip = new AdmZip(Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer)); zip.getEntries(); }
-  catch { problems.push('is not a ZIP archive'); return done(); }
+  try { zip = openZip(Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer), { cid: evaluationCid }); }
+  catch (e) { problems.push(e && e.reason && e.reason !== 'not-a-zip' ? `is not a package this server opens (${e.message})` : 'is not a ZIP archive'); return done(); }
 
   const files = zip.getEntries().filter((e) => !e.isDirectory).map((e) => e.entryName).sort();
   if (!sameJson(files, ['manifest.json', 'primary_query.json'])) { problems.push(`holds ${files.join(', ') || 'no files'}, not exactly manifest.json and primary_query.json`); return done(); }

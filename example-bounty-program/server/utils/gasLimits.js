@@ -17,6 +17,15 @@ const DRAW_GAS_LIMIT_FALLBACK = TX_GAS_CAP;
 // estimate plus a margin (ContractService.estimateStartGas), and TX_GAS_CAP when the node cannot
 // estimate. A fixed 6M ran out on a crowded bounty that the chain itself would have accepted.
 const START_GAS_LIMIT = 6_000_000n;
+// What a start can cost MORE than its estimate by the time it is mined, which a percentage of a
+// small estimate does not cover: rounds of the same requester falling due in between (the request
+// settles up to 2 first: 3.35M measured on 50-juror rounds) and sibling rounds getting a result
+// (about 160k each to judge; a few can land in the minutes between the estimate and the block).
+// Added to the estimate after the margin, capped at TX_GAS_CAP like every limit.
+const START_SETTLE_HEADROOM = 3_350_000n;
+const START_SIBLING_GAS = 160_000n;
+const START_SIBLING_HEADROOM_COUNT = 4n;
+const START_GAS_HEADROOM = START_SETTLE_HEADROOM + START_SIBLING_GAS * START_SIBLING_HEADROOM_COUNT;
 const capGas = (g) => (g > TX_GAS_CAP ? TX_GAS_CAP : g);
 
-module.exports = { TX_GAS_CAP, DRAW_GAS_LIMIT_FALLBACK, START_GAS_LIMIT, capGas };
+module.exports = { TX_GAS_CAP, DRAW_GAS_LIMIT_FALLBACK, START_GAS_LIMIT, START_GAS_HEADROOM, capGas };

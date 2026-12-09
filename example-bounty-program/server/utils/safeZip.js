@@ -8,8 +8,15 @@
  * a 1 MB zip whose manifest.json inflates to 1 GiB got this process OOM-killed. Read
  * entries through readEntry() instead: the declared size is checked, and the inflation
  * itself is capped (zlib maxOutputLength) whatever the headers claim.
+ *
+ * And open every such archive through openZip(), never `new AdmZip(buffer)`: adm-zip builds
+ * one object per DECLARED central-directory record, so an "archive" that is only a central
+ * directory (20,000 records in 1 MB, 100,000 in 4.7 MB) blocked this process for 5 to 21
+ * seconds and took 180 to 720 MB of heap (review 2026-12-09, H4). openZip() reads the end
+ * record first and refuses the archive before adm-zip sees it.
  */
 const zlib = require('zlib');
+const AdmZip = require('adm-zip');
 
 const DEFAULT_ENTRY_MAX_BYTES = Number(process.env.ZIP_ENTRY_MAX_BYTES) || 20 * 1024 * 1024;
 const DEFAULT_BODY_MAX_BYTES = Number(process.env.IPFS_FETCH_MAX_BYTES) || 50 * 1024 * 1024;
@@ -19,6 +26,164 @@ class TooLargeError extends Error {
     super(message);
     this.name = 'TooLargeError';
     this.code = 'TOO_LARGE';
+  }
+}
+
+// The arbiters' own limit (external adapter, evidenceBoundary maxArchiveEntries); an archive past
+// it is judged malformed there, so nothing useful is lost by refusing it here.
+const MAX_ZIP_ENTRIES = Number(process.env.ZIP_MAX_ENTRIES) || 2000;
+const MAX_ZIP_DIRECTORY_BYTES = Number(process.env.ZIP_MAX_DIRECTORY_BYTES) || 1024 * 1024;
+
+const END_SIG = 0x06054b50;        // end of central directory, "PK\5\6"
+const END_BYTES = 22;
+const LOCATOR_SIG = 0x07064b50;    // zip64 locator, "PK\6\7"
+const LOCATOR_BYTES = 20;
+const ZIP64_SIG = 0x06064b50;      // zip64 end of central directory, "PK\6\6"
+const ZIP64_BYTES = 56;
+const RECORD_SIG = 0x02014b50;     // central directory record, "PK\1\2"
+const RECORD_BYTES = 46;
+
+/** An archive this server will not open. `reason` is one of the strings thrown below. */
+class InvalidZipError extends Error {
+  constructor(reason, message) {
+    super(message);
+    this.name = 'InvalidZipError';
+    this.code = 'INVALID_ZIP';
+    this.reason = reason;
+  }
+}
+
+/**
+ * The central directory an archive DECLARES, read from the raw bytes the way adm-zip 0.5.x finds
+ * it (zipFile.js readMainHeader: backwards from the end, the classic end record first, a zip64
+ * record when one sits before it), so what is checked here is what adm-zip would then act on.
+ * Throws InvalidZipError('not-a-zip') when there is no end record.
+ * @returns {{ entries: number, totalEntries: number, directoryBytes: number, directoryOffset: number, endOffset: number, zip64: boolean }}
+ */
+function readZipDirectory(buffer) {
+  if (!Buffer.isBuffer(buffer)) throw new InvalidZipError('not-a-zip', 'archive is not a buffer');
+  let i = buffer.length - END_BYTES;
+  const max = Math.max(0, i - 0xffff);
+  let n = max;
+  let endOffset = -1;
+  let zip64 = false;
+  for (; i >= n; i--) {
+    if (buffer[i] !== 0x50) continue;
+    const sig = buffer.readUInt32LE(i);
+    if (sig === END_SIG) { endOffset = i; zip64 = false; n = i - LOCATOR_BYTES; continue; }
+    if (sig === LOCATOR_SIG) { n = max; continue; }
+    if (sig === ZIP64_SIG) { endOffset = i; zip64 = true; break; }
+  }
+  if (endOffset < 0) throw new InvalidZipError('not-a-zip', 'archive has no end-of-central-directory record');
+  const big = (at) => {
+    const v = buffer.readBigUInt64LE(at);
+    // Past 2^53 a count or offset is nonsense for a buffer; keep it a number that fails every limit.
+    return v > BigInt(Number.MAX_SAFE_INTEGER) ? Number.MAX_SAFE_INTEGER : Number(v);
+  };
+  if (zip64) {
+    if (endOffset + ZIP64_BYTES > buffer.length) throw new InvalidZipError('inconsistent', 'archive has a truncated zip64 end record');
+    return {
+      entries: big(endOffset + 24), totalEntries: big(endOffset + 32),
+      directoryBytes: big(endOffset + 40), directoryOffset: big(endOffset + 48), endOffset, zip64,
+    };
+  }
+  return {
+    entries: buffer.readUInt16LE(endOffset + 8), totalEntries: buffer.readUInt16LE(endOffset + 10),
+    directoryBytes: buffer.readUInt32LE(endOffset + 12), directoryOffset: buffer.readUInt32LE(endOffset + 16), endOffset, zip64,
+  };
+}
+
+/**
+ * Refuse, from the raw bytes and before adm-zip is constructed, an archive that declares more
+ * than `maxEntries` records or a central directory over `maxDirectoryBytes`, or whose declared
+ * counts do not match the bytes present (a directory that runs past the end record, fewer bytes
+ * than the count needs, or records that are not records). Costs one pass over at most
+ * `maxEntries` record headers. Returns readZipDirectory()'s result.
+ */
+function assertZipDirectory(buffer, { maxEntries = MAX_ZIP_ENTRIES, maxDirectoryBytes = MAX_ZIP_DIRECTORY_BYTES } = {}) {
+  const d = readZipDirectory(buffer);
+  const declared = Math.max(d.entries, d.totalEntries);
+  if (declared > maxEntries) {
+    throw new InvalidZipError('too-many-entries', `archive declares ${declared} entries (limit ${maxEntries})`);
+  }
+  if (d.directoryBytes > maxDirectoryBytes) {
+    throw new InvalidZipError('directory-too-large', `archive declares a ${d.directoryBytes}-byte central directory (limit ${maxDirectoryBytes})`);
+  }
+  if (d.entries !== d.totalEntries) {
+    throw new InvalidZipError('inconsistent', 'archive is one part of a multi-part archive, or its entry counts disagree');
+  }
+  const end = d.directoryOffset + d.directoryBytes;
+  if (end > d.endOffset || d.entries * RECORD_BYTES > d.directoryBytes) {
+    throw new InvalidZipError('inconsistent', `archive declares ${d.entries} entries in a ${d.directoryBytes}-byte central directory at ${d.directoryOffset}, which its ${buffer.length} bytes do not hold`);
+  }
+  let at = d.directoryOffset;
+  for (let k = 0; k < d.entries; k++) {
+    if (at + RECORD_BYTES > end || buffer.readUInt32LE(at) !== RECORD_SIG) {
+      throw new InvalidZipError('inconsistent', `archive declares ${d.entries} entries but its central directory holds ${k}`);
+    }
+    at += RECORD_BYTES + buffer.readUInt16LE(at + 28) + buffer.readUInt16LE(at + 30) + buffer.readUInt16LE(at + 32);
+  }
+  if (at > end) throw new InvalidZipError('inconsistent', 'archive has a central directory record that runs past the directory');
+  return d;
+}
+
+// CIDs whose bytes were refused, so a route any anonymous client can call does not fetch and
+// read the same bad package again on every request. Kept for a while, not for good: the bytes a
+// gateway returned for a CID are not always the CID's bytes.
+const BAD_ZIP_TTL_MS = Number(process.env.BAD_ZIP_TTL_MS) || 10 * 60 * 1000;
+const BAD_ZIP_MAX = 1000;
+const badZips = new Map();   // cid -> { reason, message, until }
+
+function rememberBadZip(cid, error) {
+  const key = typeof cid === 'string' ? cid.trim() : '';
+  if (!key || key.length > 200 || !(error instanceof InvalidZipError)) return;
+  badZips.delete(key);
+  if (badZips.size >= BAD_ZIP_MAX) badZips.delete(badZips.keys().next().value);
+  badZips.set(key, { reason: error.reason, message: error.message, until: Date.now() + BAD_ZIP_TTL_MS });
+}
+
+/** The InvalidZipError recorded for this CID a short while ago, or null. */
+function knownBadZip(cid) {
+  const key = typeof cid === 'string' ? cid.trim() : '';
+  const hit = key ? badZips.get(key) : null;
+  if (!hit) return null;
+  if (hit.until <= Date.now()) { badZips.delete(key); return null; }
+  return new InvalidZipError(hit.reason, hit.message);
+}
+
+/** Throw the InvalidZipError recorded for this CID, if any: call it before fetching the CID. */
+function assertNotKnownBadZip(cid) {
+  const error = knownBadZip(cid);
+  if (error) throw error;
+}
+
+function clearBadZips() { badZips.clear(); }
+
+/**
+ * The only way this server opens an archive it did not build: an AdmZip over `buffer` with its
+ * entries read, after assertZipDirectory(). Throws InvalidZipError (never adm-zip's own errors)
+ * for anything it will not open; pass `cid` to have the refusal remembered (knownBadZip).
+ * @param {Buffer} buffer
+ * @param {{ cid?: string, maxEntries?: number, maxDirectoryBytes?: number }} [options]
+ */
+function openZip(buffer, options = {}) {
+  const { cid, ...limits } = options || {};
+  try {
+    const bytes = Buffer.isBuffer(buffer) ? buffer
+      : (buffer instanceof Uint8Array || buffer instanceof ArrayBuffer) ? Buffer.from(buffer) : null;
+    if (!bytes) throw new InvalidZipError('not-a-zip', 'archive is not a buffer');
+    assertZipDirectory(bytes, limits);
+    let zip;
+    try {
+      zip = new AdmZip(bytes);
+      zip.getEntries();
+    } catch (e) {
+      throw new InvalidZipError('not-a-zip', `archive is not a readable ZIP file: ${e && e.message ? e.message : e}`);
+    }
+    return zip;
+  } catch (e) {
+    if (cid) rememberBadZip(cid, e);
+    throw e;
   }
 }
 
@@ -86,6 +251,16 @@ async function readBodyCapped(response, maxBytes = DEFAULT_BODY_MAX_BYTES) {
 }
 
 module.exports = {
+  openZip,
+  assertZipDirectory,
+  readZipDirectory,
+  knownBadZip,
+  assertNotKnownBadZip,
+  rememberBadZip,
+  clearBadZips,
+  InvalidZipError,
+  MAX_ZIP_ENTRIES,
+  MAX_ZIP_DIRECTORY_BYTES,
   readEntry,
   readEntryText,
   readBodyCapped,

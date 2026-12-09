@@ -35,8 +35,10 @@ describe('creator trust (open bounty with a creator approval window)', () => {
   test('the API routes and the agent documentation carry it', () => {
     const routes = fs.readFileSync(path.join(__dirname, '../routes/jobRoutes.js'), 'utf8');
     // the list, the details, the submit flow, both prepare responses and create
-    expect((routes.match(/creatorTrustRequired: requiresCreatorTrust\(job\)/g) || []).length).toBe(2);
-    expect((routes.match(/trustNotice: creatorTrustNotice\(job\)/g) || []).length).toBe(4);
+    // the list and the details take every terms field from utils/hunterNotices.js (jobTermsFields:
+    // creatorTrustRequired, trustNotice, bondNotice and the jury notices; test/chainTerms.test.js)
+    expect((routes.match(/\.\.\.jobTermsFields\(job[,)]/g) || []).length).toBe(2);
+    expect((routes.match(/trustNotice: creatorTrustNotice\(job\)/g) || []).length).toBe(3);
     expect(routes).toMatch(/text: CREATOR_TRUST\.creator/);
     const agents = fs.readFileSync(path.join(__dirname, '../routes/agentRoutes.js'), 'utf8');
     expect(agents).toMatch(/REQUIRES TRUST IN THE CREATOR/);
@@ -60,7 +62,7 @@ describe('the hunter bond: a hard fail pays it to the creator', () => {
 
   test('the API and the agent documentation carry it', () => {
     const routes = fs.readFileSync(path.join(__dirname, '../routes/jobRoutes.js'), 'utf8');
-    expect((routes.match(/bondNotice: jobBondNotice\(job\)/g) || []).length).toBe(6);   // details, submit flow, both prepares, each with and without a window
+    expect((routes.match(/bondNotice: jobBondNotice\(job\)/g) || []).length).toBe(5);   // submit flow, both prepares, each with and without a window (the details: jobTermsFields)
     const agents = fs.readFileSync(path.join(__dirname, '../routes/agentRoutes.js'), 'utf8');
     expect(agents).toMatch(/BOND_FORFEIT_TO_CREATOR/);
     expect(agents).toMatch(/The creator gains when you hard-fail/);

@@ -8,42 +8,16 @@
  * - Unknown clients: Blocked (401)
  */
 
-const fs = require('fs');
-const path = require('path');
 const logger = require('../utils/logger');
 const { sendError, ErrorCodes } = require('../utils/apiErrors');
 const { config } = require('../config');
 const { createRateLimiter, clientAddress } = require('../utils/rateLimiter');
 
-// Bot registry file path
-const BOTS_FILE = path.join(__dirname, '..', 'data', 'bots.json');
+// Bot registry: utils/botRegistry.js (one file per network, keys stored as hashes).
+const { getBotRegistry } = require('../utils/botRegistry');
 
-/**
- * Load bot registry from disk
- */
 function sameOrigin(a, b) {
   try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
-}
-
-// Parsed once per file change, not once per request: every keyed request looks a bot up.
-let _botsCache = { mtimeMs: -1, size: -1, byKey: new Map() };
-function loadBots() {
-  try {
-    if (fs.existsSync(BOTS_FILE)) {
-      let st = null;
-      try { st = fs.statSync(BOTS_FILE); } catch { /* no stat: parse every time */ }
-      if (!st || st.mtimeMs !== _botsCache.mtimeMs || st.size !== _botsCache.size) {
-        const registry = JSON.parse(fs.readFileSync(BOTS_FILE, 'utf8'));
-        const byKey = new Map();
-        for (const b of registry.bots || []) if (b && typeof b.apiKey === 'string') byKey.set(b.apiKey, b);
-        _botsCache = { mtimeMs: st ? st.mtimeMs : -1, size: st ? st.size : -1, byKey };
-      }
-      return _botsCache;
-    }
-  } catch (e) {
-    logger.error('Failed to load bots registry', e);
-  }
-  return { byKey: new Map() };
 }
 
 // Paths that don't require authentication (bot registration, health checks, diagnostics, receipts, agent discovery)
@@ -168,7 +142,7 @@ function clientIdentification(req, res, next) {
 
   // Check for bot API key authentication
   if (botApiKey) {
-    const bot = typeof botApiKey === 'string' ? loadBots().byKey.get(botApiKey) : null;
+    const bot = typeof botApiKey === 'string' ? getBotRegistry().findByKey(botApiKey) : null;
     if (bot && bot.active) {
       req.clientType = 'bot';
       req.clientId = bot.id;

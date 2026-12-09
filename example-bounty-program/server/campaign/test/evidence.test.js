@@ -572,6 +572,29 @@ test('malformed evaluation packages remain terminal', async () => {
     );
   }
 });
+test('an archive that is only a central directory is an invalid package, refused before it is parsed', () => {
+  // review 2026-12-09, H4: adm-zip builds an object per DECLARED record (20,000 records: 4.9 s, 178 MB)
+  const { archive } = require('../evidence');
+  const records = 20000,
+    size = 46 + 8;
+  const buffer = Buffer.alloc(records * size + 22);
+  for (let i = 0; i < records; i++) {
+    buffer.writeUInt32LE(0x02014b50, i * size);
+    buffer.writeUInt16LE(8, i * size + 28);
+    buffer.write(i.toString(16).padStart(8, '0'), i * size + 46);
+  }
+  const end = records * size;
+  buffer.writeUInt32LE(0x06054b50, end);
+  buffer.writeUInt16LE(records, end + 8);
+  buffer.writeUInt16LE(records, end + 10);
+  buffer.writeUInt32LE(records * size, end + 12);
+  const started = Date.now();
+  assert.throws(
+    () => archive(buffer),
+    (error) => error.terminal === true && error.message === 'INVALID_PACKAGE',
+  );
+  assert.ok(Date.now() - started < 250, `refusal took ${Date.now() - started} ms`);
+});
 test('fingerprint commits to installed generator, package and template versions', () => {
   const { digest } = require('../config');
   const expected = digest({

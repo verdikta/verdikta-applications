@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const AdmZip = require('adm-zip');
+const { openZip } = require('../utils/safeZip');
 const {
   fetchArchiveBuffer,
   validateArchiveShape,
@@ -65,7 +65,7 @@ async function fetchCid(cid) {
 function archive(buffer) {
   try {
     if (buffer.length > 4 * 1024 * 1024) throw new Error();
-    const zip = new AdmZip(buffer);
+    const zip = openZip(buffer, { maxEntries: 100 });
     const entries = zip.getEntries();
     if (
       entries.length > 100 ||

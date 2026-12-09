@@ -15,7 +15,9 @@
  */
 
 const logger = require('./logger');
-const { readEntry, readBodyCapped } = require('./safeZip');
+const { readEntry, readBodyCapped, openZip, InvalidZipError, knownBadZip } = require('./safeZip');
+const { packageReads } = require('./packageReads');
+const { presetByKey } = require('../../shared/classPresets');
 const { bountyAmountFields } = require('./bountyAmounts');
 const { extractTaskDescription } = require('./taskDescription');
 const jobStorage = require('./jobStorage');
@@ -23,7 +25,6 @@ const { getContractService } = require('./contractService');
 const { createRoundKeeper } = require('./roundKeeper');
 const { config } = require('../config');
 const { ethers } = require('ethers');
-const AdmZip = require('adm-zip');
 
 // Bootstrap chunk size (Infura limit is typically 10K blocks per getLogs call)
 const BOOTSTRAP_CHUNK_SIZE = 10_000;
@@ -135,20 +136,32 @@ async function fetchFromGateway(gateway, cid) {
  * title could only have come from a rubric that failed to fetch, so a retry
  * may still find it.
  */
-async function fetchEvaluationMetadata(evaluationCid) {
+async function fetchEvaluationMetadata(evaluationCid, { reads = packageReads, fetchGateway = fetchFromGateway } = {}) {
   if (!evaluationCid || evaluationCid.startsWith('dev-')) {
     return null; // Skip dev/fake CIDs
   }
+  const refusedPackage = (reason) => ({ title: null, description: null, workProductType: null, juryNodes: [], invalidPackage: reason });
+  // Refused a short while ago (by this or by an API route): the same bytes, do not fetch them again.
+  const known = knownBadZip(evaluationCid);
+  if (known && known.reason !== 'not-a-zip') return refusedPackage(known.reason);
 
   const gateways = config.ipfsReadGateways;
 
   for (const gateway of gateways) {
+    let reading = false;
     try {
-      const buffer = await fetchFromGateway(gateway, evaluationCid);
+      const buffer = await fetchGateway(gateway, evaluationCid);
       if (!buffer) continue;
-      // A gateway error page is not a ZIP: AdmZip throws and we try the next gateway.
-      const zip = new AdmZip(buffer);
-      zip.getEntries();
+      // utils/packageReads.js: the CID is on disk while its bytes are being read, so a read that
+      // kills the process is not repeated by every restart.
+      if (!reads.begin(evaluationCid)) {
+        logger.error('Evaluation package not opened: reading it was left unfinished before (the process died while reading it)', { cid: evaluationCid });
+        return refusedPackage('read-unfinished');
+      }
+      reading = true;
+      // A gateway error page is not a ZIP: openZip throws and we try the next gateway. A package
+      // that declares more entries than this server opens (safeZip.js) is refused for good.
+      const zip = openZip(buffer, { cid: evaluationCid });
 
       let title = null;
       let description = null;
@@ -232,7 +245,7 @@ async function fetchEvaluationMetadata(evaluationCid) {
       if ((!title || !description) && rubricHash) {
         let rubricBuffer = null;
         for (const g of gateways) {
-          rubricBuffer = await fetchFromGateway(g, rubricHash);
+          rubricBuffer = await fetchGateway(g, rubricHash);
           if (rubricBuffer) break;
         }
         if (!rubricBuffer) {
@@ -254,8 +267,18 @@ async function fetchEvaluationMetadata(evaluationCid) {
       return { title, description, workProductType, juryNodes, ...(incomplete ? { incomplete: true } : {}) };
 
     } catch (error) {
+      if (error instanceof InvalidZipError && error.reason !== 'not-a-zip') {
+        // The bytes are a ZIP this server will not open (entry count, directory size, counts that
+        // do not match the bytes). Another gateway serves the same bytes and a retry reads them
+        // again, so say "read, nothing in it": the job is recorded with the placeholder title and
+        // no heal fetches the package a second time.
+        logger.warn('Evaluation package refused', { cid: evaluationCid, reason: error.reason, error: error.message });
+        return refusedPackage(error.reason);
+      }
       logger.debug('Evaluation package from gateway is unreadable', { gateway, cid: evaluationCid, error: error.message });
       continue;
+    } finally {
+      if (reading) reads.end(evaluationCid);
     }
   }
 
@@ -294,6 +317,9 @@ async function fetchEvaluationMetadata(evaluationCid) {
  * the linked job vacated when that is free, else to the next free id. Returns the moves made.
  */
 const MANUAL_SYNC_MIN_MS = 30_000;
+// See needsChainFieldHeal / applyChainBountyFields: bump to have every linked record re-read once.
+const CHAIN_TERMS_VERSION = 2;
+const CHAIN_TERMS_MAX_ATTEMPTS = 5;
 
 function evictUnlinkedSquatters(storage, bountyId, currentContract, vacatedId = null) {
   const sameContract = (j) => !j.contractAddress || (j.contractAddress || '').toLowerCase() === currentContract;
@@ -357,6 +383,11 @@ function needsChainFieldHeal(job, currentContract, bountyCount) {
   if (job.syncedFromBlockchain !== true) return false;
   if (job.status === 'ORPHANED') return false;
   if (typeof job.jobId !== 'number' || !(job.jobId < bountyCount)) return false;
+
+  // The bounty's TERMS (jury, Q, R, bond, outcomes, the whole oracle struct, the target, the
+  // excluded classes) have not been taken from the chain since that became the rule
+  // (CHAIN_TERMS_VERSION): whatever the record holds may be what its creator told POST /jobs/create.
+  if (job._chainTerms !== CHAIN_TERMS_VERSION && (job._chainTermsAttempts || 0) < CHAIN_TERMS_MAX_ATTEMPTS) return true;
 
   const missingChainFields = job.creatorDeterminationPayment == null ||
     job.targetHunter === null || job.oracleSettings == null;
@@ -450,9 +481,63 @@ async function healJobMetadata(job, nowSec = Math.floor(Date.now() / 1000), fetc
   }
 
   const changed = applyEvaluationMetadata(job, metadata);
+  if (metadata.invalidPackage && job.packageInvalid !== metadata.invalidPackage) job.packageInvalid = metadata.invalidPackage;
   // The package was read; whatever it lacks, refetching won't add.
   job._metadataHealDone = true;
   return changed ? 'healed' : 'no-title';
+}
+
+/**
+ * The decision settings a job record stores, from getBounty()'s (contractService
+ * normalizeDecisionSettings: { jury, quota, forfeitLine, bondWei, outcomes }). The record's
+ * `bountyClass` label (what the creator picked at POST /jobs/create) survives only while the chain's
+ * jury, Q, R and outcomes are that preset's and the bond is zero exactly when the preset's is.
+ */
+function chainDecisionSettings(chain, currentLabel = null) {
+  if (!chain || !chain.jury || !(Number(chain.jury.K) > 0)) return null;
+  const j = chain.jury;
+  const out = {
+    jury: { K: Number(j.K), M: Number(j.M), N: Number(j.N), P: Number(j.P), timeout: Number(j.timeout) },
+    quota: Number(chain.quota),
+    forfeitLine: Number(chain.forfeitLine),
+    bond: String(chain.bondWei ?? chain.bond ?? '0'),
+    outcomes: Number(chain.outcomes) === 1 ? 1 : 2,
+  };
+  const preset = currentLabel ? presetByKey(currentLabel) : null;
+  if (preset && ['K', 'M', 'N', 'P', 'timeout'].every((k) => preset.jury[k] === out.jury[k]) &&
+      preset.quota === out.quota && preset.forfeitLine === out.forfeitLine && preset.outcomes === out.outcomes &&
+      (preset.bondUsd > 0) === (out.bond !== '0')) {
+    return { bountyClass: currentLabel, ...out };
+  }
+  return out;
+}
+
+function sameDecisionSettings(a, b) {
+  if (!a || !b) return false;
+  const ja = a.jury || {};
+  const jb = b.jury || {};
+  return ['K', 'M', 'N', 'P', 'timeout'].every((k) => Number(ja[k]) === Number(jb[k])) &&
+    Number(a.quota) === Number(b.quota) && Number(a.forfeitLine) === Number(b.forfeitLine) &&
+    String(a.bond ?? '0') === String(b.bond ?? '0') && Number(a.outcomes ?? 2) === Number(b.outcomes ?? 2) &&
+    (a.bountyClass || null) === (b.bountyClass || null);
+}
+
+/**
+ * getBounty(bountyId) plus the bounty's excluded classes (the escrow's excludedClasses view; set once
+ * by createBountyExcluding), as `excludedClasses: number[]`. Every path that links a record to a
+ * bounty, and every heal, reads the chain through this. The exclusion read is separate and may fail
+ * (the field is then absent and the terms heal retries).
+ */
+async function readChainBounty(contractService, bountyId) {
+  const bounty = await contractService.getBounty(bountyId);
+  if (bounty && bounty.excludedClasses === undefined && typeof contractService.getExcludedClasses === 'function') {
+    try {
+      bounty.excludedClasses = await contractService.getExcludedClasses(bountyId);
+    } catch (error) {
+      logger.warn('[sync] excludedClasses read failed; the terms heal will retry', { bountyId, error: error.message });
+    }
+  }
+  return bounty;
 }
 
 function applyChainBountyFields(localJob, chainBounty) {
@@ -478,18 +563,56 @@ function applyChainBountyFields(localJob, chainBounty) {
   if (chainBounty.oracleSettings) {
     const o = chainBounty.oracleSettings;
     const cur = localJob.oracleSettings || {};
-    if (String(cur.maxOracleFee) !== String(o.maxOracleFee) ||
-        Number(cur.alpha) !== Number(o.alpha) ||
-        String(cur.estimatedBaseCost) !== String(o.estimatedBaseCost) ||
-        Number(cur.maxFeeBasedScaling) !== Number(o.maxFeeBasedScaling)) {
-      localJob.oracleSettings = {
-        maxOracleFee: String(o.maxOracleFee),
-        alpha: Number(o.alpha),
-        estimatedBaseCost: String(o.estimatedBaseCost),
-        maxFeeBasedScaling: Number(o.maxFeeBasedScaling)
-      };
+    // The whole struct, minOracleFee and withBeacons included: this used to write four of the six
+    // fields, so a heal DROPPED the fee floor and the beacon flag of a record that had them.
+    const next = {
+      maxOracleFee: String(o.maxOracleFee),
+      alpha: Number(o.alpha),
+      estimatedBaseCost: String(o.estimatedBaseCost),
+      maxFeeBasedScaling: Number(o.maxFeeBasedScaling),
+      minOracleFee: String(o.minOracleFee ?? '0'),
+      withBeacons: Boolean(o.withBeacons)
+    };
+    if (String(cur.maxOracleFee) !== next.maxOracleFee ||
+        Number(cur.alpha) !== next.alpha ||
+        String(cur.estimatedBaseCost) !== next.estimatedBaseCost ||
+        Number(cur.maxFeeBasedScaling) !== next.maxFeeBasedScaling ||
+        String(cur.minOracleFee) !== next.minOracleFee ||
+        cur.withBeacons !== next.withBeacons) {
+      localJob.oracleSettings = next;
       changed = true;
     }
+  }
+
+  // The decision settings (jury, Q, R, bond, outcomes) are the chain's, never what the creator told
+  // POST /jobs/create (review 2026-12-09, M14: a creator posted bond 0 to the API, sent createBounty
+  // with a 1 ETH bond or a K = 1 jury, and the site showed the API's values with no bond notice).
+  const chainDecision = chainDecisionSettings(chainBounty.decisionSettings, localJob.decisionSettings?.bountyClass || null);
+  if (chainDecision) {
+    if (!sameDecisionSettings(localJob.decisionSettings, chainDecision)) {
+      if (localJob.decisionSettings) {
+        logger.warn('[sync] decision settings replaced by the chain\'s', {
+          jobId: localJob.jobId, stored: localJob.decisionSettings, chain: chainDecision
+        });
+      }
+      localJob.decisionSettings = chainDecision;
+      changed = true;
+    }
+  }
+
+  // The classes the bounty's juries leave out (createBountyExcluding), when the caller read them.
+  if (Array.isArray(chainBounty.excludedClasses)) {
+    const next = [...chainBounty.excludedClasses];
+    const cur = localJob.excludedClasses;
+    if (!Array.isArray(cur) || cur.length !== next.length || cur.some((c, i) => String(c) !== String(next[i]))) {
+      localJob.excludedClasses = next;
+      changed = true;
+    }
+  }
+
+  // Everything a hunter is shown as the bounty's terms now comes from one chain read.
+  if (chainDecision && chainBounty.oracleSettings && Array.isArray(chainBounty.excludedClasses)) {
+    set('_chainTerms', CHAIN_TERMS_VERSION);
   }
 
   // Other authoritative chain fields — only overwrite if the chain has them.
@@ -899,7 +1022,7 @@ class SyncService {
     for (let id = 0; id < bountyCount; id++) {
       if (!knownBountyIds.has(id)) {
         try {
-          const bounty = await contractService.getBounty(id);
+          const bounty = await readChainBounty(contractService, id);
           await this.addJobFromBlockchain(bounty, storage, currentContract);
           gapFilled++;
           logger.info('[bootstrap] Filled gap for bounty', { id });
@@ -998,7 +1121,7 @@ class SyncService {
     for (let id = 0; id < bountyCount; id++) {
       if (!knownIds.has(id)) {
         try {
-          const bounty = await contractService.getBounty(id);
+          const bounty = await readChainBounty(contractService, id);
           await this.addJobFromBlockchain(bounty, storage, currentContract);
           gapFilled++;
         } catch (err) {
@@ -1052,7 +1175,7 @@ class SyncService {
           // discarded its result and only flipped syncedFromBlockchain, which
           // was the root cause of bounty #45 being stuck without targetHunter
           // / creatorAssessmentWindowSize / payment fields.
-          const chainBounty = await contractService.getBounty(job.jobId);
+          const chainBounty = await readChainBounty(contractService, job.jobId);
           const changed = applyChainBountyFields(job, chainBounty);
           job.syncedFromBlockchain = true;
           job.lastSyncedAt = Math.floor(Date.now() / 1000);
@@ -1155,10 +1278,13 @@ class SyncService {
       let healed = 0;
       for (const job of healCandidates) {
         try {
-          const chainBounty = await contractService.getBounty(job.jobId);
+          const chainBounty = await readChainBounty(contractService, job.jobId);
           const changed = applyChainBountyFields(job, chainBounty);
           job.lastSyncedAt = Math.floor(Date.now() / 1000);
           job._chainFieldsHealed = true;
+          // A read that still leaves the terms unverified (the exclusion view failed, or an escrow
+          // without it) is retried a few times, not every cycle for good.
+          if (job._chainTerms !== CHAIN_TERMS_VERSION) job._chainTermsAttempts = (job._chainTermsAttempts || 0) + 1;
           // The chain read succeeded but produced no exact amount (should not
           // happen — getBounty always maps payoutWei). Mark it so this record
           // does not cost one RPC call every cycle forever.
@@ -1560,9 +1686,12 @@ class SyncService {
             // null locally even though the contract has it set. Bug seen on
             // bounties #151-153 (Base) where /onchain-status returned the
             // target but /jobs/:id and the UI showed them as untargeted.
-            if (existing.targetHunter == null || existing.creatorDeterminationPayment == null) {
+            // Also whenever the record's terms were never taken from the chain: a record the creator
+            // made through /jobs/create may hold a target, a bond or a jury the bounty does not have.
+            if (existing.targetHunter == null || existing.creatorDeterminationPayment == null ||
+                existing._chainTerms !== CHAIN_TERMS_VERSION) {
               try {
-                const bounty = await contractService.getBounty(bountyId);
+                const bounty = await readChainBounty(contractService, bountyId);
                 applyChainBountyFields(existing, bounty);
               } catch (err) {
                 logger.warn('[event] BountyCreated: failed to backfill chain fields on existing job', {
@@ -1599,7 +1728,7 @@ class SyncService {
           // the pending job may not have if the API caller didn't pass them.
           // The contract is the source of truth for these.
           try {
-            const bounty = await contractService.getBounty(bountyId);
+            const bounty = await readChainBounty(contractService, bountyId);
             applyChainBountyFields(pendingJob, bounty);
           } catch (err) {
             logger.warn('[event] Failed to pull chain-only fields for linked pending job', {
@@ -1609,7 +1738,7 @@ class SyncService {
         } else {
           // New bounty from chain — fetch full struct and metadata
           try {
-            const bounty = await contractService.getBounty(bountyId);
+            const bounty = await readChainBounty(contractService, bountyId);
             await this.addJobFromBlockchain(bounty, storage, currentContract, { txHash: transactionHash, blockNumber });
           } catch (err) {
             logger.warn('[event] Failed to fetch BountyCreated bounty', { bountyId, error: err.message });
@@ -2090,6 +2219,8 @@ class SyncService {
         if (!pendingJob.blockNumber && eventMeta?.blockNumber) pendingJob.blockNumber = eventMeta.blockNumber;
         if (pendingJob.onChainId != null) delete pendingJob.onChainId;
         if (pendingJob.legacyJobId != null) delete pendingJob.legacyJobId;
+        // `bounty` is the chain's getBounty: the record's terms become the chain's here too.
+        applyChainBountyFields(pendingJob, bounty);
         storage.nextId = Math.max(storage.nextId, bounty.jobId + 1);
         return;
       }
@@ -2116,6 +2247,7 @@ class SyncService {
     let description = bounty.description || DEFAULT_SYNCED_DESCRIPTION;
     let workProductType = bounty.workProductType || DEFAULT_WORK_PRODUCT_TYPE;
     let juryNodes = [];
+    let packageInvalid = null;
 
     try {
       const metadata = await fetchEvaluationMetadata(bounty.evaluationCid);
@@ -2124,6 +2256,7 @@ class SyncService {
         if (metadata.description) description = metadata.description;
         if (metadata.workProductType) workProductType = metadata.workProductType;
         if (Array.isArray(metadata.juryNodes)) juryNodes = metadata.juryNodes;
+        if (metadata.invalidPackage) packageInvalid = metadata.invalidPackage;
       } else if (bounty.evaluationCid && !bounty.evaluationCid.startsWith('dev-')) {
         logger.warn('Evaluation package unavailable; using default title until the metadata heal succeeds', {
           jobId: bounty.jobId, evaluationCid: bounty.evaluationCid
@@ -2167,12 +2300,19 @@ class SyncService {
             forfeitLine: bounty.decisionSettings.forfeitLine, bond: bounty.decisionSettings.bondWei,
             outcomes: bounty.decisionSettings.outcomes }
         : null,
+      // classes the bounty's juries leave out (createBountyExcluding); absent until read
+      ...(Array.isArray(bounty.excludedClasses) ? { excludedClasses: [...bounty.excludedClasses] } : {}),
+      ...(bounty.decisionSettings?.jury && bounty.oracleSettings && Array.isArray(bounty.excludedClasses)
+        ? { _chainTerms: CHAIN_TERMS_VERSION } : {}),
       onChain: true,
       syncedFromBlockchain: true,
       lastSyncedAt: Math.floor(Date.now() / 1000),
       contractAddress: currentContract,
       txHash: eventMeta?.txHash || null,
-      blockNumber: eventMeta?.blockNumber || null
+      blockNumber: eventMeta?.blockNumber || null,
+      // The package is not one this server opens (safeZip.js): recorded so the metadata heal does
+      // not fetch it again, and shown so a hunter knows there is nothing to work from.
+      ...(packageInvalid ? { packageInvalid, _metadataHealDone: true } : {})
     };
 
     // If the bounty already has submissions, sync them from chain
@@ -2617,5 +2757,5 @@ module.exports = {
   initializeSyncService,
   getSyncService,
   SyncService, syncHead,
-  applyChainBountyFields, findPendingJobForBountyCreated, creatorMatches, evictUnlinkedSquatters, needsChainFieldHeal,
+  applyChainBountyFields, readChainBounty, chainDecisionSettings, CHAIN_TERMS_VERSION, findPendingJobForBountyCreated, creatorMatches, evictUnlinkedSquatters, needsChainFieldHeal,
   needsMetadataHeal, applyEvaluationMetadata, healJobMetadata, fetchEvaluationMetadata, isUndecodableLogError, logString };

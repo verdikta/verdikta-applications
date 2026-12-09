@@ -7,6 +7,8 @@
  *   Verdikta Bounty: set public submissions
  *   Bounty ID: <numeric-jobId>
  *   Public: true|false
+ *   Chain ID: <chain id>          (with Escrow: binds the signature to one deployment; see bindingLines)
+ *   Escrow: <escrow address>
  *   Timestamp: <ISO-8601 UTC>
  *
  * The server checks the fields match the intended action, enforces a short
@@ -61,27 +63,149 @@ async function isValidContractSignature({ provider, signer, message, signature }
   }
 }
 
-function buildPublicSubmissionsMessage({ bountyId, publicSubmissions, timestamp }) {
-  const ts = timestamp || new Date().toISOString();
-  return [
-    'Verdikta Bounty: set public submissions',
-    `Bounty ID: ${bountyId}`,
-    `Public: ${publicSubmissions ? 'true' : 'false'}`,
-    `Timestamp: ${ts}`,
-  ].join('\n');
+/**
+ * Chain binding (review 2026-12-09): a signed action names the chain and the escrow it is for,
+ *
+ *   Chain ID: <decimal chain id>
+ *   Escrow: <0x escrow address>
+ *
+ * after its own fields and before the Timestamp, so a signature made for bounty N of one
+ * deployment (testnet, or an earlier escrow) is not valid for bounty N of another. The server
+ * builds its sign payloads this way. The website still builds the older, unbound message itself,
+ * so that form is accepted too until the client sends the bound one; set
+ * REQUIRE_BOUND_SIGNATURES=true to refuse it.
+ */
+function bindingLines({ chainId, escrow } = {}) {
+  return chainId != null && escrow ? [`Chain ID: ${Number(chainId)}`, `Escrow: ${String(escrow)}`] : [];
 }
 
-function parsePublicSubmissionsMessage(message) {
+function parseFields(message, header) {
   const lines = String(message || '').split('\n').map(l => l.trim());
-  if (lines[0] !== 'Verdikta Bounty: set public submissions') {
+  if (lines[0] !== header) {
     throw new Error('Unrecognized message header');
   }
   const fields = {};
   for (const line of lines.slice(1)) {
     const idx = line.indexOf(':');
     if (idx === -1) continue;
-    fields[line.slice(0, idx).trim()] = line.slice(idx + 1).trim();
+    const key = line.slice(0, idx).trim();
+    // A field given twice is ambiguous about what was signed: refuse it.
+    if (key in fields) throw new Error(`Message repeats the field "${key}"`);
+    fields[key] = line.slice(idx + 1).trim();
   }
+  return fields;
+}
+
+function parseBinding(fields) {
+  const chainRaw = fields['Chain ID'];
+  const escrowRaw = fields['Escrow'];
+  if (chainRaw == null && escrowRaw == null) return { chainId: null, escrow: null };
+  if (chainRaw == null || escrowRaw == null) throw new Error('Message must carry both Chain ID and Escrow, or neither');
+  if (!/^\d{1,20}$/.test(chainRaw)) throw new Error('Invalid Chain ID');
+  if (!ethers.isAddress(escrowRaw)) throw new Error('Invalid Escrow address');
+  return { chainId: Number(chainRaw), escrow: escrowRaw.toLowerCase() };
+}
+
+function requireBoundSignatures() {
+  return String(process.env.REQUIRE_BOUND_SIGNATURES || '').toLowerCase() === 'true';
+}
+
+/** The chain id and escrow this server signs for (config), or nulls when not configured. */
+function serverBinding() {
+  try {
+    const { config } = require('../config');
+    return { chainId: config.chainId ?? null, escrow: config.bountyEscrowAddress || null };
+  } catch {
+    return { chainId: null, escrow: null };
+  }
+}
+
+/** Throws unless the message's binding (when it has one) is this deployment's. */
+function checkBinding(parsed, { expectedChainId, expectedEscrow, requireBinding = requireBoundSignatures() } = {}) {
+  if (parsed.chainId == null) {
+    if (requireBinding) throw new Error('Message must name the Chain ID and Escrow it is for; request a fresh sign payload');
+    return;
+  }
+  if (expectedChainId != null && Number(parsed.chainId) !== Number(expectedChainId)) {
+    throw new Error('Message Chain ID is not this network\'s');
+  }
+  if (expectedEscrow && parsed.escrow !== String(expectedEscrow).toLowerCase()) {
+    throw new Error('Message Escrow is not this deployment\'s');
+  }
+}
+
+function checkAge(timestampMs, maxAgeMs) {
+  const age = Date.now() - timestampMs;
+  if (age < -60_000 || age > maxAgeMs) {
+    throw new Error('Signature expired or from the future; request a fresh one');
+  }
+}
+
+/**
+ * Was `message` signed by `expectedSigner`? ecrecover first (EOA, no RPC), then EIP-1271 on the
+ * signer's contract. Throws when it was not.
+ */
+async function assertSignedBy({ message, signature, expectedSigner, provider }) {
+  const expected = String(expectedSigner || '').toLowerCase();
+  if (!ethers.isAddress(expected)) {
+    throw new Error('Expected signer is not a valid address');
+  }
+
+  // 1. EOA path: ecrecover. A smart-wallet signature is not a 65-byte ECDSA
+  //    signature (or recovers to some unrelated address), so a recovery error
+  //    here is not fatal — it just means we fall through to EIP-1271.
+  let recovered = null;
+  let recoverError = null;
+  try {
+    recovered = ethers.verifyMessage(message, signature);
+  } catch (err) {
+    recoverError = err;
+  }
+  if (recovered && recovered.toLowerCase() === expected) {
+    return;
+  }
+
+  // 2. Smart-wallet path: EIP-1271 isValidSignature on the creator contract.
+  let rpc = provider;
+  if (!rpc) {
+    try {
+      rpc = getDefaultProvider();
+    } catch (err) {
+      throw new Error('Signature does not match expected signer (smart-wallet check unavailable: RPC provider not configured)');
+    }
+  }
+  const contractOk = await isValidContractSignature({
+    provider: rpc,
+    signer: expected,
+    message,
+    signature,
+  });
+  if (contractOk) {
+    return;
+  }
+
+  if (recoverError && !recovered) {
+    throw new Error(`Signature verification failed: ${recoverError.message}`);
+  }
+  throw new Error('Signature does not match expected signer');
+}
+
+const PUBLIC_SUBMISSIONS_HEADER = 'Verdikta Bounty: set public submissions';
+
+/** `chainId` and `escrow` (both, or neither for the older unbound form) bind the message to a deployment. */
+function buildPublicSubmissionsMessage({ bountyId, publicSubmissions, timestamp, chainId, escrow }) {
+  const ts = timestamp || new Date().toISOString();
+  return [
+    PUBLIC_SUBMISSIONS_HEADER,
+    `Bounty ID: ${bountyId}`,
+    `Public: ${publicSubmissions ? 'true' : 'false'}`,
+    ...bindingLines({ chainId, escrow }),
+    `Timestamp: ${ts}`,
+  ].join('\n');
+}
+
+function parsePublicSubmissionsMessage(message) {
+  const fields = parseFields(message, PUBLIC_SUBMISSIONS_HEADER);
   const bountyIdRaw = fields['Bounty ID'];
   const publicRaw   = fields['Public'];
   const tsRaw       = fields['Timestamp'];
@@ -103,6 +227,7 @@ function parsePublicSubmissionsMessage(message) {
     bountyId,
     publicSubmissions: publicRaw === 'true',
     timestampMs,
+    ...parseBinding(fields),
   };
 }
 
@@ -111,12 +236,16 @@ function parsePublicSubmissionsMessage(message) {
  * (EIP-1271) creators require an RPC call; every caller must await it.
  *
  * `provider` is injectable for tests; defaults to the server's configured RPC.
+ * `expectedChainId` / `expectedEscrow`: what a bound message must name (see bindingLines).
  */
 async function verifyPublicSubmissionsAction({
   message,
   signature,
   expectedSigner,
   expectedBountyId,
+  expectedChainId,
+  expectedEscrow,
+  requireBinding,
   maxAgeMs = DEFAULT_MAX_AGE_MS,
   provider,
 }) {
@@ -125,60 +254,64 @@ async function verifyPublicSubmissionsAction({
   if (Number(parsed.bountyId) !== Number(expectedBountyId)) {
     throw new Error('Message Bounty ID does not match path');
   }
+  checkBinding(parsed, { expectedChainId, expectedEscrow, ...(requireBinding !== undefined ? { requireBinding } : {}) });
+  checkAge(parsed.timestampMs, maxAgeMs);
+  await assertSignedBy({ message, signature, expectedSigner, provider });
+  return parsed;
+}
 
-  const age = Date.now() - parsed.timestampMs;
-  if (age < -60_000 || age > maxAgeMs) {
-    throw new Error('Signature expired or from the future; request a fresh one');
-  }
+/**
+ * "I, the creator, have retrieved this submission": the signed action that starts the archive's
+ * shortened (7-day) countdown. It used to start on an unsigned `posterAddress` query parameter,
+ * which anyone can type (review 2026-12-09). Always bound to the chain and the escrow.
+ *
+ *   Verdikta Bounty: mark submission retrieved
+ *   Bounty ID: <jobId>
+ *   Submission ID: <submissionId>
+ *   Chain ID: <chain id>
+ *   Escrow: <escrow address>
+ *   Timestamp: <ISO-8601 UTC>
+ */
+const RETRIEVAL_HEADER = 'Verdikta Bounty: mark submission retrieved';
 
-  const expected = String(expectedSigner || '').toLowerCase();
-  if (!ethers.isAddress(expected)) {
-    throw new Error('Expected signer is not a valid address');
-  }
+function buildRetrievalMessage({ bountyId, submissionId, chainId, escrow, timestamp }) {
+  return [
+    RETRIEVAL_HEADER,
+    `Bounty ID: ${bountyId}`,
+    `Submission ID: ${submissionId}`,
+    ...bindingLines({ chainId, escrow }),
+    `Timestamp: ${timestamp || new Date().toISOString()}`,
+  ].join('\n');
+}
 
-  // 1. EOA path: ecrecover. A smart-wallet signature is not a 65-byte ECDSA
-  //    signature (or recovers to some unrelated address), so a recovery error
-  //    here is not fatal — it just means we fall through to EIP-1271.
-  let recovered = null;
-  let recoverError = null;
-  try {
-    recovered = ethers.verifyMessage(message, signature);
-  } catch (err) {
-    recoverError = err;
+async function verifyRetrievalAction({
+  message, signature, expectedSigner, expectedBountyId, expectedSubmissionId, expectedChainId, expectedEscrow,
+  maxAgeMs = DEFAULT_MAX_AGE_MS, provider,
+}) {
+  const fields = parseFields(message, RETRIEVAL_HEADER);
+  const bountyId = Number(fields['Bounty ID']);
+  const submissionId = Number(fields['Submission ID']);
+  const timestampMs = Date.parse(fields['Timestamp']);
+  if (!Number.isInteger(bountyId) || bountyId < 0 || !Number.isInteger(submissionId) || submissionId < 0 || !Number.isFinite(timestampMs)) {
+    throw new Error('Message missing required fields');
   }
-  if (recovered && recovered.toLowerCase() === expected) {
-    return parsed;
+  if (bountyId !== Number(expectedBountyId) || submissionId !== Number(expectedSubmissionId)) {
+    throw new Error('Message does not name this submission');
   }
-
-  // 2. Smart-wallet path: EIP-1271 isValidSignature on the creator contract.
-  let rpc = provider;
-  if (!rpc) {
-    try {
-      rpc = getDefaultProvider();
-    } catch (err) {
-      throw new Error('Signature does not match expected signer (smart-wallet check unavailable: RPC provider not configured)');
-    }
-  }
-  const contractOk = await isValidContractSignature({
-    provider: rpc,
-    signer: expected,
-    message,
-    signature,
-  });
-  if (contractOk) {
-    return parsed;
-  }
-
-  if (recoverError && !recovered) {
-    throw new Error(`Signature verification failed: ${recoverError.message}`);
-  }
-  throw new Error('Signature does not match expected signer');
+  const parsed = { bountyId, submissionId, timestampMs, ...parseBinding(fields) };
+  checkBinding(parsed, { expectedChainId, expectedEscrow, requireBinding: true });
+  checkAge(timestampMs, maxAgeMs);
+  await assertSignedBy({ message, signature, expectedSigner, provider });
+  return parsed;
 }
 
 module.exports = {
   buildPublicSubmissionsMessage,
   parsePublicSubmissionsMessage,
   verifyPublicSubmissionsAction,
+  buildRetrievalMessage,
+  verifyRetrievalAction,
+  serverBinding,
   isValidContractSignature,
   EIP1271_MAGIC_VALUE,
 };

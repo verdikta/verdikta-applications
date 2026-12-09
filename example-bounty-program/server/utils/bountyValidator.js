@@ -6,7 +6,7 @@
  */
 
 const logger = require('./logger');
-const { readEntryText } = require('./safeZip');
+const { readEntryText, openZip, InvalidZipError, assertNotKnownBadZip } = require('./safeZip');
 const { unlistedClassWarning, classMapVersion } = require('./classPolicy');
 const { PRIMARY_QUERY_MAX_CHARS } = require('@verdikta/common');
 
@@ -172,6 +172,19 @@ async function validateBounty({ evaluationCid, classId, ipfsClient, classMap }) 
     return { valid: false, issues };
   }
 
+  // A package refused a short while ago (safeZip.js) is not fetched and read again.
+  const refused = (err) => ({
+    type: IssueType.INVALID_FORMAT,
+    severity: IssueSeverity.ERROR,
+    message: `Evaluation package is not a ZIP archive this server or the arbiters open: ${err.message}`
+  });
+  try {
+    assertNotKnownBadZip(evaluationCid);
+  } catch (err) {
+    issues.push(refused(err));
+    return { valid: false, issues };
+  }
+
   // Step 1: Try to fetch the evaluation package from IPFS
   let content;
   try {
@@ -214,8 +227,7 @@ async function validateBounty({ evaluationCid, classId, ipfsClient, classMap }) 
   let manifest = null;
 
   try {
-    const AdmZip = require('adm-zip');
-    const zip = new AdmZip(contentBuffer);
+    const zip = openZip(contentBuffer, { cid: evaluationCid });
     const entries = zip.getEntries();
 
     // Look for manifest.json first (new Verdikta format)
@@ -399,6 +411,10 @@ async function validateBounty({ evaluationCid, classId, ipfsClient, classMap }) 
       }
     }
   } catch (err) {
+    if (err instanceof InvalidZipError) {
+      issues.push(refused(err));
+      return { valid: false, issues };
+    }
     issues.push({
       type: IssueType.INVALID_RUBRIC,
       severity: IssueSeverity.ERROR,

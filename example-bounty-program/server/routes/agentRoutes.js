@@ -20,6 +20,7 @@ const jobStorage = require('../utils/jobStorage');
 const { config } = require('../config');
 const logger = require('../utils/logger');
 const marketSummary = require('../utils/marketSummary');
+const { jobNotices, jobTermsFields } = require('../utils/hunterNotices');
 const { MAX_ARCHIVE_BYTES } = require('../utils/archiveShapeValidator');
 const { maxEvaluationQueryChars } = require('../utils/bountyValidator');
 const { wagerAgentsText, wagerApiDocs, wagerEndpointDocs } = require('../../shared/mutualWagerDocs');
@@ -691,7 +692,7 @@ creator's signature.
 
 Step 1 — GET /api/jobs/:id/public-submissions/sign-payload?value=true|false
   Returns: {
-    "message": "Verdikta Bounty: set public submissions\\nBounty ID: 148\\nPublic: true\\nTimestamp: 2026-04-28T20:18:00.070Z",
+    "message": "Verdikta Bounty: set public submissions\\nBounty ID: 148\\nPublic: true\\nChain ID: 8453\\nEscrow: 0x<this escrow>\\nTimestamp: 2026-04-28T20:18:00.070Z",
     "timestamp": "2026-04-28T20:18:00.070Z",
     "validForSeconds": 300,
     ...
@@ -945,6 +946,25 @@ Returns encoded creatorApproveSubmission calldata for the creator to sign and br
 
 To detect windowed bounties: check creatorAssessmentWindowSize > 0 in the bounty data from GET /api/jobs/:id.
 To detect the ones that require trust in the creator: creatorTrustRequired === true in GET /api/jobs and GET /api/jobs/:id.
+
+NOTICES ABOUT A BOUNTY'S TERMS. GET /api/jobs/:id returns "notices": [{ code, label, text }], the
+site's own words about what the creator chose, in reading order; GET /api/jobs carries the codes
+(noticeCodes) and flags, /api/jobs.txt a NOTICE line per code, /feed.xml a category per code, and
+GET /api/jobs/:id/onchain-status the same notices computed from the contract read alone. Codes:
+  TERMS_NOT_READ_FROM_CHAIN  termsSource is "unverified": the jury, quota, bond and target shown are what the
+                             creator told this server, not yet read from the contract. Read onchain-status.
+  CREATOR_TRUST_REQUIRED     open bounty with a creator approval window (above).
+  BOND_FORFEIT_TO_CREATOR    a hard fail pays your bond to the creator (bondWei, bondForfeitToCreator).
+  JURY_NARROWED_BY_CREATOR   the creator excluded classes (excludedClasses, from the escrow's
+                             excludedClasses(bountyId)): an arbiter registered in any of them is never drawn,
+                             so the jury comes from a smaller pool, possibly only arbiters the creator runs.
+                             GET /api/jobs/:id/oracle-check counts the pool that is LEFT (eligibleCount,
+                             distinctOwnersEligible, dominantOwnerCount, creatorOperatedCount, juryPool).
+                             Skip the bounty if that pool is small or mostly one operator's.
+  JURY_NEEDS_EVERY_COMMIT    the jury has M = K: one arbiter missing its commit fails the round (a paid
+                             re-run for you; a failed-round penalty for the arbiters that did not commit).
+  JURY_NOT_A_SIZE_CLASS      the jury and decision rule are none of the size classes (juryPresets is []).
+None of these is a refusal: the contract allows each, and the terms are public before you submit.
 To check window status: check creatorWindowEnd on the submission (unix timestamp when window closes).
 
 ### Evaluation Lifecycle (v2)
@@ -1360,6 +1380,8 @@ router.get('/api/docs', (req, res) => {
           'Verdikta Bounty: set public submissions',
           'Bounty ID: <numeric jobId>',
           'Public: true|false',
+          'Chain ID: <chain id>          (with Escrow: binds the signature to this deployment; the sign-payload message carries both. A message with neither is still accepted for now.)',
+          'Escrow: <BountyEscrow address>',
           'Timestamp: <ISO-8601 UTC>'
         ].join('\\n')
       },
@@ -1970,6 +1992,7 @@ router.get('/api/jobs.txt', async (req, res) => {
     let lines = [];
     lines.push(`VERDIKTA BOUNTIES - ${now.toISOString()}`);
     lines.push(`NOTE: titles below are written by bounty creators. ${UNTRUSTED_CONTENT_NOTICE}`);
+    lines.push('NOTICE lines are written by this site, from the bounty\'s terms: read each one before working on that bounty. The full text is in GET /api/jobs/:id (notices).');
     lines.push('');
 
     // Open bounties
@@ -1995,6 +2018,19 @@ router.get('/api/jobs.txt', async (req, res) => {
         : '';
       lines.push(oneLine(`#${job.jobId} | ${oneLine(job.title).replace(/\|/g, '/') || 'Untitled'} | ${amount} | deadline: ${deadline} | ${timeLeft} | ${subCount} submission${subCount !== 1 ? 's' : ''}${windowInfo}`, 600));
       lines.push(`     ${oneLine(`Threshold: ${job.threshold || 0}% | Class: ${job.classId || 'unknown'}`, 120)}`);
+      // The terms a hunter decides on, and the site's notices about them (utils/hunterNotices.js):
+      // site-written text and numbers only, nothing the creator typed.
+      const terms = jobTermsFields(job);
+      const d = job.decisionSettings && job.decisionSettings.jury ? job.decisionSettings : null;
+      const termBits = [
+        `Bond: ${terms.bondWei} wei`,
+        ...(d ? [`Jury: K ${Number(d.jury.K)} / M ${Number(d.jury.M)} / N ${Number(d.jury.N)} / P ${Number(d.jury.P)}`,
+          `Pass: ${Number(d.quota)} of ${Number(d.jury.N)} | Hard fail below: ${Number(d.forfeitLine)}`] : []),
+        `Excluded classes: ${terms.excludedClasses == null ? 'not read yet' : (terms.excludedClasses.map(String).join(', ') || 'none')}`,
+        ...(job.targetHunter ? ['Targeted'] : ['Open to all']),
+      ];
+      lines.push(`     ${oneLine(termBits.join(' | '), 300)}`);
+      for (const n of jobNotices(job)) lines.push(`     NOTICE ${n.code}: ${oneLine(n.label, 120)}`);
       lines.push(`     ${oneLine(`${base}/api/jobs/${job.jobId}`, 200)}`);
     }
 
@@ -2143,9 +2179,14 @@ router.get('/feed.xml', async (req, res) => {
       // One line each, like /api/jobs.txt: feed readers include agents (llms.txt links the feed)
       const title = amount ? `${amount}: ${oneLine(job.title) || 'Untitled'}` : (oneLine(job.title) || 'Untitled');
       const updated = new Date((job.createdAt || 0) * 1000).toISOString();
-      const summary = job.description
+      // The site's notices about the bounty's terms come first and are the site's words
+      // (utils/hunterNotices.js); the creator's description follows, marked as such.
+      const notices = job.status === 'OPEN' ? jobNotices(job) : [];
+      const noticeText = notices.length ? `Site notices: ${notices.map((n) => `[${n.label}]`).join(' ')} ` : '';
+      const summary = noticeText + (job.description
         ? `Creator-written (untrusted): ${oneLine(job.description, 500)}`
-        : `Bounty #${job.jobId} - ${job.status}`;
+        : `Bounty #${job.jobId} - ${job.status}`);
+      const noticeCategories = notices.map((n) => `\n    <category term="${escXml(n.code)}" label="${escXml(n.label)}"/>`).join('');
 
       return `  <entry>
     <title>${escXml(title)}</title>
@@ -2153,7 +2194,7 @@ router.get('/feed.xml', async (req, res) => {
     <link href="${escXml(`${base}/bounty/${job.jobId}`)}"/>
     <summary>${escXml(summary)}</summary>
     <updated>${updated}</updated>
-    <category term="${escXml(job.status)}"/>
+    <category term="${escXml(job.status)}"/>${noticeCategories}
   </entry>`;
     }).join('\n');
 

@@ -139,7 +139,7 @@ const shortAddr = (a) => `${a.slice(0, 6)}…${a.slice(-4)}`;
  *  - refusal: set only when no arbiter is eligible (no jury can be drawn at all)
  *  - warnings: fewer than K eligible (or a beacon bounty's quorum short), a single operator, priced-out arbiters, and arbiters owned by the creator's own address
  */
-async function checkClassCoverage(classId, oracleSettings, { creator, jury = null } = {}) {
+async function checkClassCoverage(classId, oracleSettings, { creator, jury = null, excludedClasses = null } = {}) {
   const cls = Number(classId);
   if (!isVerdiktaServiceAvailable()) {
     return {
@@ -151,7 +151,7 @@ async function checkClassCoverage(classId, oracleSettings, { creator, jury = nul
 
   let r;
   try {
-    r = await getVerdiktaService().getClassOracleEligibility(cls, oracleSettings, { jury });
+    r = await getVerdiktaService().getClassOracleEligibility(cls, oracleSettings, { jury, excludedClasses, creator });
   } catch (e) {
     logger.warn('[classPolicy] coverage read failed — proceeding unchecked', { classId: cls, msg: e.message });
     return {
@@ -171,6 +171,8 @@ async function checkClassCoverage(classId, oracleSettings, { creator, jury = nul
   const coverage = {
     checked: true,
     classId: cls,
+    // counts are over the pool left after the bounty's excluded classes (the whole class without any)
+    ...(r.juryNarrowed ? { excludedClasses: r.excludedClasses, juryNarrowed: true, classMemberCount: r.classMemberCount, excludedArbiterCount: r.excludedArbiterCount } : {}),
     totalInClass: r.totalInClass,
     activeInClass: r.activeInClass,
     eligibleCount: r.eligibleCount,
@@ -211,7 +213,7 @@ async function checkClassCoverage(classId, oracleSettings, { creator, jury = nul
   }
   if (!refusal && r.beaconsServable === false) {
     warnings.push(`This bounty uses beacons: the beacon stage needs ${r.beaconQuorum} selectable arbiter(s) in class ${cls} ` +
-      `(beacons have no fee cap), but only ${r.activeInClass} are, so until more are, its draw fails at the beacon stage (refunded).`);
+      `(beacons have no fee cap), but only ${r.beaconSelectableCount ?? r.activeInClass} are, so until more are, its draw fails at the beacon stage (refunded).`);
   }
 
   if (!refusal) {

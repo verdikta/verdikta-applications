@@ -7,13 +7,14 @@
  */
 
 const express = require('express');
-const AdmZip = require('adm-zip');
 const path = require('path');
 const { requireAdmin } = require('../utils/adminAuth');
-const { readBodyCapped } = require('../utils/safeZip');
+const { readBodyCapped, openZip, knownBadZip } = require('../utils/safeZip');
 const router = express.Router();
 const logger = require('../utils/logger');
 const jobStorage = require('../utils/jobStorage');
+const { config } = require('../config');
+const { buildRetrievalMessage, verifyRetrievalAction } = require('../utils/messageAuth');
 
 // Max bytes we'll send back as inline preview content
 const PREVIEW_MAX_BYTES = 500 * 1024;
@@ -376,14 +377,56 @@ router.get('/jobs/:jobId/submissions', async (req, res) => {
 });
 
 /**
+ * GET /api/poster/jobs/:jobId/submissions/:submissionId/download/sign-payload
+ * The message the bounty creator signs to record a retrieval (which starts the archive's 7-day
+ * countdown). Pass it back, with the signature, as `message` and `signature` on /download.
+ */
+router.get('/jobs/:jobId/submissions/:submissionId/download/sign-payload', async (req, res) => {
+  try {
+    const { jobId, submissionId } = req.params;
+    const job = await jobStorage.getJob(jobId);
+    if (!job.submissions?.some(s => s.submissionId === parseInt(submissionId))) {
+      return res.status(404).json({ success: false, error: 'Submission not found' });
+    }
+    const timestamp = new Date().toISOString();
+    const message = buildRetrievalMessage({
+      bountyId: job.jobId, submissionId: parseInt(submissionId), chainId: config.chainId, escrow: config.bountyEscrowAddress, timestamp
+    });
+    return res.json({
+      success: true,
+      bountyId: job.jobId,
+      submissionId: parseInt(submissionId),
+      creator: job.creator,
+      message,
+      timestamp,
+      validForSeconds: 300,
+      next: {
+        sign: 'Sign `message` verbatim with the bounty creator wallet (personal_sign; smart-contract wallets are verified via EIP-1271).',
+        submit: `GET /api/poster/jobs/${job.jobId}/submissions/${parseInt(submissionId)}/download?posterAddress=<creator>&message=<url-encoded message>&signature=<0x...>`
+      }
+    });
+  } catch (error) {
+    if ((error.message || '').includes('not found')) return res.status(404).json({ success: false, error: 'Not found' });
+    return res.status(500).json({ success: false, error: 'Failed to build sign payload', details: error.message });
+  }
+});
+
+/**
  * GET /api/poster/jobs/:jobId/submissions/:submissionId/download
- * Get download information for a specific submission
- * Marks the submission as retrieved, starting the 7-day countdown
+ * Get download information for a specific submission.
+ *
+ * A retrieval is RECORDED (which shortens the archive's life to 7 days from now) only when the
+ * request carries the creator's signature over the retrieval message (`message` and `signature`
+ * query parameters; /download/sign-payload builds the message). `posterAddress` alone is a claim
+ * anyone can type: it still selects the creator view, since the CIDs are public either way, but it
+ * no longer starts the countdown on someone else's archive (review 2026-12-09).
  */
 router.get('/jobs/:jobId/submissions/:submissionId/download', async (req, res) => {
   try {
     const { jobId, submissionId } = req.params;
     const { posterAddress } = req.query;
+    const retrievalMessage = typeof req.query.message === 'string' ? req.query.message : null;
+    const retrievalSignature = typeof req.query.signature === 'string' ? req.query.signature : null;
 
     const job = await jobStorage.getJob(jobId);
 
@@ -431,22 +474,34 @@ router.get('/jobs/:jobId/submissions/:submissionId/download', async (req, res) =
       });
     }
 
-    // Mark as retrieved (starts 7-day countdown) — ONLY for the creator.
-    // Public viewers shouldn't shorten the archive TTL.
-    const archivalService = getArchivalService();
-    if (isCreator && archivalService) {
+    // Mark as retrieved (starts the 7-day countdown) only on the creator's SIGNATURE. A bare
+    // posterAddress is not proof of anything: with it alone, anyone could cut the life of every
+    // archive of every bounty to 7 days by naming its creator.
+    let retrievalRecorded = false;
+    let retrievalError = null;
+    if (isCreator && retrievalMessage && retrievalSignature) {
       try {
-        await archivalService.markAsRetrieved(jobId, submissionId, posterAddress);
+        await verifyRetrievalAction({
+          message: retrievalMessage, signature: retrievalSignature, expectedSigner: job.creator,
+          expectedBountyId: job.jobId, expectedSubmissionId: submission.submissionId,
+          expectedChainId: config.chainId, expectedEscrow: config.bountyEscrowAddress,
+        });
+        const archivalService = getArchivalService();
+        if (archivalService) {
+          await archivalService.markAsRetrieved(jobId, submissionId, job.creator);
+          retrievalRecorded = true;
+        }
       } catch (e) {
-        logger.warn('[poster/download] Could not mark as retrieved', { error: e.message });
+        retrievalError = e.message;
+        logger.warn('[poster/download] retrieval not recorded', { jobId, submissionId, error: e.message });
         // Continue anyway - don't block download
       }
     }
 
-    // Calculate new expiry for response. Public viewers see the existing
-    // expiry (which is anchored to the bounty close time + 30 days); only
-    // the creator's retrieval triggers the 7-day shortened countdown.
-    const newExpiresAt = isCreator
+    // Calculate new expiry for response. Public viewers, and a creator view without a signed
+    // retrieval, see the existing expiry (anchored to the bounty close time + 30 days); only a
+    // signed retrieval triggers the 7-day shortened countdown.
+    const newExpiresAt = retrievalRecorded
       ? now + (7 * 24 * 60 * 60)
       : (submission.archiveExpiresAt || null);
 
@@ -455,10 +510,15 @@ router.get('/jobs/:jobId/submissions/:submissionId/download', async (req, res) =
       : null;
     return res.json({
       success: true,
-      message: isCreator
+      message: retrievalRecorded
         ? 'Archive will expire 7 days from now. Please download and save locally.'
-        : 'Public submission download. Archive lifetime is set by the creator and tracked from the bounty close time.',
+        : isCreator
+          ? 'Creator download. The retrieval was not recorded, so the archive keeps its current expiry; sign the payload from /download/sign-payload to record it.'
+          : 'Public submission download. Archive lifetime is set by the creator and tracked from the bounty close time.',
       accessMode: isCreator ? 'creator' : 'public',
+      // true only when the creator's signature came with the request (see /download/sign-payload)
+      retrievalRecorded,
+      ...(retrievalError ? { retrievalError } : {}),
       submission: {
         submissionId: submission.submissionId,
         hunter: submission.hunter,
@@ -470,8 +530,8 @@ router.get('/jobs/:jobId/submissions/:submissionId/download', async (req, res) =
         archiveStatus: submission.archiveStatus,
         archiveExpiresAt: newExpiresAt,
         daysUntilExpiry,
-        retrievedByPoster: isCreator ? true : !!submission.retrievedByPoster,
-        retrievedAt: isCreator ? now : (submission.retrievedAt || null)
+        retrievedByPoster: retrievalRecorded ? true : !!submission.retrievedByPoster,
+        retrievedAt: retrievalRecorded ? now : (submission.retrievedAt || null)
       },
       downloadUrls: {
         // Primary: Pinata gateway (faster, more reliable)
@@ -484,7 +544,7 @@ router.get('/jobs/:jobId/submissions/:submissionId/download', async (req, res) =
       instructions: [
         'Click the primary download URL to download the submission archive',
         'The archive is a ZIP file containing the submitted work and manifest',
-        isCreator
+        retrievalRecorded
           ? 'Save the file locally - the archive will expire in 7 days'
           : 'Save the file locally - this is a public-mode view; lifetime tracking is unaffected',
         'If primary fails, try the fallback URL'
@@ -556,6 +616,10 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
       `${IPFS_GATEWAY}/ipfs/${submission.hunterCid}`,
     ];
 
+    // An archive refused a short while ago (safeZip.js) is not downloaded and read again.
+    if (knownBadZip(submission.hunterCid)) {
+      return res.status(422).json({ success: false, error: 'Archive is not a valid ZIP', details: knownBadZip(submission.hunterCid).message });
+    }
     let zipBuffer = null;
     let fetchError = null;
     for (const url of gatewayUrls) {
@@ -601,7 +665,7 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
     // Unzip and inspect manifest
     let zip;
     try {
-      zip = new AdmZip(zipBuffer);
+      zip = openZip(zipBuffer, { cid: submission.hunterCid });
     } catch (e) {
       return res.status(422).json({
         success: false,
@@ -854,6 +918,10 @@ router.get('/jobs/:jobId/submissions/:submissionId/file', async (req, res) => {
       `${PINATA_GATEWAY}/ipfs/${submission.hunterCid}`,
       `${IPFS_GATEWAY}/ipfs/${submission.hunterCid}`,
     ];
+    // An archive refused a short while ago (safeZip.js) is not downloaded and read again.
+    if (knownBadZip(submission.hunterCid)) {
+      return res.status(422).json({ success: false, error: 'Archive is not a valid ZIP', details: knownBadZip(submission.hunterCid).message });
+    }
     let zipBuffer = null;
     let fetchError = null;
     for (const url of gatewayUrls) {
@@ -889,7 +957,7 @@ router.get('/jobs/:jobId/submissions/:submissionId/file', async (req, res) => {
 
     let zip;
     try {
-      zip = new AdmZip(zipBuffer);
+      zip = openZip(zipBuffer, { cid: submission.hunterCid });
     } catch (e) {
       return res.status(422).json({ success: false, error: 'Archive is not a valid ZIP', details: e.message });
     }

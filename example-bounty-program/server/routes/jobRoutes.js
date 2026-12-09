@@ -5,7 +5,7 @@
 
 const { untrustedContent } = require('../utils/untrustedContent');
 const { ethers } = require('ethers');
-const { readEntry, readEntryText, readBodyCapped, DEFAULT_BODY_MAX_BYTES: DEFAULT_CONTENT_READ_BYTES } = require('../utils/safeZip');
+const { readEntry, readEntryText, readBodyCapped, openZip, knownBadZip, assertNotKnownBadZip, InvalidZipError, DEFAULT_BODY_MAX_BYTES: DEFAULT_CONTENT_READ_BYTES } = require('../utils/safeZip');
 const { bountyAmountWei, bountyAmountFields } = require('../utils/bountyAmounts');
 const express = require('express');
 const { limitPins } = require('../utils/pinLimit');
@@ -14,7 +14,6 @@ const multer = require('multer');
 const path = require('path');
 const os = require('os');
 const fs = require('fs').promises;
-const AdmZip = require('adm-zip');
 const logger = require('../utils/logger');
 const { getEthPriceUsd } = require('../utils/ethPrice');
 const jobStorage = require('../utils/jobStorage');
@@ -51,6 +50,21 @@ const { CREATOR_TRUST, requiresCreatorTrust, creatorTrustNotice, bondForfeitNoti
 function jobBondNotice(job) {
   const d = jobDecisionSettings(job);
   return bondForfeitNotice({ bondWei: d.bond, forfeitLine: d.forfeitLine, N: d.jury && d.jury.N });
+}
+const { jobTermsFields, noticeLabels } = require('../utils/hunterNotices');
+/**
+ * The jury notices of a job for a submit / start response, each only when it applies: the creator
+ * narrowed the jury pool (juryNarrowedNotice), every drawn arbiter must commit (juryNotice), the
+ * jury is no size class (juryPresetNotice), the terms were not read from the chain yet (termsNotice).
+ */
+function jobJuryNoticeFields(job) {
+  const t = jobTermsFields(job, { full: true });
+  return {
+    ...(t.juryNarrowedNotice ? { juryNarrowedNotice: t.juryNarrowedNotice, excludedClasses: t.excludedClasses } : {}),
+    ...(t.juryNotice ? { juryNotice: t.juryNotice } : {}),
+    ...(t.juryPresetNotice ? { juryPresetNotice: t.juryPresetNotice } : {}),
+    ...(t.termsNotice ? { termsNotice: t.termsNotice } : {}),
+  };
 }
 const { SUBMISSION_STATUSES } = require('../utils/aggregatorAbi');
 
@@ -614,6 +628,8 @@ function stringifyErr(e) {
 
 // Direct, minimal JSON‑pin helper (Pinata). Expects RAW JWT in env; we add "Bearer ".
 const PIN_TIMEOUT_MS = Number(process.env.PIN_TIMEOUT_MS || 20000);
+// An evaluation package is two small JSON files; the fetch stops at this many bytes (the sync's cap).
+const EVALUATION_PACKAGE_MAX_BYTES = Number(process.env.EVALUATION_PACKAGE_MAX_BYTES) || 20 * 1024 * 1024;
 function withTimeout(p, ms, label='operation') {
   return Promise.race([
     p,
@@ -1259,6 +1275,12 @@ router.post('/create', limitPins, async (req, res) => {
       onChain: buildCreateBountyTx(job),
       // An open bounty with an approval window is shown to hunters as needing trust in the creator.
       ...(requiresCreatorTrust(job) ? { trustNotice: { code: CREATOR_TRUST.code, label: CREATOR_TRUST.label, text: CREATOR_TRUST.creator } } : {}),
+      // What hunters and arbiters will be told about this jury (M = K; no size class), if anything.
+      ...(() => {
+        const t = jobTermsFields(job, { full: true });
+        const list = [t.juryNotice, t.juryPresetNotice].filter(Boolean);
+        return list.length ? { juryNotices: list } : {};
+      })(),
       // Registry status, live arbiter coverage, and anything the creator should
       // know before funding (e.g. a class outside the registry).
       classPolicy,
@@ -2290,6 +2312,7 @@ router.post('/:jobId/submit/prepare', async (req, res) => {
         archiveShape: archiveGate.archiveShape,
         ...(archiveGate.warnings.length ? { warnings: archiveGate.warnings } : {}),
         ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
         ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are not arguments of the call; the bounty creator set the oracle settings at createBounty.' } : {}),
         event: submissionPreparedEvent,
         note: 'This bounty has no creator window, so the submission is recorded and its evaluation started in ONE payable transaction (submitAndStart). Attach transaction.value exactly: the live startValue(bountyId), which is the round\'s prepay (the unspent part is refunded when the round resolves) plus the hunter bond. prepareSubmission reverts on this bounty, and there is no separate start step.',
@@ -2329,6 +2352,7 @@ router.post('/:jobId/submit/prepare', async (req, res) => {
       // open + creator window: the hunter is trusting the creator (shared/creatorTrust.js)
       ...(requiresCreatorTrust(job) ? { trustNotice: creatorTrustNotice(job) } : {}),
       ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
       ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are no longer part of prepareSubmission; the bounty creator set the oracle settings at createBounty.' } : {}),
       // Canonical topic0 + ABI for the event this tx emits — filter the receipt logs
       // on `event.topic0` and decode with `event.abi` rather than deriving either.
@@ -3146,6 +3170,15 @@ router.post('/validate', async (req, res) => {
     });
   }
 
+  // The value goes into gateway URLs: a bare CID (CIDv0 or CIDv1, no path, query or scheme) or
+  // nothing is fetched.
+  if (typeof evaluationCid !== 'string' || evaluationCid.length > 100 || !CID_REGEX.test(evaluationCid)) {
+    return res.status(400).json({
+      valid: false,
+      errors: ['evaluationCid must be a bare IPFS CID (Qm... or bafy...), with no path, query or URL']
+    });
+  }
+
   try {
     const ipfsClient = req.app.locals.ipfsClient;
     if (!ipfsClient) {
@@ -3466,12 +3499,28 @@ router.get('/:jobId/oracle-check', async (req, res) => {
     }
 
     try {
-      const result = await getVerdiktaService().getClassOracleEligibility(classId, oracleSettings, { jury: jobDecisionSettings(job).jury });
-      const creator = String(job.creator || '').toLowerCase();
-      const creatorOperatedCount = creator
-        ? (result.eligibleArbiters || []).filter(a => a.owner && String(a.owner).toLowerCase() === creator).length
-        : 0;
-      return res.json({ success: true, jobId: job.jobId, classListed, creatorOperatedCount, ...result });
+      // The bounty's excluded classes, read from the escrow now (the record's copy when the chain
+      // cannot be read): the pool, the owner concentration and creatorOperatedCount are counted
+      // over the arbiters that are LEFT, not over the whole class (review 2026-12-09, H5).
+      const excludedClasses = await liveExcludedClasses(job);
+      const result = await getVerdiktaService().getClassOracleEligibility(classId, oracleSettings,
+        { jury: jobDecisionSettings(job).jury, excludedClasses: excludedClasses || [], creator: job.creator || null });
+      const pool = poolSummary(result);
+      const terms = jobTermsFields({ ...job, ...(excludedClasses ? { excludedClasses } : {}) }, { full: true, pool });
+      return res.json({
+        success: true, jobId: job.jobId, classListed,
+        creatorOperatedCount: result.creatorOperatedCount ?? 0,
+        ...result,
+        // null when neither the chain nor the record could say (then nothing above is narrowed)
+        excludedClasses,
+        juryNarrowed: excludedClasses ? excludedClasses.length > 0 : null,
+        juryPool: pool,
+        noticeCodes: terms.noticeCodes,
+        notices: terms.notices,
+        juryNarrowedNotice: terms.juryNarrowedNotice,
+        juryNotice: terms.juryNotice,
+        juryPresetNotice: terms.juryPresetNotice
+      });
     } catch (keeperErr) {
       logger.warn('[oracle-check] keeper read failed', { jobId, msg: keeperErr.message });
       return res.json({
@@ -3492,6 +3541,67 @@ router.get('/:jobId/oracle-check', async (req, res) => {
     return res.status(500).json({ available: false, error: 'Oracle check failed', details: error.message });
   }
 });
+
+/** The pool of a getClassOracleEligibility result, as the notices and `juryPool` carry it. */
+function poolSummary(result) {
+  if (!result || result.available !== true) return null;
+  return {
+    eligibleCount: result.eligibleCount,
+    beforeExclusion: result.classMemberCount,
+    excludedArbiterCount: result.excludedArbiterCount,
+    distinctOwners: result.distinctOwnersEligible,
+    dominantOwnerCount: result.dominantOwnerCount,
+    creatorOperatedCount: result.creatorOperatedCount ?? 0,
+    K: result.drawSize,
+    checkedAt: result.checkedAt
+  };
+}
+
+/**
+ * A linked job's excluded classes from the escrow (excludedClasses(bountyId)), else the record's
+ * copy, else null. The chain's answer replaces a record that disagrees or has none.
+ */
+async function liveExcludedClasses(job) {
+  const stored = Array.isArray(job.excludedClasses) ? job.excludedClasses : null;
+  if (!(job.onChain === true || job.syncedFromBlockchain === true) || typeof job.jobId !== 'number') return stored;
+  try {
+    const live = await getContractService().getExcludedClasses(job.jobId);
+    if (!stored || stored.length !== live.length || stored.some((c, i) => String(c) !== String(live[i]))) {
+      try { await jobStorage.updateJob(job.jobId, { excludedClasses: live }); } catch (_) { /* the sync will store it */ }
+    }
+    return live;
+  } catch (e) {
+    logger.warn('[excludedClasses] chain read failed; using the stored value', { jobId: job.jobId, msg: e.message });
+    return stored;
+  }
+}
+
+// jobId -> { at, pool }: the detail page of a narrowed bounty reads the registry at most once a minute.
+const narrowedPoolCache = new Map();
+const NARROWED_POOL_TTL_MS = 60_000;
+const NARROWED_POOL_WAIT_MS = 3000;
+
+/** The live pool of a bounty with excluded classes (poolSummary), or null (not narrowed, or unreadable in time). */
+async function narrowedPoolOf(job) {
+  if (!Array.isArray(job.excludedClasses) || job.excludedClasses.length === 0) return null;
+  if (!isVerdiktaServiceAvailable()) return null;
+  const key = `${job.contractAddress || ''}:${job.jobId}`;
+  const hit = narrowedPoolCache.get(key);
+  if (hit && Date.now() - hit.at < NARROWED_POOL_TTL_MS) return hit.pool;
+  try {
+    const result = await withTimeout(
+      getVerdiktaService().getClassOracleEligibility(Number(job.classId ?? 128), jobOracleSettings(job),
+        { jury: jobDecisionSettings(job).jury, excludedClasses: job.excludedClasses, creator: job.creator || null }),
+      NARROWED_POOL_WAIT_MS, 'narrowed pool read');
+    const pool = poolSummary(result);
+    if (narrowedPoolCache.size > 500) narrowedPoolCache.clear();
+    narrowedPoolCache.set(key, { at: Date.now(), pool });
+    return pool;
+  } catch (e) {
+    logger.warn('[jobs/details] narrowed pool read failed', { jobId: job.jobId, msg: e.message });
+    return null;
+  }
+}
 
 /* ==============
    LIST JOBS
@@ -3668,8 +3778,11 @@ router.get('/', async (req, res) => {
         creatorDeterminationPayment: job.creatorDeterminationPayment || null,
         arbiterDeterminationPayment: job.arbiterDeterminationPayment || null,
         // An open bounty with a creator approval window: the escrow does not protect the hunter
-        // (shared/creatorTrust.js). The details response carries the full notice.
-        creatorTrustRequired: requiresCreatorTrust(job),
+        // (shared/creatorTrust.js). The details response carries the full notices; here the flags
+        // and codes: creatorTrustRequired, bondWei, bondForfeitToCreator, excludedClasses,
+        // juryNarrowed, juryNeedsEveryCommit, juryPresets, termsSource, noticeCodes
+        // (utils/hunterNotices.js jobTermsFields).
+        ...jobTermsFields(job),
         contractAddress: job.contractAddress, // Include for debugging
         // On-chain confirmation flags — needed by client to render the
         // "Pending on-chain" badge. `syncedFromBlockchain` is set by the
@@ -3688,7 +3801,8 @@ router.get('/', async (req, res) => {
 
     return res.json({
       success: true,
-      untrustedContent: untrustedContent(['jobs[].title', 'jobs[].description', 'jobs[].workProductType', 'jobs[].validationStatus']),
+      untrustedContent: untrustedContent(['jobs[].title', 'jobs[].description', 'jobs[].workProductType', 'jobs[].validationStatus',
+        'jobs[].submissions[].narrative', 'jobs[].submissions[].files', 'jobs[].submissions[].hunterCid']),
       jobs: jobSummaries,
       total: allJobs.length,
       limit: limitNum,
@@ -3872,6 +3986,8 @@ router.get('/:jobId/submissions', async (req, res) => {
 
     return res.json({
       success: true,
+      // hunter-chosen strings (the CIDs name content hunters and jurors wrote)
+      untrustedContent: untrustedContent(['submissions[].hunterCid', 'submissions[].justificationCids']),
       jobId: job.jobId,
       threshold,
       submissions,
@@ -3952,10 +4068,20 @@ router.get('/:jobId/evaluation-package', async (req, res) => {
     }
 
     // Fetch and parse the evaluation ZIP archive
+    // A package refused a short while ago (safeZip.js) is not fetched and read again.
+    const refusedPackage = (err) => res.status(422).json({
+      success: false,
+      error: 'Evaluation package is not a valid package',
+      code: 'INVALID_PACKAGE',
+      details: err.message,
+      evaluationCid: job.evaluationCid
+    });
+    if (knownBadZip(job.evaluationCid)) return refusedPackage(knownBadZip(job.evaluationCid));
+
     let archiveBuffer;
     try {
       archiveBuffer = await withTimeout(
-        ipfsClient.fetchFromIPFS(job.evaluationCid),
+        ipfsClient.fetchFromIPFS(job.evaluationCid, { maxBytes: EVALUATION_PACKAGE_MAX_BYTES }),
         PIN_TIMEOUT_MS * 2,
         'IPFS evaluation package fetch'
       );
@@ -3969,7 +4095,12 @@ router.get('/:jobId/evaluation-package', async (req, res) => {
       });
     }
 
-    const zip = new AdmZip(archiveBuffer);
+    let zip;
+    try {
+      zip = openZip(archiveBuffer, { cid: job.evaluationCid });
+    } catch (err) {
+      return refusedPackage(err);
+    }
     const entries = zip.getEntries();
 
     // Extract manifest.json
@@ -4024,6 +4155,8 @@ router.get('/:jobId/evaluation-package', async (req, res) => {
 
     return res.json({
       success: true,
+      // everything in the package is the bounty creator's text
+      untrustedContent: untrustedContent(['manifest', 'primaryQuery', 'rubric', 'juryConfig', 'meta.title', 'meta.workProductType']),
       evaluationCid: job.evaluationCid,
       manifest,
       primaryQuery,
@@ -4084,8 +4217,17 @@ router.get('/:jobId/task-spec', async (req, res) => {
 
     let taskSpec = null;
     try {
-      const archiveBuffer = await ipfsClient.fetchFromIPFS(job.evaluationCid);
-      const zip = new AdmZip(archiveBuffer);
+      // A package refused a short while ago (safeZip.js) has no task spec to show; it is not
+      // fetched and read again.
+      if (knownBadZip(job.evaluationCid)) return res.json({ success: true, taskSpec: null, invalidPackage: true });
+      const archiveBuffer = await ipfsClient.fetchFromIPFS(job.evaluationCid, { maxBytes: EVALUATION_PACKAGE_MAX_BYTES });
+      let zip;
+      try {
+        zip = openZip(archiveBuffer, { cid: job.evaluationCid });
+      } catch (err) {
+        if (err instanceof InvalidZipError) return res.json({ success: true, taskSpec: null, invalidPackage: true });
+        throw err;
+      }
       const primaryEntry = zip.getEntries().find(e =>
         e.entryName === 'primary_query.json' || e.entryName.endsWith('/primary_query.json')
       );
@@ -4170,9 +4312,11 @@ async function loadJobRubric(job, ipfsClient) {
   // graded criteria don't match the task.
   if (!cacheHit && job.evaluationCid) {
     try {
-      const archiveBuffer = await ipfsClient.fetchFromIPFS(job.evaluationCid);
-      const AdmZip = require('adm-zip');
-      const zip = new AdmZip(archiveBuffer);
+      // Throws (and is caught below as "no rubric") for a package refused a short while ago, so an
+      // anonymous GET of this job does not fetch and read the same bad package on every request.
+      assertNotKnownBadZip(job.evaluationCid);
+      const archiveBuffer = await ipfsClient.fetchFromIPFS(job.evaluationCid, { maxBytes: EVALUATION_PACKAGE_MAX_BYTES });
+      const zip = openZip(archiveBuffer, { cid: job.evaluationCid });
       const entries = zip.getEntries();
 
       // Look for manifest.json first (new Verdikta format)
@@ -4428,7 +4572,11 @@ router.get('/:jobId', async (req, res) => {
     // Strip internal sync bookkeeping fields before sending to client.
     // Keep `syncedFromBlockchain` — the UI needs it to render the
     // "Pending on-chain" badge on bounties that haven't been confirmed yet.
-    const { lastSyncedAt: _lsa, _chainFieldsHealed: _cfh, _metadataHealDone: _mhd, _metadataHealAttempts: _mha, _metadataHealNextAt: _mhn, ...jobForClient } = job;
+    const { lastSyncedAt: _lsa, _chainFieldsHealed: _cfh, _metadataHealDone: _mhd, _metadataHealAttempts: _mha, _metadataHealNextAt: _mhn,
+      _chainTerms: _ct, _chainTermsAttempts: _cta, _weiBackfillAttempted: _wba, ...jobForClient } = job;
+    // The pool left after the creator's excluded classes, for the notice (a registry read, cached;
+    // null when it cannot be read in time: the notice then states the exclusion without the counts).
+    const narrowedPool = await narrowedPoolOf(job);
     if (req.clientType === 'public') {
       delete jobForClient.createdByClientType;
       delete jobForClient.createdByClientId;
@@ -4448,10 +4596,14 @@ router.get('/:jobId', async (req, res) => {
         'job.submissions[].narrative', 'job.submissions[].files', 'job.validationStatus']),
       job: {
         ...jobForClient,
-        creatorTrustRequired: requiresCreatorTrust(job),
-        trustNotice: creatorTrustNotice(job),
-        // a forfeited hunter bond goes to the creator: said with the terms (null without a bond)
-        bondNotice: jobBondNotice(job),
+        // What a hunter should know about the terms, each null when it does not apply
+        // (utils/hunterNotices.js): creatorTrustRequired + trustNotice (open + creator window),
+        // bondNotice (a forfeited bond goes to the creator), excludedClasses + juryNarrowedNotice
+        // (the creator narrowed the jury pool), juryNotice (M = K), juryPresetNotice (no size
+        // class), termsSource / termsNotice (not read from the chain yet), and all of them in
+        // reading order in `notices`.
+        ...jobTermsFields(job, { full: true, pool: narrowedPool }),
+        ...(narrowedPool ? { juryPool: narrowedPool } : {}),
         rubricContent: rubricContent || null,
         juryNodes: extractedJuryNodes.length > 0 ? extractedJuryNodes : (job.juryNodes || [])
       },
@@ -4652,7 +4804,7 @@ async function readOnchainStatus(bountyId) {
     // Agent conveniences read straight from the contract's own views, in
     // parallel. Each is best-effort: a failed read is null, not a failed response.
     const c = contractService.contract;
-    const [[requiredPrepay, prepareCutoff, startValue], effectiveOracleSettings] = await Promise.all([
+    const [[requiredPrepay, prepareCutoff, startValue], effectiveOracleSettings, excludedClasses] = await Promise.all([
       (async () => {
         try {
           return (await Promise.all([c.requiredPrepay(bountyId), c.prepareCutoff(bountyId), c.startValue(bountyId)])).map(v => v.toString());
@@ -4668,8 +4820,24 @@ async function readOnchainStatus(bountyId) {
           logger.warn('[jobs/onchain-status] effectiveOracleParams read failed', { bountyId, msg: e.message });
           return null;
         }
+      })(),
+      (async () => {
+        try {
+          return await contractService.getExcludedClasses(bountyId);
+        } catch (e) {
+          logger.warn('[jobs/onchain-status] excludedClasses read failed', { bountyId, msg: e.message });
+          return null;
+        }
       })()
     ]);
+    // The terms notices, from this chain read alone (utils/hunterNotices.js).
+    const chainTerms = jobTermsFields({
+      onChain: true, _chainTerms: 2, classId: b.classId, targetHunter: b.targetHunter,
+      creatorAssessmentWindowSize: b.creatorAssessmentWindowSize,
+      decisionSettings: b.decisionSettings && b.decisionSettings.jury
+        ? { ...b.decisionSettings, bond: b.decisionSettings.bondWei } : null,
+      ...(excludedClasses ? { excludedClasses } : {})
+    }, { full: true });
 
     return { status: 200, body: {
       success: true,
@@ -4677,6 +4845,13 @@ async function readOnchainStatus(bountyId) {
       requiredPrepay,                            // wei: one round's prepay RIGHT NOW (attach to rerunSubmission; null if unreadable)
       startValue,                                // wei to attach at startPreparedSubmission RIGHT NOW: prepay + bond
       decisionSettings: b.decisionSettings,      // v2: jury, quota (Q), forfeitLine (R), bondWei
+      excludedClasses,                           // classes the bounty's juries leave out (createBountyExcluding); [] = none, null = unreadable
+      juryNarrowed: chainTerms.juryNarrowed,
+      juryNeedsEveryCommit: chainTerms.juryNeedsEveryCommit,   // M == K: one missing commit fails a round
+      juryPresets: chainTerms.juryPresets,       // size classes with exactly this jury and decision rule ([] = none)
+      creatorTrustRequired: chainTerms.creatorTrustRequired,
+      noticeCodes: chainTerms.noticeCodes,
+      notices: chainTerms.notices,               // [{ code, label, text }] for a hunter, from these chain values
       prepareCutoff,                             // last unix second at which prepareSubmission can succeed (0 if not Open)
       status: eff,                               // OPEN | EXPIRED | AWARDED | CLOSED
       rawStatus,                                 // 0=Open, 1=Awarded, 2=Closed (enum)
@@ -4877,6 +5052,7 @@ router.get('/:jobId/rubric', async (req, res) => {
     // Return rubric with useful job context
     return res.json({
       success: true,
+      untrustedContent: untrustedContent(['rubric', 'meta.title', 'meta.description', 'meta.workProductType']),
       rubric: rubricContent,
       meta: {
         jobId: job.jobId,
@@ -6122,6 +6298,7 @@ router.post('/:jobId/submit/bundle', limitPins, async (req, res) => {
         archiveShape: archiveGate.archiveShape,
         ...(archiveGate.warnings.length ? { warnings: archiveGate.warnings } : {}),
         ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
         oracleSettings: bountyOracle,
         ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are not arguments of the call; the bounty creator set the oracle settings at createBounty. They were not forwarded.' } : {}),
         transactions: [
@@ -6198,6 +6375,7 @@ router.post('/:jobId/submit/bundle', limitPins, async (req, res) => {
       // open + creator window: the hunter is trusting the creator (shared/creatorTrust.js)
       ...(requiresCreatorTrust(job) ? { trustNotice: creatorTrustNotice(job) } : {}),
       ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
       oracleSettings: bountyOracle,
       ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are no longer part of prepareSubmission; the bounty creator set the oracle settings at createBounty. They were not forwarded.' } : {}),
       transactions: [
@@ -6281,6 +6459,7 @@ router.post('/:jobId/submit/bundle', limitPins, async (req, res) => {
       ],
       ...(requiresCreatorTrust(job) ? { trustNotice: creatorTrustNotice(job) } : {}),
       ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
       ...(job.creatorAssessmentWindowSize > 0 ? {
         windowedBounty: {
           note: 'This bounty has a creator approval window. After step 1, the submission enters PendingCreatorApproval status. The creator may approve directly during the window. If the window expires without approval, proceed with steps 2-3 to start (ETH-funded) oracle evaluation.',
@@ -6638,9 +6817,13 @@ router.get('/:jobId/public-submissions/sign-payload', async (req, res) => {
 
     const { buildPublicSubmissionsMessage } = require('../utils/messageAuth');
     const timestamp = new Date().toISOString();
+    // Bound to this chain and escrow: a signature for bounty N here is not one for bounty N of
+    // another deployment (utils/messageAuth.js).
     const message = buildPublicSubmissionsMessage({
       bountyId: parseInt(jobId, 10),
       publicSubmissions,
+      chainId: config.chainId,
+      escrow: config.bountyEscrowAddress,
       timestamp
     });
 
@@ -6701,6 +6884,9 @@ router.patch('/:jobId/public-submissions', async (req, res) => {
         signature,
         expectedSigner: job.creator,
         expectedBountyId: parseInt(jobId, 10),
+        // checked when the message carries them (the sign payload's does)
+        expectedChainId: config.chainId,
+        expectedEscrow: config.bountyEscrowAddress,
       });
     } catch (err) {
       logger.warn('[public-submissions] signature rejected', { jobId, msg: err.message });
@@ -6998,7 +7184,7 @@ router.patch('/:jobId/bountyId', async (req, res) => {
     let chainBounty = null;
     try {
       const cs = getContractService();
-      chainBounty = await readWithLagRetry(() => cs.getBounty(Number(bountyId)),
+      chainBounty = await readWithLagRetry(() => require('../utils/syncService').readChainBounty(cs, Number(bountyId)),
         { revertSubstring: 'bad bountyid', label: `getBounty(${bountyId})` });
     } catch (chainErr) {
       logger.warn('[jobs/bountyId] chain backfill fetch failed (non-fatal, sync will heal later)', {
@@ -7228,10 +7414,10 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
     // Mirrors PATCH /:jobId/bountyId: fetch OUTSIDE the storage lock
     // (fetchChainBounty), apply to the fresh job INSIDE it (applyBackfill).
     // Non-fatal on RPC failure.
-    const { applyChainBountyFields } = require('../utils/syncService');
+    const { applyChainBountyFields, readChainBounty } = require('../utils/syncService');
     const fetchChainBounty = async (resolvedBountyId) => {
       try {
-        return await cs.getBounty(resolvedBountyId);
+        return await readChainBounty(cs, resolvedBountyId);
       } catch (chainErr) {
         logger.warn('[resolve] chain backfill fetch failed (non-fatal, sync will heal later)', {
           bountyId: resolvedBountyId, error: chainErr.message
@@ -8669,6 +8855,15 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
       });
     }
 
+    if (knownBadZip(hunterCid)) {
+      return res.status(422).json({
+        success: false,
+        error: 'Failed to parse submission archive',
+        details: 'The archive may be corrupted or not a valid ZIP file',
+        hunterCid
+      });
+    }
+
     let archiveBuffer;
     try {
       // fetchFromIPFS returns string, but we need buffer for ZIP
@@ -8701,10 +8896,10 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
     // Extract archive contents
     let zip;
     try {
-      zip = new AdmZip(archiveBuffer);
+      zip = openZip(archiveBuffer, { cid: hunterCid });
     } catch (zipErr) {
-      logger.error('[content] Failed to parse archive', { hunterCid, msg: zipErr.message });
-      return res.status(500).json({
+      logger.warn('[content] Failed to parse archive', { hunterCid, msg: zipErr.message });
+      return res.status(422).json({
         success: false,
         error: 'Failed to parse submission archive',
         details: 'The archive may be corrupted or not a valid ZIP file',

@@ -80,6 +80,19 @@ function normalizeOracleSettings(oracle) {
   }
 }
 
+/** BountyEscrow.excludedClasses' packed word (64 bits per class id, the last given lowest) as class ids. */
+function unpackExcludedClasses(packed) {
+  let word = BigInt(packed || 0);
+  const mask = (1n << 64n) - 1n;
+  const out = [];
+  while (word !== 0n && out.length < 4) {
+    const id = word & mask;
+    if (id !== 0n) out.unshift(id <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(id) : id.toString());
+    word >>= 64n;
+  }
+  return out;
+}
+
 /**
  * A getBounty() tuple's jury (its flat juryK..juryTimeout fields) as { K, M, N, P, timeout }, or
  * null when the tuple has none (a pre-item-15 record).
@@ -181,7 +194,7 @@ function computeCanBeClosed(bountyStruct) {
 // real v2 contracts (2026-11-23): closeFailedRound 205k-571k at K <= 12 and 2.38M at Jumbo's
 // K = 50; finalize 153k-346k; drawJury 2.0M (K = 6), 3.7M (K = 12), 13.5M (K = 50, beacons).
 const RESOLVE_GAS_LIMIT_FALLBACK = 4_000_000n;
-const { TX_GAS_CAP, DRAW_GAS_LIMIT_FALLBACK, START_GAS_LIMIT, capGas } = require('./gasLimits');
+const { TX_GAS_CAP, DRAW_GAS_LIMIT_FALLBACK, START_GAS_LIMIT, START_GAS_HEADROOM, capGas } = require('./gasLimits');
 const RESOLVE_GAS_LIMIT_MIN = 300_000n;
 const RESOLVE_GAS_MARGIN_PCT = 25n;
 const RESOLVE_GAS_NOTE = 'closeFailedRound may need >1.5M gas: it settles the round on the aggregator (one outcome per juror, plus the prepay refund) inside a try/catch. With a smaller limit that inner call runs out of gas, the catch swallows it, and the tx fails with no revert reason (gasUsed == gasLimit) even though eth_call/estimateGas pass. Use this gasLimit or your own estimateGas + margin; never hard-code a lower value.';
@@ -379,7 +392,7 @@ class ContractService {
    * reason? } — estimate + margin when the node can simulate the call, otherwise the
    * RESOLVE_GAS_LIMIT_FALLBACK (which covers the settle path). Never throws.
    */
-  async estimateResolveGas({ data, value = 0n, from } = {}, { timeoutMs = 8000, fallbackLimit = RESOLVE_GAS_LIMIT_FALLBACK, minLimit = RESOLVE_GAS_LIMIT_MIN } = {}) {
+  async estimateResolveGas({ data, value = 0n, from } = {}, { timeoutMs = 8000, fallbackLimit = RESOLVE_GAS_LIMIT_FALLBACK, minLimit = RESOLVE_GAS_LIMIT_MIN, headroom = 0n } = {}) {
     const fallback = { gasLimit: fallbackLimit.toString(), estimatedGas: null, source: 'fallback' };
     if (!data) return { ...fallback, reason: 'no calldata' };
     try {
@@ -389,7 +402,8 @@ class ContractService {
         this.provider.estimateGas(tx),
         new Promise((_, rej) => setTimeout(() => rej(new Error('estimateGas timed out')), timeoutMs))
       ]);
-      const withMargin = (BigInt(estimated) * (100n + RESOLVE_GAS_MARGIN_PCT)) / 100n;
+      // `headroom`: gas the call may need beyond what it costs now (estimateStartGas), added after the margin
+      const withMargin = (BigInt(estimated) * (100n + RESOLVE_GAS_MARGIN_PCT)) / 100n + BigInt(headroom);
       const gasLimit = capGas(withMargin > minLimit ? withMargin : minLimit);
       return { gasLimit: gasLimit.toString(), estimatedGas: BigInt(estimated).toString(), source: 'estimate' };
     } catch (err) {
@@ -402,12 +416,14 @@ class ContractService {
 
   /**
    * Gas guidance for startPreparedSubmission: the live estimate (with the sender and the value
-   * the call needs) plus the margin, never under START_GAS_LIMIT; the per-transaction cap when
-   * the node cannot estimate, with the reason. See utils/gasLimits.js. Never throws.
+   * the call needs) plus the margin, plus START_GAS_HEADROOM (two rounds falling due and a few
+   * sibling results arriving between the estimate and the block: a quarter of a small estimate
+   * does not cover them), never under START_GAS_LIMIT and never over the per-transaction cap; the
+   * cap when the node cannot estimate, with the reason. See utils/gasLimits.js. Never throws.
    * @returns {Promise<{gasLimit: string, estimatedGas: string|null, source: 'estimate'|'fallback', reason?: string}>}
    */
   async estimateStartGas({ data, value = 0n, from } = {}) {
-    return this.estimateResolveGas({ data, value, from }, { fallbackLimit: TX_GAS_CAP, minLimit: START_GAS_LIMIT });
+    return this.estimateResolveGas({ data, value, from }, { fallbackLimit: TX_GAS_CAP, minLimit: START_GAS_LIMIT, headroom: START_GAS_HEADROOM });
   }
 
   /**
@@ -554,6 +570,16 @@ class ContractService {
       logger.error(`Error getting bounty ${bountyId}:`, error);
       throw error;
     }
+  }
+
+  /**
+   * The classes a bounty's juries leave out: the escrow's excludedClasses(bountyId), set once by
+   * createBountyExcluding (up to four class ids packed 64 bits each; 0 = none), as an array of
+   * class ids in the order the creator gave them. An arbiter registered in any of them is never
+   * drawn for the bounty, so the pool is the bounty's class less those arbiters.
+   */
+  async getExcludedClasses(bountyId) {
+    return unpackExcludedClasses(await this.contract.excludedClasses(bountyId));
   }
 
   /**
@@ -722,6 +748,7 @@ module.exports = {
   TX_GAS_CAP,
   DRAW_GAS_LIMIT_FALLBACK,
   START_GAS_LIMIT,
+  START_GAS_HEADROOM,
   capGas,
   getContractService,
   ContractService,
@@ -731,5 +758,6 @@ module.exports = {
   normalizeJury,
   scoresToPercent,
   BOUNTY_ESCROW_ABI,
-  VERDIKTA_AGGREGATOR_ABI
+  VERDIKTA_AGGREGATOR_ABI,
+  unpackExcludedClasses
 };

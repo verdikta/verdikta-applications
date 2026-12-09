@@ -392,8 +392,12 @@ class VerdiktaService {
    * @param {{jury?: {K, M, N, P, timeout}}} [opts]  the bounty's jury (its K is the draw size; the
    *   Small preset's K when not given)
    */
-  async getClassOracleEligibility(classId, oracleSettings, { jury = null } = {}) {
+  async getClassOracleEligibility(classId, oracleSettings, { jury = null, excludedClasses = null, creator = null } = {}) {
     const cls = Number(classId);
+    // The classes the bounty's juries leave out (createBountyExcluding): an arbiter registered in any
+    // of them is never drawn (the keeper's _excluded), so everything below is counted over what is left.
+    const excluded = (Array.isArray(excludedClasses) ? excludedClasses : []).map(String).filter((c) => c && c !== '0');
+    const pool = excluded.length ? `class ${cls} less the arbiters also in class ${excluded.join(', ')}` : `class ${cls}`;
     const maxFeeWei = BigInt(String(oracleSettings?.maxOracleFee ?? '0'));
     const minFeeWei = BigInt(String(oracleSettings?.minOracleFee ?? '0'));
     const alpha = Number(oracleSettings?.alpha ?? 0);
@@ -437,7 +441,12 @@ class VerdiktaService {
     const drawSize = K;
 
     const now = Math.floor(Date.now() / 1000);
-    const inClass = oracles.filter(o => !o.error && Array.isArray(o.classes) && o.classes.includes(cls));
+    const classMembers = oracles.filter(o => !o.error && Array.isArray(o.classes) && o.classes.includes(cls));
+    const inClass = excluded.length
+      ? classMembers.filter(o => !o.classes.some(c => excluded.includes(String(c))))
+      : classMembers;
+    // Beacons are drawn from the whole class: the exclusion is a juror-selection parameter only.
+    const beaconSelectable = classMembers.filter(o => ['active', 'new'].includes(arbiterStatus(o, { now, start })));
     const feeWei = (o) => {
       try { return ethers.parseEther(String(o.fee)); } catch { return null; }
     };
@@ -452,7 +461,7 @@ class VerdiktaService {
     const eligibleCount = new Set(eligible.map(o => o.key)).size;
     const juryServable = eligibleCount > 0;
     const juryDistinct = eligibleCount >= K;
-    const beaconsServable = !withBeacons || (beaconQuorum != null ? selectable.length >= beaconQuorum : null);
+    const beaconsServable = !withBeacons || (beaconQuorum != null ? beaconSelectable.length >= beaconQuorum : null);
 
     // Owner concentration among the eligible pool.
     const ownerMap = await this.getOwnerMap(eligible.map(o => o.oracle));
@@ -471,19 +480,35 @@ class VerdiktaService {
     const priceBoostEnabled = baseCostWei > 0n || scaling > 1;
     const alphaExtreme = alpha <= 100 || alpha >= 900;
 
+    const creatorLc = creator ? String(creator).toLowerCase() : null;
+    const creatorOperatedCount = creatorLc
+      ? eligible.filter(o => String(ownerMap[String(o.oracle).toLowerCase()] || '').toLowerCase() === creatorLc ||
+          String(o.oracle).toLowerCase() === creatorLc).length
+      : null;
+
     const warnings = [];
+    if (excluded.length) {
+      warnings.push(`This bounty's creator excluded class${excluded.length === 1 ? '' : 'es'} ${excluded.join(', ')}: ` +
+        `${classMembers.length - inClass.length} of the ${classMembers.length} arbiter(s) registered in class ${cls} are also in ` +
+        `${excluded.length === 1 ? 'it' : 'one of them'} and are never drawn. The counts below are over the ${inClass.length} left.`);
+      if (creatorOperatedCount > 0) {
+        warnings.push(`The bounty's creator operates ${creatorOperatedCount} of the ${eligible.length} arbiter(s) that can be drawn after the exclusion.`);
+      }
+    }
     if (inClass.length === 0) {
-      warnings.push(`No arbiters are registered for class ${cls}. Evaluations for this bounty cannot be drawn until at least ${K} join the class.`);
+      warnings.push(excluded.length && classMembers.length > 0
+        ? `Every arbiter registered for class ${cls} is also in an excluded class, so no jury can be drawn for this bounty.`
+        : `No arbiters are registered for class ${cls}. Evaluations for this bounty cannot be drawn until at least ${K} join the class.`);
     } else if (!juryServable) {
-      warnings.push(`No arbiter in class ${cls} is selectable and priced at or below this bounty's fee ceiling (${ethers.formatEther(maxFeeWei)} ETH). Every draw would fail (EvaluationFailed in the draw phase; the prepay is refunded) until one joins, unfreezes, or the ceiling is raised.`);
+      warnings.push(`No arbiter in ${pool} is selectable and priced at or below this bounty's fee ceiling (${ethers.formatEther(maxFeeWei)} ETH). Every draw would fail (EvaluationFailed in the draw phase; the prepay is refunded) until one joins, unfreezes, or the ceiling is raised.`);
     } else if (!juryDistinct) {
-      warnings.push(`Only ${eligibleCount} distinct arbiter(s) in class ${cls} are selectable and priced at or below this bounty's fee ceiling (${ethers.formatEther(maxFeeWei)} ETH), but this jury draws ${K}. The draw repeats arbiters to fill its ${K} slots, so the jury holds only ${eligibleCount} independent arbiter(s).`);
+      warnings.push(`Only ${eligibleCount} distinct arbiter(s) in ${pool} are selectable and priced at or below this bounty's fee ceiling (${ethers.formatEther(maxFeeWei)} ETH), but this jury draws ${K}. The draw repeats arbiters to fill its ${K} slots, so the jury holds only ${eligibleCount} independent arbiter(s).`);
     }
     if (withBeacons) {
       if (beaconQuorum == null) {
         warnings.push(`This bounty uses beacons, but the beacon quorum could not be read; the beacon stage needs that many selectable arbiters in class ${cls} (any fee).`);
       } else if (!beaconsServable) {
-        warnings.push(`This bounty uses beacons: the beacon stage needs ${beaconQuorum} selectable arbiter(s) in class ${cls} (beacons have no fee cap), but only ${selectable.length} are. The draw would fail at the beacon stage (pool shortage; the prepay is refunded).`);
+        warnings.push(`This bounty uses beacons: the beacon stage needs ${beaconQuorum} selectable arbiter(s) in class ${cls} (beacons have no fee cap), but only ${beaconSelectable.length} are. The draw would fail at the beacon stage (pool shortage; the prepay is refunded).`);
       }
       if (scansAll === false) {
         warnings.push(`Class ${cls} is longer than one selection walk covers, so how many eligible arbiters a draw finds depends on the seed. After a beacon stage a draw that finds none sends the unspent prepay to the arbiter pool, not back to the requester.`);
@@ -496,10 +521,10 @@ class VerdiktaService {
         (classSlots - classListed > 0 ? `${classSlots - classListed} of the slots hold no arbiter (anyone can close them: the keeper's compact).` : `Idle arbiters can be evicted from the list (the keeper's evict).`));
     }
     if (pricedOut > 0) {
-      warnings.push(`${pricedOut} selectable arbiter(s) in class ${cls} charge more than this bounty's fee ceiling (${ethers.formatEther(maxFeeWei)} ETH) and will not be drawn.`);
+      warnings.push(`${pricedOut} selectable arbiter(s) in ${pool} charge more than this bounty's fee ceiling (${ethers.formatEther(maxFeeWei)} ETH) and will not be drawn.`);
     }
     if (frozen > 0) {
-      warnings.push(`${frozen} arbiter(s) in class ${cls} are frozen (an unanswered health call) and are not drawn until they answer.`);
+      warnings.push(`${frozen} arbiter(s) in ${pool} are frozen (an unanswered health call) and are not drawn until they answer.`);
     }
     if (eligible.length > 0 && dominantOwnerCount * 2 >= eligible.length) {
       const label = dominantOwner && !dominantOwner.startsWith('unknown:')
@@ -530,6 +555,14 @@ class VerdiktaService {
         maxFeeBasedScaling: scaling,
         withBeacons
       },
+      // the bounty's excluded classes and what they remove; every count below is over the pool
+      // that is LEFT (equal to the class when nothing is excluded)
+      excludedClasses: excluded.map((c) => (Number.isSafeInteger(Number(c)) ? Number(c) : c)),
+      juryNarrowed: excluded.length > 0,
+      classMemberCount: classMembers.length,
+      excludedArbiterCount: classMembers.length - inClass.length,
+      ...(creatorOperatedCount != null ? { creatorOperatedCount } : {}),
+      beaconSelectableCount: beaconSelectable.length,
       totalInClass: inClass.length,
       activeInClass: selectable.length,
       frozenInClass: frozen,

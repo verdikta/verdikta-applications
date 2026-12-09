@@ -72,6 +72,10 @@ const { initializeVerdiktaService, getVerdiktaService } = require('./utils/verdi
 const { startHunterLinksService } = require('./utils/hunterLinks');
 const { startScoreSpreadService, submissionRoundIds } = require('./utils/scoreSpread');
 const jobStorage = require('./utils/jobStorage');
+const { DEFAULT_BODY_MAX_BYTES } = require('./utils/safeZip');
+const { boundFetchFromIPFS } = require('./utils/boundedIpfsFetch');
+const { resolveAggregator } = require('./utils/aggregatorCheck');
+const { getBotRegistry } = require('./utils/botRegistry');
 const clientIdentification = require('./middleware/clientIdentification');
 
 const app = express();
@@ -90,49 +94,19 @@ const ipfsClient = new IPFSClient({
   // gateway, not one more gateway: 2 sweeps of config.ipfsReadGateways is
   // about the 6 single-gateway attempts this used to allow.
   retryOptions: { retries: 1, factor: 2 },
-  maxFetchMs: 60000
+  // The whole fetch, every gateway and sweep. The routes that wait on one give up after
+  // PIN_TIMEOUT_MS (20 s); at 60 s a fetch nobody was waiting for went on reading for 40 s more.
+  maxFetchMs: Number(process.env.IPFS_FETCH_MAX_MS) || 25000,
+  // Stop reading at the size the server accepts (the client's own default is 64 MiB).
+  maxBytes: DEFAULT_BODY_MAX_BYTES
 }, logger);
 
 // CID-keyed cache for fetchFromIPFS. CIDs are content-addressed, so the bytes
 // at a given CID never change — caching is safe and turns repeat reads (every
 // bounty card click after the first) into in-memory lookups instead of 3–6s
-// public-gateway round trips. Bounded LRU so a long-running server doesn't
-// grow without limit.
-const IPFS_CACHE_MAX = 256;
-// Bytes, not only entries: any CID an on-chain bounty or submission names is fetched on
-// request, so 256 large CIDs used to pin gigabytes here. Big buffers are not cached, and
-// one larger than IPFS_FETCH_MAX_BYTES is refused (@verdikta/common reads the whole body).
-const IPFS_CACHE_MAX_BYTES = 64 * 1024 * 1024;
-const IPFS_CACHE_ENTRY_MAX_BYTES = 2 * 1024 * 1024;
-const { DEFAULT_BODY_MAX_BYTES } = require('./utils/safeZip');
-const ipfsCache = new Map();
-let ipfsCacheBytes = 0;
-const _origFetchFromIPFS = ipfsClient.fetchFromIPFS.bind(ipfsClient);
-ipfsClient.fetchFromIPFS = async function fetchFromIPFSCached(cid) {
-  const key = String(cid).trim();
-  if (ipfsCache.has(key)) {
-    // Refresh recency for LRU eviction
-    const buf = ipfsCache.get(key);
-    ipfsCache.delete(key);
-    ipfsCache.set(key, buf);
-    return buf;
-  }
-  const buf = await _origFetchFromIPFS(cid);
-  const size = buf?.length || 0;
-  if (size > DEFAULT_BODY_MAX_BYTES) {
-    throw new Error(`IPFS content for ${key.slice(0, 80)} is ${size} bytes (limit ${DEFAULT_BODY_MAX_BYTES})`);
-  }
-  if (size > IPFS_CACHE_ENTRY_MAX_BYTES) return buf;
-  ipfsCache.set(key, buf);
-  ipfsCacheBytes += size;
-  while (ipfsCache.size > IPFS_CACHE_MAX || ipfsCacheBytes > IPFS_CACHE_MAX_BYTES) {
-    const oldest = ipfsCache.keys().next().value;
-    if (oldest === undefined) break;
-    ipfsCacheBytes -= ipfsCache.get(oldest)?.length || 0;
-    ipfsCache.delete(oldest);
-  }
-  return buf;
-};
+// public-gateway round trips. Bounded LRU, a byte cap handed to the client so the
+// download itself stops at it, and one fetch per CID at a time: utils/boundedIpfsFetch.js.
+boundFetchFromIPFS(ipfsClient, { maxBytes: DEFAULT_BODY_MAX_BYTES });
 
 // Make ipfsClient available to routes
 app.locals.ipfsClient = ipfsClient;
@@ -184,14 +158,15 @@ const initializeBlockchainSync = async () => {
 
       // Initialize Verdikta service for analytics: the escrow's v2 aggregator (one serves every
       // jury size), unless VERDIKTA_AGGREGATOR_<NETWORK> names it.
-      let aggregator = config.verdiktaAggregator;
-      if (!aggregator) {
-        try {
-          aggregator = await getContractService().getAggregatorAddress();
-        } catch (err) {
-          logger.warn('Could not read the escrow\'s aggregator', { msg: err.message });
-        }
-      }
+      // A configured address must BE the escrow's (utils/aggregatorCheck.js): one that is not is
+      // logged as a configuration error and the escrow's own is used.
+      const aggregatorCheck = await resolveAggregator({
+        configured: config.verdiktaAggregator,
+        readEscrowAggregator: () => getContractService().getAggregatorAddress(),
+        logger
+      });
+      app.locals.aggregatorCheck = aggregatorCheck;
+      const aggregator = aggregatorCheck.aggregator;
       if (aggregator) {
         initializeVerdiktaService(
           config.verdiktaRpcUrl,
@@ -322,15 +297,21 @@ app.get('/api/diagnostics/tmp', (req, res) => {
     let exists = false;
     try { exists = fs.existsSync(tmpBase); } catch {}
 
+    // The route is public (PUBLIC_PATHS: /api/diagnostics). The directory's path is the server's
+    // filesystem layout (the account and the checkout it runs from): only the operator sees it.
+    const { keyMatches } = require('./utils/adminAuth');
+    const isOperator = keyMatches(req.headers['x-admin-key'], process.env.ADMIN_API_KEY || '');
+
     res.json({
-      tmpBase,
+      ...(isOperator ? { tmpBase } : {}),
       exists,
       // helpful breadcrumbs so you know which source populated it
       resolvedFrom: baseFromLocals ? 'app.locals.tmpBase' : (baseFromEnv ? 'VERDIKTA_TMP_DIR' : 'os.tmpdir()')
     });
   } catch (e) {
-    // Even diagnostics should never crash the request
-    res.status(500).json({ error: 'tmp diagnostics failed', details: e?.message || String(e) });
+    // Even diagnostics should never crash the request (and an error text can carry the path too)
+    logger.warn('[diagnostics/tmp] failed', { msg: e?.message || String(e) });
+    res.status(500).json({ error: 'tmp diagnostics failed' });
   }
 });
 
@@ -360,7 +341,11 @@ app.use((req, res) => {
 const startServer = async () => {
   try {
     await initializeTmpDirectory();
-    
+
+    // Bot API keys are stored as hashes, one registry file per network: bring an older file
+    // (plaintext keys, shared by both networks) to that form. Every issued key keeps working.
+    getBotRegistry().migrate();
+
     // ============ INITIALIZE BLOCKCHAIN SYNC ============
     const syncService = await initializeBlockchainSync();
     // ====================================================

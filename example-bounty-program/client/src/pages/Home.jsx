@@ -35,6 +35,7 @@ import {
 import { StatusIcon } from '../components/StatusIcon';
 import { formatUsd, fetchEthUsdPrice } from '../utils/usd';
 import { CREATOR_TRUST, requiresCreatorTrust } from '../../../shared/creatorTrust.js';
+import { JuryTermsBadges } from '../components/JuryTermsNotice';
 import './Home.css';
 
 // ============================================================================
@@ -753,6 +754,8 @@ function JobCard({ job, ethPrice, registryClassIds }) {
                 Trust required
               </span>
             )}
+            {/* Jury narrowed by the creator / M = K (utils/juryTerms.js), read from the escrow */}
+            <JuryTermsBadges job={job} />
             {registryClassIds && job.classId != null && !registryClassIds.has(Number(job.classId)) && (
               <span
                 className="badge badge-custom-class"
@@ -871,6 +874,13 @@ function JobCard({ job, ethPrice, registryClassIds }) {
             <span>
               Oracle pool: {oracleCheck.eligibleCount}/{oracleCheck.totalInClass} arbiters eligible in class {oracleCheck.classId}
               {' '}({oracleCheck.distinctOwnersEligible} owner{oracleCheck.distinctOwnersEligible === 1 ? '' : 's'})
+              {/* The counts are over the pool the creator's exclusion leaves (server: oracle-check). */}
+              {oracleCheck.juryNarrowed === true && (
+                <span className="oracle-check-after-exclusion">
+                  {' '}after exclusion of class{oracleCheck.excludedClasses?.length === 1 ? '' : 'es'} {(oracleCheck.excludedClasses || []).map(String).join(', ')}
+                  {Number.isFinite(Number(oracleCheck.excludedArbiterCount)) ? ` (${Number(oracleCheck.excludedArbiterCount)} arbiter${Number(oracleCheck.excludedArbiterCount) === 1 ? '' : 's'} left out)` : ''}
+                </span>
+              )}
             </span>
           </div>
           {oracleCheck.warnings?.length > 0 && (

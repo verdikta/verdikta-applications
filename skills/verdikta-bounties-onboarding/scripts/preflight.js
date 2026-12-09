@@ -18,6 +18,7 @@
 // Prints a clear GO / NO-GO verdict.
 
 import { untrustedLine } from './_untrusted.js';
+import { hunterTerms } from './_hunter-terms.js';
 import './_env.js';
 import { ethers } from 'ethers';
 import { getNetwork, providerFor, loadWallet, escrowContract, preflightDeployment, arg, hasFlag, loadApiKey, reviewedApiOrigin } from './_lib.js';
@@ -144,6 +145,20 @@ if (onChainBountyId != null) {
       check('On-chain match', false, `mismatches: ${mismatches.join(', ')}`);
     } else {
       check('On-chain match', true, `CID, classId, threshold all match (bountyId=${onChainBountyId})`);
+    }
+
+    // The terms a hunter decides on, from the escrow (_hunter-terms.js): creator trust, the bond's destination, a
+    // jury the creator narrowed by excluding classes, and M = K. Informational here (submit_to_bounty.js stops on
+    // the first and third without the owner's flag); an unreadable exclusion fails the check.
+    try {
+      const excludedPacked = await readContract.excludedClasses(BigInt(onChainBountyId));
+      const { terms } = hunterTerms({ bounty: onChain, excludedPacked, formatEther: ethers.formatEther });
+      check('Bounty terms', true, terms.length
+        ? `${terms.length} to show the owner before working: ${terms.map(t => t.code + (t.flag ? ` (submit needs --${t.flag})` : '')).join(', ')}`
+        : 'no creator-trust, bond, narrowed-jury or M = K term');
+      for (const t of terms) console.log(`      ${t.code}: ${t.text}`);
+    } catch (err) {
+      check('Bounty terms', false, `excluded classes unreadable (${untrustedLine(err.shortMessage ?? err.message, 120)}); cannot say whether the jury was narrowed`);
     }
 
     // isAcceptingSubmissions

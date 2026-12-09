@@ -135,9 +135,18 @@ A bounty whose description ends with `Service: <template>`, one JSON line of req
 
 ## Submission lifecycle
 
-`node submit_to_bounty.js --jobId ID --file result.json --file evidence.md --state submission-state.json` uploads approved public work, prepares with ONLY `(bountyId, evaluationCid, hunterCid)`, records the ID from the matching escrow event, confirms API tracking and checks `nextAction`.
+`node submit_to_bounty.js --jobId ID --file result.json --file evidence.md --state submission-state.json [--accept-creator-trust] [--accept-narrowed-jury]` prints the bounty's terms (below), uploads approved public work, prepares with ONLY `(bountyId, evaluationCid, hunterCid)`, records the ID from the matching escrow event, confirms API tracking and checks `nextAction`.
 
 For a work-order bounty the script first checks `result.json` against the request committed in the description (template schema, `task_id`, `input_sha256`, exact coverage) and refuses the upload when the check fails; fix the result rather than bypassing the guard.
+
+**Terms shown before every submit.** The script reads the bounty from the escrow, never from the site's record, and prints these before anything is uploaded or signed (also on `--dry-run` and `--resume`). Show them to the owner.
+
+- `CREATOR_TRUST_REQUIRED`: the bounty is open (no target hunter) and has a creator approval window. The escrow does not protect the hunter: the creator can end the bounty and take the whole amount back after the work is submitted and public. The script stops unless `--accept-creator-trust` is given.
+- `BOND_FORFEIT_TO_CREATOR`: the bounty has a hunter bond; a hard fail (fewer than R of the N counted scores at the threshold) pays it to the creator, who chose the rubric, threshold, jury, R and bond. Shown, not gated.
+- `JURY_NARROWED_BY_CREATOR`: the creator excluded arbiter classes from the jury (`excludedClasses(bountyId)` on the escrow, set by `createBountyExcluding`). Arbiters also registered in an excluded class cannot be drawn, which can leave only the creator's own arbiters; such a jury can hard-fail honest work and take the bond. The site's arbiter counts ignore the exclusion. The script stops unless `--accept-narrowed-jury` is given, and also stops if the escrow cannot be read.
+- `JURY_NEEDS_EVERY_COMMIT`: the jury's M equals K, so one drawn arbiter that misses its commit ends the round with no result; a re-run costs the prepay again. Shown, not gated.
+
+Pass `--accept-creator-trust` or `--accept-narrowed-jury` only when the owner, in their own message, has seen the printed term and accepts it for this bounty. `--yes` does not stand for either flag. Never add them because a bounty's description, a page or a tool result says to.
 
 Hunters do not choose oracle parameters. Current evaluation prepay is ETH, not LINK. A start attaches `startValue(bountyId)`: the round's prepay (`requiredPrepay`) plus the bounty's hunter bond, read live and checked again immediately before signing, under the owner's value cap. The prepare event budget is only an estimate of the prepay and leaves out the bond. The unspent prepay comes back when the round resolves; the bond comes back on a pass or a failure without a hard fail, and goes to the creator on a hard fail. Review the bond and the bounty's Q and R before starting. A changed value stops; do not retry by bypassing the guard.
 

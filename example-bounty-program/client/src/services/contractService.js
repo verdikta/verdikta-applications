@@ -47,6 +47,9 @@ const VERDIKTA_AGGREGATOR_ABI = [
   'error DrawExpired()',
 ];
 
+// A bounty's excluded classes and jury never change after creation (getJuryTerms).
+const juryTermsCache = new Map();
+
 /** getRoundInfo / getOracleResult phase numbers (the v2 aggregator). */
 export const ROUND_PHASES = Object.freeze({
   0: 'none', 1: 'draw', 2: 'beacons', 3: 'commit', 4: 'closing', 5: 'reveal', 6: 'final', 7: 'settled', 8: 'failed', 9: 'cancelled',
@@ -1490,6 +1493,26 @@ class ContractService {
       this._aggregator = new ethers.Contract(addr, VERDIKTA_AGGREGATOR_ABI, this._publicProvider());
     }
     return this._aggregator;
+  }
+
+  /**
+   * The jury terms a hunter must see before submitting, read from the escrow (no wallet needed):
+   * the classes the creator excluded from the jury (`excludedClasses(bountyId)`, 64 bits per class
+   * ID, 0 = none) and the jury's K and M (`getBounty`). Both are fixed at creation, so a successful
+   * read is cached for the session. Returns `{ excludedPacked: bigint, K, M }`; throws when the
+   * chain cannot be read (the caller then says so, and never treats it as "not narrowed").
+   * See utils/juryTerms.js.
+   */
+  async getJuryTerms(bountyId) {
+    const key = `${String(this.contractAddress).toLowerCase()}:${bountyId}`;
+    if (juryTermsCache.has(key)) return juryTermsCache.get(key);
+    return debounceRpcCall(`jury-terms-${key}`, async () => {
+      const c = this._readEscrow();
+      const [packed, b] = await Promise.all([c.excludedClasses(bountyId), c.getBounty(bountyId)]);
+      const terms = { excludedPacked: BigInt(packed), K: Number(b.juryK), M: Number(b.juryM) };
+      juryTermsCache.set(key, terms);
+      return terms;
+    });
   }
 
   /** The aggregator's live per-oracle fee ceiling (wei, bigint). */

@@ -431,10 +431,26 @@ async uploadRubric(rubricJson, classId = 128) {
    * @param {string|number} submissionId
    * @param {string} [posterAddress] - Creator wallet (optional; required for creator-mode access)
    */
-  async getSubmissionDownload(jobId, submissionId, posterAddress) {
-    const qs = posterAddress ? `?posterAddress=${posterAddress}` : '';
+  async getSubmissionDownload(jobId, submissionId, posterAddress, proof) {
+    // `proof` = { message, signature }: the creator's signature over the retrieval message. Only with
+    // it does the server record the retrieval (and start the 7-day countdown); see
+    // utils/signedActions.js downloadSubmission.
+    const params = {};
+    if (posterAddress) params.posterAddress = posterAddress;
+    if (proof?.message && proof?.signature) {
+      params.message = proof.message;
+      params.signature = proof.signature;
+    }
     const response = await api.get(
-      `/api/poster/jobs/${jobId}/submissions/${submissionId}/download${qs}`
+      `/api/poster/jobs/${jobId}/submissions/${submissionId}/download`, { params }
+    );
+    return response.data;
+  },
+
+  /** The message the creator signs to record a retrieval: `{ bountyId, submissionId, creator, message, timestamp, validForSeconds }`. */
+  async getRetrievalSignPayload(jobId, submissionId) {
+    const response = await api.get(
+      `/api/poster/jobs/${jobId}/submissions/${submissionId}/download/sign-payload`
     );
     return response.data;
   },

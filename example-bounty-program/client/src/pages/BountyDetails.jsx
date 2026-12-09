@@ -50,6 +50,8 @@ import RoundPanel from '../components/RoundPanel';
 import { ROUND_ACTION_LABELS, fmtEth, jobDecision, submissionActionsLocked } from '../utils/roundDisplay';
 import { formatUsd, fetchEthUsdPrice } from '../utils/usd';
 import { CREATOR_TRUST, requiresCreatorTrust, bondForfeitNotice } from '../../../shared/creatorTrust.js';
+import { JuryTermsNotices, JuryTermsBadges } from '../components/JuryTermsNotice';
+import { downloadSubmission, publicSubmissionsMessage } from '../utils/signedActions';
 import './BountyDetails.css';
 
 // ============================================================================
@@ -100,6 +102,26 @@ const tsToDate = (ts) => {
   const n = Number(ts);
   return Number.isFinite(n) ? new Date(n * 1000) : null;
 };
+
+// A creator's download: the files open either way; the creator's first download also asks the wallet
+// to sign the retrieval message, which is what starts the archive's 7-day countdown
+// (utils/signedActions.js). `notify` is the page's toast.
+async function downloadSubmissionSigned(jobId, submissionId, address, notify) {
+  const result = await downloadSubmission({
+    api: apiService,
+    jobId,
+    submissionId,
+    address,
+    signMessage: address ? async (message) => {
+      const signer = walletService.getSigner();
+      if (!signer) throw new Error('Wallet signer unavailable');
+      return signer.signMessage(message);
+    } : undefined,
+    deployment: { chainId: config.chainId, escrow: config.bountyEscrowAddress },
+  });
+  if (result.retrievalNote) (result.retrievalRecorded ? notify?.success : notify?.info ?? notify?.warning)?.(result.retrievalNote);
+  return result;
+}
 
 function copyToClipboard(text, toast) {
   if (navigator.clipboard && window.isSecureContext) {
@@ -1677,12 +1699,10 @@ function BountyDetails({ walletState }) {
       const signer = walletService.getSigner();
       if (!signer) throw new Error('Wallet signer unavailable');
       const timestamp = new Date().toISOString();
-      const message = [
-        'Verdikta Bounty: set public submissions',
-        `Bounty ID: ${job.jobId}`,
-        `Public: ${next ? 'true' : 'false'}`,
-        `Timestamp: ${timestamp}`,
-      ].join('\n');
+      // Bound to this chain and escrow (utils/signedActions.js): the signature is for this deployment only.
+      const message = publicSubmissionsMessage({
+        bountyId: job.jobId, value: next, chainId: config.chainId, escrow: config.bountyEscrowAddress, timestamp,
+      });
       const signature = await signer.signMessage(message);
       await apiService.setPublicSubmissions(job.jobId, {
         publicSubmissions: next,
@@ -2311,6 +2331,9 @@ function BountyDetails({ walletState }) {
               Trust required
             </span>
           )}
+          {job && (
+            <JuryTermsBadges job={job} className="badge-windowed" style={{ backgroundColor: '#fef3c7', color: '#92400e', borderColor: '#d97706' }} />
+          )}
           {job?.creatorAssessmentWindowSize > 0 && (
             <span
               className="badge-windowed"
@@ -2445,6 +2468,9 @@ function BountyDetails({ walletState }) {
           </div>
         </section>
       )}
+
+      {/* Jury narrowed by the creator, and M = K: both read from the escrow (utils/juryTerms.js) */}
+      {job && <JuryTermsNotices job={job} variant="section" />}
 
       {/* Hunter bond: a hard fail pays it to the creator (shared/creatorTrust.js) */}
       {(() => {
@@ -2926,17 +2952,15 @@ function BountyDetails({ walletState }) {
               <button
                 onClick={async () => {
                   try {
-                    const result = await apiService.getSubmissionDownload(
-                      bountyId, previewResult.submissionId, walletState.address
-                    );
+                    const result = await downloadSubmissionSigned(bountyId, previewResult.submissionId, walletState.address, toast);
                     const url = result?.downloadUrls?.primary
                       || `https://gateway.pinata.cloud/ipfs/${previewResult.submission?.hunterCid}`;
-                    window.open(url, '_blank');
+                    window.open(url, '_blank', 'noopener,noreferrer');
                     setPreviewResult(null);
                   } catch (err) {
                     toast?.error?.(`Download failed: ${err.message}`);
                     if (previewResult.submission?.hunterCid) {
-                      window.open(`https://gateway.pinata.cloud/ipfs/${previewResult.submission.hunterCid}`, '_blank');
+                      window.open(`https://gateway.pinata.cloud/ipfs/${previewResult.submission.hunterCid}`, '_blank', 'noopener,noreferrer');
                     }
                   }
                 }}
@@ -3324,19 +3348,17 @@ function PendingSubmissionsPanel({
                 <button
                   onClick={async () => {
                     try {
-                      const result = await apiService.getSubmissionDownload(
-                        job.jobId, s.submissionId, walletState.address
-                      );
+                      const result = await downloadSubmissionSigned(job.jobId, s.submissionId, walletState.address, toast);
                       if (result?.downloadUrls?.primary) {
-                        window.open(result.downloadUrls.primary, '_blank');
+                        window.open(result.downloadUrls.primary, '_blank', 'noopener,noreferrer');
                       } else {
                         // Fallback to direct IPFS gateway if backend didn't return a URL
-                        window.open(`https://gateway.pinata.cloud/ipfs/${s.hunterCid}`, '_blank');
+                        window.open(`https://gateway.pinata.cloud/ipfs/${s.hunterCid}`, '_blank', 'noopener,noreferrer');
                       }
                     } catch (err) {
                       toast?.error?.(`Download failed: ${err.message}`);
                       // Last-resort: open the raw IPFS gateway URL so the viewer can still see the work
-                      window.open(`https://gateway.pinata.cloud/ipfs/${s.hunterCid}`, '_blank');
+                      window.open(`https://gateway.pinata.cloud/ipfs/${s.hunterCid}`, '_blank', 'noopener,noreferrer');
                     }
                   }}
                   className="btn btn-secondary btn-sm"
@@ -3881,17 +3903,15 @@ function SubmissionCard({
           <button
             onClick={async () => {
               try {
-                const result = await apiService.getSubmissionDownload(
-                  jobId, submission.submissionId, walletState.address
-                );
+                const result = await downloadSubmissionSigned(jobId, submission.submissionId, walletState.address, toast);
                 if (result?.downloadUrls?.primary) {
-                  window.open(result.downloadUrls.primary, '_blank');
+                  window.open(result.downloadUrls.primary, '_blank', 'noopener,noreferrer');
                 } else {
-                  window.open(`https://gateway.pinata.cloud/ipfs/${submission.hunterCid}`, '_blank');
+                  window.open(`https://gateway.pinata.cloud/ipfs/${submission.hunterCid}`, '_blank', 'noopener,noreferrer');
                 }
               } catch (err) {
                 console.error('Download failed:', err);
-                window.open(`https://gateway.pinata.cloud/ipfs/${submission.hunterCid}`, '_blank');
+                window.open(`https://gateway.pinata.cloud/ipfs/${submission.hunterCid}`, '_blank', 'noopener,noreferrer');
               }
             }}
             className="btn btn-secondary btn-sm"
@@ -4049,17 +4069,15 @@ function SubmissionCard({
                 <button
                   onClick={async () => {
                     try {
-                      const result = await apiService.getSubmissionDownload(
-                        jobId, submission.submissionId, walletState.address
-                      );
+                      const result = await downloadSubmissionSigned(jobId, submission.submissionId, walletState.address, toast);
                       if (result?.downloadUrls?.primary) {
-                        window.open(result.downloadUrls.primary, '_blank');
+                        window.open(result.downloadUrls.primary, '_blank', 'noopener,noreferrer');
                       } else {
-                        window.open(`https://gateway.pinata.cloud/ipfs/${submission.hunterCid}`, '_blank');
+                        window.open(`https://gateway.pinata.cloud/ipfs/${submission.hunterCid}`, '_blank', 'noopener,noreferrer');
                       }
                     } catch (err) {
                       console.error('Download failed:', err);
-                      window.open(`https://gateway.pinata.cloud/ipfs/${submission.hunterCid}`, '_blank');
+                      window.open(`https://gateway.pinata.cloud/ipfs/${submission.hunterCid}`, '_blank', 'noopener,noreferrer');
                     }
                   }}
                   className="btn btn-secondary"

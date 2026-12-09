@@ -90,7 +90,7 @@ test('submit retries lagging confirmation; resume confirms without preparing aga
  const args={jobId:'7',file:[file],state:`${dir}/state.json`},f=harness(args);let confirms=0,uploads=0,prepares=0;const pauses=[];let action='AWAIT_CREATOR';
  const bounty={evaluationCid:cid,targetHunter:creator,creatorAssessmentWindowSize:3600n};
  const transaction={to:d.address,chainId:d.chainId,value:'0',data:iface.encodeFunctionData('prepareSubmission',[7,cid,hunterCid])};
- const env={baseUrl:'https://mock.invalid',pause:async ms=>pauses.push(ms),contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,juryProblem:async()=>'',getSubmission:async()=>({hunter:creator,hunterCid}),nextAction:async()=> action,startValue:async()=>123n,requiredPrepay:async()=>100n}),fetchApi:async(url)=>{
+ const env={baseUrl:'https://mock.invalid',pause:async ms=>pauses.push(ms),contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,excludedClasses:async()=>0n,juryProblem:async()=>'',getSubmission:async()=>({hunter:creator,hunterCid}),nextAction:async()=> action,startValue:async()=>123n,requiredPrepay:async()=>100n}),fetchApi:async(url)=>{
    if(url.endsWith('/7'))return json({job:{jobId:7,onChain:true,evaluationCid:cid}});
    if(url.endsWith('/validate'))return json({valid:true});
    if(url.endsWith('/submit')){uploads++;return json({submission:{hunterCid}});}
@@ -114,7 +114,7 @@ test('submit refuses, before any upload, a bounty whose jury the aggregator refu
  const file=`${dir}/result.txt`;await writeFile(file,'test');
  const args={jobId:'7',file:[file],state:`${dir}/state.json`},f=harness(args);const urls=[];
  const bounty={evaluationCid:cid,targetHunter:creator,creatorAssessmentWindowSize:3600n};
- const env={baseUrl:'https://mock.invalid',pause:async()=>{},contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,juryProblem:async()=>'K above maxJury'}),fetchApi:async(url)=>{
+ const env={baseUrl:'https://mock.invalid',pause:async()=>{},contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,excludedClasses:async()=>0n,juryProblem:async()=>'K above maxJury'}),fetchApi:async(url)=>{
    urls.push(url);
    if(url.endsWith('/7'))return json({job:{jobId:7,onChain:true,evaluationCid:cid}});
    if(url.endsWith('/validate'))return json({valid:true});
@@ -129,7 +129,7 @@ test('no creator window: one transaction, submitAndStart, carrying the live star
  const args={jobId:'7',file:[file],state:`${dir}/state.json`},f=harness(args);let prepares=0;
  const bounty={evaluationCid:cid,targetHunter:creator,creatorAssessmentWindowSize:0n};
  const transaction={to:d.address,chainId:d.chainId,value:'123',data:iface.encodeFunctionData('submitAndStart',[7,cid,hunterCid])};
- const env={baseUrl:'https://mock.invalid',pause:async()=>{},contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,juryProblem:async()=>'',getSubmission:async()=>({hunter:creator,hunterCid}),nextAction:async()=>'DRAW',startValue:async()=>123n,requiredPrepay:async()=>100n}),fetchApi:async(url)=>{
+ const env={baseUrl:'https://mock.invalid',pause:async()=>{},contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,excludedClasses:async()=>0n,juryProblem:async()=>'',getSubmission:async()=>({hunter:creator,hunterCid}),nextAction:async()=>'DRAW',startValue:async()=>123n,requiredPrepay:async()=>100n}),fetchApi:async(url)=>{
    if(url.endsWith('/7'))return json({job:{jobId:7,onChain:true,evaluationCid:cid}});
    if(url.endsWith('/validate'))return json({valid:true});
    if(url.endsWith('/submit'))return json({submission:{hunterCid}});
@@ -155,7 +155,7 @@ test('submit retries a lagging getSubmission after prepare and never prepares ag
  const badId=()=>Object.assign(Error('execution reverted: "bad submissionId"'),{reason:'bad submissionId'});
  async function run(lagReads){
   const args={jobId:'7',file:[file],state:`${dir}/state-${lagReads}.json`},f=harness(args);let reads=0,prepares=0;const pauses=[];
-  const env={baseUrl:'https://mock.invalid',pause:async ms=>pauses.push(ms),contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,juryProblem:async()=>'',
+  const env={baseUrl:'https://mock.invalid',pause:async ms=>pauses.push(ms),contract:()=>({getBounty:async()=>bounty,isAcceptingSubmissions:async()=>true,excludedClasses:async()=>0n,juryProblem:async()=>'',
     getSubmission:async()=>{if(++reads<=lagReads)throw badId();return {hunter:creator,hunterCid};},nextAction:async()=> 'AWAIT_CREATOR',startValue:async()=>123n,requiredPrepay:async()=>100n}),fetchApi:async(url)=>{
     if(url.endsWith('/7'))return json({job:{jobId:7,onChain:true,evaluationCid:cid}});
     if(url.endsWith('/validate'))return json({valid:true});
@@ -213,7 +213,7 @@ test('submit starts with the live startValue (prepay + bond) and shows the bond'
  const args={jobId:'7',resume:'0',state:`${dir}/state.json`},f=harness(args),bounty={evaluationCid:cid,targetHunter:creator,quota:3n,forfeitLine:1n,bond:23n};
  await writeFile(args.state,JSON.stringify({network:'base',jobId:'7',hunter:creator,hunterCid,submissionId:'0',confirmed:true}));
  const start={to:d.address,chainId:d.chainId,value:'123',data:iface.encodeFunctionData('startPreparedSubmission',[7,0])};
- const env={baseUrl:'https://mock.invalid',contract:()=>({getBounty:async()=>bounty,getSubmission:async()=>({hunter:creator,hunterCid}),nextAction:async()=>'START',startValue:async()=>123n,requiredPrepay:async()=>100n}),fetchApi:async url=>{
+ const env={baseUrl:'https://mock.invalid',contract:()=>({getBounty:async()=>bounty,excludedClasses:async()=>0n,getSubmission:async()=>({hunter:creator,hunterCid}),nextAction:async()=>'START',startValue:async()=>123n,requiredPrepay:async()=>100n}),fetchApi:async url=>{
    if(url.endsWith('/7'))return json({job:{jobId:7,onChain:true,evaluationCid:cid}});
    if(url.endsWith('/validate'))return json({valid:true});
    if(url.endsWith('/start'))return json({transaction:start});

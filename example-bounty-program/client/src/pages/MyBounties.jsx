@@ -25,6 +25,9 @@ import {
 import { renderMarkdownSafe } from '../utils/markdownPreview';
 import { useToast } from '../components/Toast';
 import { apiService } from '../services/api';
+import { walletService } from '../services/wallet';
+import { config } from '../config';
+import { downloadSubmission } from '../utils/signedActions';
 import { getContractService } from '../services/contractService';
 import {
   getBountyStatusLabel,
@@ -195,7 +198,21 @@ function MyBounties({ walletState, onConnect }) {
     setDownloadResult(null);
 
     try {
-      const result = await apiService.getSubmissionDownload(jobId, submissionId, address);
+      // The creator's first download asks the wallet to sign the retrieval message: that signature,
+      // not the address in the URL, is what starts the archive's 7-day countdown.
+      const result = await downloadSubmission({
+        api: apiService,
+        jobId,
+        submissionId,
+        address,
+        signMessage: async (message) => {
+          const signer = walletService.getSigner();
+          if (!signer) throw new Error('Wallet signer unavailable');
+          return signer.signMessage(message);
+        },
+        deployment: { chainId: config.chainId, escrow: config.bountyEscrowAddress },
+      });
+      if (result.retrievalNote) (result.retrievalRecorded ? toast.success : (toast.info ?? toast.warning))(result.retrievalNote);
       setDownloadResult({
         jobId,
         submissionId,
@@ -204,7 +221,7 @@ function MyBounties({ walletState, onConnect }) {
 
       // Open the primary download URL in a new tab
       if (result.downloadUrls?.primary) {
-        window.open(result.downloadUrls.primary, '_blank');
+        window.open(result.downloadUrls.primary, '_blank', 'noopener,noreferrer');
       }
 
       // Refresh the bounty list to show updated retrieval status

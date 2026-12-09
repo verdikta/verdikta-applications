@@ -2,6 +2,8 @@
 // No creator window: ONE transaction, submitAndStart, with the LIVE startValue (ETH prepay + hunter bond) -> confirm.
 // With a window: prepare -> creator window -> start with the live startValue (anyone) -> confirm. No LINK.
 // After the start the round is drawn and moved on (claim_bounty.js, or the server's keeper), then finalized.
+// Before anything is uploaded it prints the bounty's terms from the escrow (_hunter-terms.js) and stops on an open
+// bounty with a creator window (--accept-creator-trust) or a jury the creator narrowed (--accept-narrowed-jury).
 import fs from 'node:fs/promises';
 import { saveState } from './_state.js';
 import path from 'node:path';
@@ -10,6 +12,7 @@ import { Contract, formatEther } from 'ethers';
 
 import { abi, iface, deployments, verifyTransaction, reviewedApiOrigin, escrowAddress } from './_transaction-guards.js';
 import { checkWorkOrderResult } from './_work-order-result.js';
+import { hunterTerms, reviewHunterTerms } from './_hunter-terms.js';
 
 export async function runSubmit(lib, { contract = (address, abi, provider) => new Contract(address, abi, provider), fetchApi = globalThis.fetch, baseUrl: configuredBaseUrl = process.env.VERDIKTA_BOUNTIES_BASE_URL || '', pause = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const { arg, argAll, getNetwork, providerFor, loadWallet, loadApiKey, isDryRun,
@@ -18,7 +21,7 @@ export async function runSubmit(lib, { contract = (address, abi, provider) => ne
     if (process.argv.includes(`--${name}`)) throw new Error(`--${name} is not supported by this current-generation flow; stop rather than changing transaction semantics`);
   }
   const jobId = arg('jobId');
-  if (!/^[0-9]+$/.test(jobId || '')) throw new Error('Usage: submit_to_bounty.js --jobId ID --file report.md --state submission.json [--yes]; --dry-run requires --hunterCid CID; --resume SUBMISSION_ID only starts an existing prepare');
+  if (!/^[0-9]+$/.test(jobId || '')) throw new Error('Usage: submit_to_bounty.js --jobId ID --file report.md --state submission.json [--yes] [--accept-creator-trust] [--accept-narrowed-jury]; --dry-run requires --hunterCid CID; --resume SUBMISSION_ID only starts an existing prepare');
   const network = getNetwork(), escrowAt = escrowAddress(network), provider = providerFor(network);
   try {
     const baseUrl = configuredBaseUrl ? configuredBaseUrl.replace(/\/+$/, '') : reviewedApiOrigin(network);
@@ -55,6 +58,15 @@ export async function runSubmit(lib, { contract = (address, abi, provider) => ne
       if (juryProblem) throw new Error(`Bounty's jury cannot run under the aggregator's current limits (${juryProblem}); every start would revert. Do not work on it.`);
     }
     const windowed = BigInt(bounty.creatorAssessmentWindowSize ?? 0n) > 0n;
+    // The terms a hunter decides on, from the escrow itself (security review 2026-12-09, H5/H6): creator trust, the
+    // bond's destination, a jury the creator narrowed by excluding classes, and M = K. Printed on every run, dry-run
+    // and resume included; an open windowed bounty and a narrowed jury stop here without the owner's flag, before
+    // anything is uploaded or signed. A failed read stops too: silence must not pass for "not narrowed".
+    let excludedPacked;
+    try { excludedPacked = await escrow.excludedClasses(jobId); }
+    catch (error) { throw new Error(`Cannot read the bounty's excluded classes from the escrow (${error.shortMessage ?? error.message}); not submitting without knowing whether the jury was narrowed`, { cause: error }); }
+    const hasFlag = name => (typeof lib.hasFlag === 'function' && lib.hasFlag(name)) || process.argv.includes(`--${name}`);
+    const termLines = reviewHunterTerms(hunterTerms({ bounty, excludedPacked, formatEther }), { hasFlag, jobId });
     let submissionId = arg('resume'), hunterCid = arg('hunterCid');
     const statePath = arg('state');
     let state;
@@ -65,7 +77,7 @@ export async function runSubmit(lib, { contract = (address, abi, provider) => ne
         // evaluator's structural gates would fail anything else, so the upload is refused here first.
         const workOrder = await checkWorkOrderResult({ description: job.description, files: argAll('file') });
         if (workOrder.workOrder && workOrder.errors.length) throw new Error(`Work-order result check failed (${workOrder.templateId}): ${workOrder.errors.join('; ')}`);
-        await confirmSpendOrExit([`Publish files and ${windowed ? "prepare a submission" : "submit and start an evaluation"} for bounty ${jobId}; network ${network}`, `Starting the evaluation attaches ETH: the round's prepay plus the bounty's hunter bond ${formatEther(bounty.bond ?? 0n)} ETH (returned unless a hard fail forfeits it to the creator), limited by the owner policy ${policy.maxValueWei} wei; a creator window may defer start.`]);
+        await confirmSpendOrExit([`Publish files and ${windowed ? "prepare a submission" : "submit and start an evaluation"} for bounty ${jobId}; network ${network}`, `Starting the evaluation attaches ETH: the round's prepay plus the bounty's hunter bond ${formatEther(bounty.bond ?? 0n)} ETH (returned unless a hard fail forfeits it to the creator), limited by the owner policy ${policy.maxValueWei} wei; a creator window may defer start.`, ...termLines]);
         state = { network, jobId, hunter, status: 'UPLOAD_PENDING' };
         await fs.writeFile(statePath, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
         const form = new FormData(); form.append('hunter', hunter);

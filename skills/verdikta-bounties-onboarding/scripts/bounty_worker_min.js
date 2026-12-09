@@ -10,8 +10,8 @@ export async function listOpenJobs({baseUrl, apiKey, fetchApi = globalThis.fetch
   const response = await fetchApi(url, {method:'GET', headers:{'X-Bot-API-Key':apiKey}, redirect:'error'});
   if (!response.ok) throw new Error(`Job listing failed: HTTP ${response.status}`);
   const data = await response.json();
-  console.log(UNTRUSTED_NOTE);
-  for (const job of data.jobs || []) console.log(`#${untrustedLine(job.jobId, 20)}: ${untrustedLine(job.title) || 'Untitled'} — $${untrustedLine(job.bountyAmountUSD || 0, 20)}`);
+  console.log(`${UNTRUSTED_NOTE} Before working on one, run preflight.js --jobId ID: it prints the bounty's terms from the escrow (creator trust, bond to the creator, a jury narrowed by the creator, M = K).`);
+  for (const job of data.jobs || []) console.log(`#${untrustedLine(job.jobId, 20)}: ${untrustedLine(job.title) || 'Untitled'} — $${untrustedLine(job.bountyAmountUSD || 0, 20)}${job.creatorTrustRequired === true ? ' [REQUIRES TRUST IN THE CREATOR: open with a creator window]' : ''}`);
   return data.jobs || [];
 }
 if (isMain(import.meta.url)) {

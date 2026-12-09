@@ -24,6 +24,7 @@ import { getContractService } from '../services/contractService';
 import { fmtEth, jobDecision, MAX_ROUNDS } from '../utils/roundDisplay';
 import { config, currentNetwork } from '../config';
 import { CREATOR_TRUST, requiresCreatorTrust, bondForfeitNotice } from '../../../shared/creatorTrust.js';
+import { JuryTermsNotices } from '../components/JuryTermsNotice';
 import {
   BountyStatus,
   getBountyStatusLabel,
@@ -722,6 +723,9 @@ function SubmitWork({ walletState }) {
           <p style={{ marginBottom: 0 }}>{CREATOR_TRUST.hunter}</p>
         </div>
       )}
+
+      {/* Jury narrowed by the creator, and M = K: both read from the escrow (utils/juryTerms.js) */}
+      {job && <JuryTermsNotices job={job} variant="alert" />}
 
       {(() => {
         const notice = bondForfeitNotice({ bondWei: decision.bondWei, forfeitLine: decision.forfeitLine, N: decision.N });

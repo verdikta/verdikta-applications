@@ -1,6 +1,7 @@
 import { rubricWeights } from '../utils/rubricWeights';
 import { validateBountyWindows } from '../utils/bountyWindows';
 import { CREATOR_TRUST } from '../../../shared/creatorTrust.js';
+import { JURY_ALL_SEATS } from '../utils/juryTerms';
 import { effectiveBountyAmountEth } from '../utils/effectiveBountyAmount';
 import { pastedJsonText } from '../utils/pastedJson';
 import { DEFAULT_SUBMISSION_WINDOW_HOURS, campaignFromSearch, campaignEligibility } from '../utils/campaignCreate';
@@ -1728,6 +1729,12 @@ function CreateBounty({ walletState }) {
                       </tr>
                     </tbody>
                   </table>
+                )}
+                {/* M = K: no spare seat (utils/juryTerms.js). No preset has it; said if a class ever does. */}
+                {bountyClass && Number(bountyClass.jury.M) >= Number(bountyClass.jury.K) && (
+                  <div className="jury-all-seats-notice" role="note" style={{ backgroundColor: '#fffbeb', border: '1px solid #d97706', borderRadius: 8, padding: '0.75rem 1rem', marginTop: '0.75rem', color: '#78350f', fontSize: '0.9rem' }}>
+                    <strong>{JURY_ALL_SEATS.label}.</strong> {JURY_ALL_SEATS.creator}
+                  </div>
                 )}
 
                 {payoutUsd != null && exceedsClass(payoutUsd, classKey) && (

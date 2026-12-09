@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { commitTree, isTreePath, submoduleHttpsUrl } from '../../src/commitFiles.js';
+import { MAX_SUBMODULES, commitTree, isTreePath, submoduleHttpsUrl } from '../../src/commitFiles.js';
 import { fetchListedCommit } from '../../src/git.js';
 
 const ENV = { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_DATE: '1700000000 +0000', GIT_COMMITTER_DATE: '1700000000 +0000' };
@@ -102,4 +102,54 @@ test('submodule URLs: relative, ssh and git:// forms become the host\'s https UR
 test('paths git could not check out are refused', () => {
   for (const p of ['src/Vault.sol', 'a b/c.sol', 'lib/dep/x']) assert.equal(isTreePath(p), true, p);
   for (const p of ['', '../x', 'a/../b', './a', 'a//b', '.git/config', 'a/.GIT/hooks', 'a\nb', 'a\0b']) assert.equal(isTreePath(p), false, JSON.stringify(p));
+});
+
+// ------------------------------------------------------------------------------------- review 2026-12-09
+
+// A submodule's URL is a line of .gitmodules in the listed commit: the maker writes it, and the builder fetched it
+// from its own network with nothing but "https" asked of it (verified by the reviewer: https://localhost:5005/api
+// was accepted). It is now held to the rule the listing's own repository is held to.
+test('review 2026-12-09: a submodule URL off the git hosts this builder reads is no URL: loopback, private, metadata, a port, another host', () => {
+  const up = 'https://github.com/maker/repo';
+  for (const raw of [
+    'https://10.0.0.5:8443/internal/admin', 'https://localhost:5005/api', 'https://169.254.169.254/latest', 'git@intranet.corp:team/x.git',
+    'ssh://git@vault.internal:22/a/b', 'https://user:pw@h/x', 'https://[::1]:9443/x', 'https://localhost/a/b', 'https://127.0.0.1/a/b',
+    'https://github.com:8443/a/b', 'https://github.com/a/b?x=1', 'https://github.com/a/b#x', 'https://github.com/a/%2e%2e/b', 'https://github.com/onlyowner',
+    'https://github.com.evil.example/a/b', 'https://evil.example/github.com/a', 'git://10.0.0.1/a/b', `https://github.com/a/${'b'.repeat(300)}`,
+  ]) assert.equal(submoduleHttpsUrl(raw, up), null, raw);
+  // a relative URL cannot leave the superproject's host, and one that climbs is still that host's
+  assert.equal(submoduleHttpsUrl('../../../other/owner', up), 'https://github.com/other/owner');
+  // the hosts are the operator's list (control.gitHosts), the same one the listing's repository is held to
+  assert.equal(submoduleHttpsUrl('https://git.example.org/a/b', up, ['git.example.org']), 'https://git.example.org/a/b');
+  assert.equal(submoduleHttpsUrl('https://github.com/a/b', up, ['git.example.org']), null);
+  assert.equal(submoduleHttpsUrl('../dep.git', 'https://git.example.org/acme/vault', ['github.com']), null, 'a relative URL of a superproject off the list');
+  assert.equal(submoduleHttpsUrl(42, up), null);
+});
+
+test('review 2026-12-09: a submodule on a host off the list is skipped and never fetched, whatever mirror is offered for it', async () => {
+  const r = repos();
+  const asked = [];
+  // github.com is off this builder's list: every submodule of the fixture is on it
+  const { entries, skipped } = await commitTree({ gitDir: await fetched(r), repo: 'https://github.com/acme/vault', baseCommit: r.baseCommit,
+    mirrorFor: (u) => { asked.push(u); return r.mirrors[u] ?? null; }, workDir: r.root, timeoutMs: 60000, gitHosts: ['git.example.org'] });
+  assert.deepEqual(asked, [], 'no fetch was set up');
+  assert.deepEqual(skipped.map((s) => s.path).sort(), ['lib/dep', 'lib/gone', 'lib/local', 'lib/ssh']);
+  assert.ok(skipped.every((s) => /on a host this builder reads/.test(s.detail)));
+  assert.ok(entries.some((e) => e.path === 'src/Vault.sol'));
+  assert.ok(!entries.some((e) => e.path.startsWith('lib/')));
+});
+
+test('review 2026-12-09: submodules are fetched up to a count and a byte budget; the rest are left out and named', async () => {
+  const r = repos();
+  const gitDir = await fetched(r);
+  const args = { gitDir, repo: 'https://github.com/acme/vault', baseCommit: r.baseCommit, mirrorFor: (u) => r.mirrors[u] ?? null, timeoutMs: 60000 };
+  const one = await commitTree({ ...args, workDir: fs.mkdtempSync(path.join(r.root, 'one-')), maxSubmodules: 1 });
+  assert.equal(one.skipped.filter((s) => /more than 1 submodules/.test(s.detail)).length, 2, JSON.stringify(one.skipped));
+  assert.equal(one.entries.filter((e) => e.path.endsWith('/src/Lib.sol')).length, 1);
+  assert.ok(MAX_SUBMODULES >= 16 && MAX_SUBMODULES <= 256);
+  // a budget one fetch uses up: the first submodule passes it, and nothing more is fetched
+  const tiny = await commitTree({ ...args, workDir: fs.mkdtempSync(path.join(r.root, 'tiny-')), maxSubmoduleFetchBytes: 64 });
+  assert.ok(!tiny.entries.some((e) => e.path.startsWith('lib/')), 'nothing of a submodule over the budget is used');
+  assert.ok(tiny.skipped.some((s) => /passed the size the builder reads/.test(s.detail)), JSON.stringify(tiny.skipped));
+  assert.ok(tiny.skipped.some((s) => /fetches passed 64 bytes/.test(s.detail)), JSON.stringify(tiny.skipped));
 });

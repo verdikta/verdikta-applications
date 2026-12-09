@@ -49,14 +49,16 @@ export function readCheckAnswer(stdout, { repo, commit }) {
 export function createRepositoryChecker(cfg, { env = process.env, nodePath = process.execPath, mirrorFor } = {}) {
   const mirrorOf = mirrorFor ?? ((url) => (cfg.mirrorDir ? mirrorPath(cfg.mirrorDir, url) : null));
   const graceMs = cfg.graceMs ?? DEFAULT_GRACE_MS;
-  return async ({ repo, commit }) => {
+  // `timeoutMs`: a caller's shorter limit for this one check (the listing flow's proof check), never a longer one.
+  return async ({ repo, commit, timeoutMs: asked }) => {
+    const timeoutMs = Number.isFinite(asked) && asked > 0 ? Math.min(cfg.timeoutMs, asked) : cfg.timeoutMs;
     const dir = fs.mkdtempSync(path.join(cfg.workDir, 'sa-control-'));
     try {
       const tmp = path.join(dir, 'tmp');
       fs.mkdirSync(tmp);
       const mirror = mirrorOf(repo);
-      const args = ['--repo', repo, '--commit', commit, '--timeout-ms', String(cfg.timeoutMs), '--max-bytes', String(cfg.maxBytes), ...(mirror ? ['--mirror', mirror] : [])];
-      const r = await runStep({ nodePath, bin: cfg.bin, args, env: childEnv(env, [], tmp), timeoutMs: cfg.timeoutMs + graceMs, graceMs, cwd: dir });
+      const args = ['--repo', repo, '--commit', commit, '--timeout-ms', String(timeoutMs), '--max-bytes', String(cfg.maxBytes), ...(mirror ? ['--mirror', mirror] : [])];
+      const r = await runStep({ nodePath, bin: cfg.bin, args, env: childEnv(env, [], tmp), timeoutMs: timeoutMs + graceMs, graceMs, cwd: dir });
       if (r.interrupted) throw unavailable('the check was stopped at its time limit');
       if (r.spawnError) throw unavailable('the check could not be started');
       if (r.code !== 0) {

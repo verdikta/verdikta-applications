@@ -2,7 +2,7 @@
 // here so that no error of ethers or a node escapes with its text (errors.js), and a read cannot hang past its
 // limit. Transactions are write-ahead: the signed bytes are saved first, so a resume sends the same bytes at the
 // same nonce, and a new signature is made only when that nonce is proven used.
-import { Contract, Interface, Transaction, isAddress } from 'ethers';
+import { Contract, Interface, Transaction, formatEther, formatUnits, isAddress } from 'ethers';
 
 import { AGGREGATOR_ABI, STAKE_ATTESTATION_ABI } from './abi.js';
 import { fail, revertReasonOf, ToolError } from './errors.js';
@@ -20,6 +20,13 @@ const DEFAULTS = Object.freeze({
   logPageBlocks: 2000,
 });
 const TX_POLL_MS = 2000;
+/**
+ * The most a transaction of this tool offers per unit of gas, unless VERDIKTA_MAX_FEE_GWEI says otherwise. The fee
+ * is the node's to suggest, and the node is whatever --rpc-url names: without a ceiling, a node that answered a
+ * huge fee had the tool sign it (review 2026-12-09). Base Sepolia's fee is a small fraction of one gwei.
+ */
+export const DEFAULT_MAX_FEE_PER_GAS_WEI = 50n * 10n ** 9n;
+const gwei = (wei) => `${formatUnits(wei, 'gwei')} gwei`;
 
 export const sleepReal = (ms) => new Promise((r) => { setTimeout(r, ms); });
 
@@ -130,10 +137,30 @@ export function makeContext(options = {}) {
   };
   ctx.topics = (eventName, values) => iface.encodeFilterTopics(eventName, values);
 
+  // The maximum fee of each transaction is said on a channel of its own (`onFee`), apart from the notices a
+  // caller of the library may count or show as terms. The CLI prints both in the same place.
+  ctx.feeNotice = (text) => { if (typeof ctx.onFee === 'function') ctx.onFee(text); };
+
+  /** The fee ceiling in force, in wei per gas. */
+  ctx.feeCeiling = () => (typeof ctx.maxFeePerGasWei === 'bigint' && ctx.maxFeePerGasWei > 0n ? ctx.maxFeePerGasWei : DEFAULT_MAX_FEE_PER_GAS_WEI);
+
+  /**
+   * The fee a transaction offers: the node's suggestion, refused when it is above the ceiling. Nothing is signed
+   * at a fee the hunter did not allow; the tip is never above the fee.
+   * @throws {ToolError} FEE_ABOVE_CEILING
+   */
   ctx.feeCap = async () => {
     const fee = await ctx.rpc(() => ctx.provider.getFeeData());
-    return { maxFeePerGas: fee.maxFeePerGas ?? fee.gasPrice ?? 0n, maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? fee.gasPrice ?? 0n };
+    const maxFeePerGas = BigInt(fee.maxFeePerGas ?? fee.gasPrice ?? 0n);
+    let maxPriorityFeePerGas = BigInt(fee.maxPriorityFeePerGas ?? fee.gasPrice ?? 0n);
+    const ceiling = ctx.feeCeiling();
+    if (maxFeePerGas > ceiling) throw fail('FEE_ABOVE_CEILING', `The node asks ${gwei(maxFeePerGas)} per gas; the ceiling is ${gwei(ceiling)}.`);
+    if (maxPriorityFeePerGas > maxFeePerGas) maxPriorityFeePerGas = maxFeePerGas;
+    return { maxFeePerGas, maxPriorityFeePerGas };
   };
+
+  /** The most a transaction of `gasLimit` can cost in fees at `fee`, in wei. */
+  ctx.maxFeeWei = (gasLimit, fee) => BigInt(gasLimit) * fee.maxFeePerGas;
 
   /** What a call would do now, by a dry run: it throws the contract's reason. */
   ctx.dryRun = ({ data, value = 0n, gasLimit }) => ctx.rpc(async () => {
@@ -151,6 +178,8 @@ export function makeContext(options = {}) {
     const from = await ctx.hunterAddress();
     const nonce = await ctx.rpc(() => ctx.provider.getTransactionCount(from, 'pending'));
     const fee = await ctx.feeCap();
+    // said before the signature, so the most this transaction can cost in fees is on the terminal first
+    ctx.feeNotice(`Network fee: at most ${formatEther(ctx.maxFeeWei(gasLimit, fee))} ETH for this transaction (gas limit ${gasLimit}, at most ${gwei(fee.maxFeePerGas)} per gas; the ceiling is ${gwei(ctx.feeCeiling())}, VERDIKTA_MAX_FEE_GWEI).`);
     let raw;
     try {
       raw = await ctx.signer.signTransaction({ type: 2, chainId, nonce, to: ctx.contract, data, value, gasLimit, ...fee });

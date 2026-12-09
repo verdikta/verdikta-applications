@@ -8,7 +8,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { fetchListedCommit, gitEnv } from '../../src/git.js';
+import crypto from 'node:crypto';
+
+import { DEFAULT_FETCH_MAX_BYTES, fetchListedCommit, fetchSource, gitEnv, hardening } from '../../src/git.js';
 
 function git(cwd, ...args) {
   return execFileSync('git', args, {
@@ -81,4 +83,43 @@ test('git runs without system or global config, hooks, prompts, or protocols oth
 test('the listed repository must be https; a mirror is used only for its exact URL', async () => {
   await assert.rejects(fetchListedCommit({ repo: 'file:///etc', baseCommit: 'a'.repeat(40), dir: '/nonexistent/x', timeoutMs: 1000 }), /https/);
   await assert.rejects(fetchListedCommit({ repo: 'https://github.com/acme/vault', baseCommit: 'nope', dir: '/nonexistent/x', timeoutMs: 1000 }), /baseCommit/);
+});
+
+// ------------------------------------------------------------------------------------- review 2026-12-09
+
+test('review 2026-12-09: every git call that may reach a remote follows no redirect', () => {
+  for (const local of [false, true]) {
+    const options = hardening(local);
+    const at = options.indexOf('http.followRedirects=false');
+    assert.ok(at > 0 && options[at - 1] === '-c', `hardening(${local})`);
+  }
+  // and what was there stays
+  assert.ok(hardening(false).join(' ').includes('-c protocol.allow=never -c protocol.https.allow=always'));
+  assert.ok(!hardening(false).includes('protocol.file.allow=always'));
+});
+
+test('review 2026-12-09: a repository is fetched in the .git form, which the hosts serve without a redirect', () => {
+  assert.equal(fetchSource('https://gitlab.com/acme/vault'), 'https://gitlab.com/acme/vault.git');
+  assert.equal(fetchSource('https://github.com/acme/vault.git'), 'https://github.com/acme/vault.git');
+  assert.equal(fetchSource('https://github.com/acme/vault', '/srv/mirror.git'), '/srv/mirror.git');
+});
+
+test('review 2026-12-09: a fetch is stopped at its byte cap and refused as REPO_TOO_LARGE; the default cap is set', async () => {
+  const r = makeRepo();
+  // a file git cannot compress away, so the fetch must write more than the cap
+  const work = path.join(r.root, 'work');
+  fs.writeFileSync(path.join(work, 'big.bin'), crypto.randomBytes(3 * 1024 * 1024));
+  git(work, 'add', '-A');
+  git(work, '-c', 'user.name=maker', '-c', 'user.email=m@example.invalid', 'commit', '-q', '-m', 'big');
+  const big = git(work, 'rev-parse', 'HEAD');
+  const mirror = path.join(r.root, 'big.git');
+  git(r.root, 'clone', '-q', '--bare', work, mirror);
+  await assert.rejects(
+    fetchListedCommit({ repo: 'https://github.com/acme/vault', baseCommit: big, mirror, dir: path.join(r.root, 'capped.git'), timeoutMs: 60000, maxBytes: 256 * 1024 }),
+    (err) => err.refusal === true && err.code === 'REPO_TOO_LARGE' && err.step === 'fetch',
+  );
+  const ok = await fetchListedCommit({ repo: 'https://github.com/acme/vault', baseCommit: big, mirror, dir: path.join(r.root, 'roomy.git'), timeoutMs: 60000 });
+  assert.equal(ok.source, 'mirror');
+  assert.equal(DEFAULT_FETCH_MAX_BYTES, 1024 * 1024 * 1024);
+  await assert.rejects(fetchListedCommit({ repo: 'https://github.com/acme/vault', baseCommit: big, mirror, dir: path.join(r.root, 'x.git'), timeoutMs: 60000, maxBytes: 0 }), TypeError);
 });

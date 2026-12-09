@@ -12,15 +12,30 @@
 // integrity failure. An upload with a justification is read, and final: it either has an integrity block
 // in the writer's form or says `other`, with the settlement and the known checks its block states, so
 // arbiters that differ can be told from arbiters that agree. A gateway's bytes are checked against the CID only when it names
-// their hash (createGatewayFetcher): a dag-pb CID's aren't.
+// their hash (createGatewayFetcher): a dag-pb CID's aren't, so an `other` under one is read again a few times before
+// it is final (UNCHECKED_CONFIRMATIONS below).
 import { MAX_JUSTIFICATION_UPLOAD_BYTES, integrityFailureOf, justificationCidsOf, readExecutionEvidence } from '@verdikta/stake-attestation-shared';
 
 import { codeReview } from '../common.js';
 import { isSettledDuplicate } from '../record/integrity.js';
+import { isRawSha256Cid } from '../pinning/cid.js';
 import { createGatewayFetcher } from './archives.js';
 
 export const MAX_FETCHES_PER_RUN = 8;
 const RETRY_MAX_MS = 6 * 3600_000;
+
+/**
+ * Review 2026-12-09 ("one wrong gateway answer stored as final"): an upload that says `other` under a CID that is not
+ * raw sha2-256 was answered by a gateway whose bytes nothing here can check, and a wrong answer (another file with a
+ * `justification` in it) would hide an integrity failure for good. Such an answer is used at once, and read again
+ * with a backoff until it has been read the same UNCHECKED_CONFIRMATIONS times, or UNCHECKED_MAX_REREADS reads have
+ * failed or differed. An answer under a raw sha2-256 CID is final at once: the fetcher checked its bytes.
+ */
+export const UNCHECKED_CONFIRMATIONS = 3;
+export const UNCHECKED_MAX_REREADS = 6;
+const unconfirmed = (reading, cid) => reading?.says === 'other' && !isRawSha256Cid(cid)
+  && (reading.confirmations ?? 1) < UNCHECKED_CONFIRMATIONS && (reading.rereads ?? 0) < UNCHECKED_MAX_REREADS;
+const sameReading = (a, b) => a.says === b.says && (a.settlement ?? null) === (b.settlement ?? null) && String(a.checks) === String(b.checks);
 
 /** The production fetcher: the feed's gateways and timeout, the download stopped at the upload's cap. */
 export const createJustificationFetcher = ({ gateways, timeoutMs }, logger, options) => createGatewayFetcher({ gateways, timeoutMs, maxBytes: MAX_JUSTIFICATION_UPLOAD_BYTES }, logger, options);
@@ -70,9 +85,11 @@ export async function refreshEvidence({ fetchJustification, store, claims, now, 
   const known = store.state.evidence ?? {};
   const t = now();
   const due = [...wanted]
-    .filter((cid) => !known[cid] || (known[cid].unread && known[cid].nextAt <= t))
-    .sort((a, b) => (known[a]?.nextAt ?? 0) - (known[b]?.nextAt ?? 0));
+    .filter((cid) => !known[cid] || ((known[cid].unread || unconfirmed(known[cid], cid)) && (known[cid].nextAt ?? 0) <= t))
+    // the ones never asked first, then the ones waiting longest (an answer stored before confirmations has no time: 0)
+    .sort((a, b) => (known[a] ? 1 : 0) - (known[b] ? 1 : 0) || (known[a]?.nextAt ?? 0) - (known[b]?.nextAt ?? 0));
   for (const cid of due.slice(0, MAX_FETCHES_PER_RUN)) {
+    const before = known[cid];
     let reading = null;
     let why = 'no justification in it, or over the cap';
     try {
@@ -81,11 +98,30 @@ export async function refreshEvidence({ fetchJustification, store, claims, now, 
       why = String(err?.message ?? err).slice(0, 200);
     }
     if (!store.locked) return; // the site closed while this read ran
-    if (!reading) {
-      const attempts = (known[cid]?.attempts ?? 0) + 1;
-      const delay = Math.min(RETRY_MAX_MS, retryMs * 2 ** (attempts - 1));
+    const backoff = (n) => Math.min(RETRY_MAX_MS, retryMs * 2 ** (n - 1));
+    if (before?.says) {
+      // A read again of an `other` that could not be checked against its CID. The same answer again confirms it; a
+      // different one replaces it and is confirmed in its turn; a read that fails leaves the stored answer as it was.
+      // Both are bounded, so one CID costs at most a fixed number of fetches.
+      if (reading && sameReading(reading, before)) {
+        reading = { ...before, confirmations: (before.confirmations ?? 1) + 1 };
+      } else if (reading) {
+        logger.warn(`record: justification ${cid} read differently on a second read (its CID does not let a gateway's bytes be checked); the newer answer is kept`);
+        reading = { ...reading, confirmations: 1, rereads: (before.rereads ?? 0) + 1 };
+      } else {
+        reading = { ...before, rereads: (before.rereads ?? 0) + 1 };
+        logger.warn(`record: justification ${cid} could not be read again (${why})`);
+      }
+      const tries = (reading.confirmations ?? 1) + (reading.rereads ?? 0);
+      if (unconfirmed(reading, cid)) reading.nextAt = now() + backoff(tries);
+      else delete reading.nextAt;
+    } else if (!reading) {
+      const attempts = (before?.attempts ?? 0) + 1;
+      const delay = backoff(attempts);
       reading = { unread: true, attempts, nextAt: now() + delay };
       logger.warn(`record: justification ${cid} could not be read (${why}); retry in ${Math.round(delay / 1000)} s`);
+    } else if (unconfirmed({ ...reading, confirmations: 1 }, cid)) {
+      reading = { ...reading, confirmations: 1, nextAt: now() + backoff(1) };
     }
     store.transact((s) => {
       s.evidence ??= {};

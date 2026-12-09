@@ -8,11 +8,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import { DEFAULT_GIT_HOSTS, repoUrlCheck } from '@verdikta/stake-attestation-shared/control-proof';
+
 import { BuilderError, Refusal } from './errors.js';
-import { fetchListedCommit, gitEnv } from './git.js';
+import { DEFAULT_FETCH_MAX_BYTES, dirBytes, fetchListedCommit, gitEnv } from './git.js';
 import { run, tail } from './proc.js';
 
 const MAX_DEPTH = 8;
+/** Submodules fetched for one listed commit, nested ones included: each is a fetch from a URL the maker wrote. */
+export const MAX_SUBMODULES = 64;
+/** What all of a commit's submodule fetches may write together. */
+export const MAX_SUBMODULE_FETCH_BYTES = DEFAULT_FETCH_MAX_BYTES;
 // The code-runner's bounds on a checkout (code-runner/README.md, "The forced checkout").
 const MAX_ENTRIES = 200000;
 const MAX_BYTES = 512 * 1024 * 1024;
@@ -35,7 +41,7 @@ export function isTreePath(p) {
 }
 
 /** A submodule's https URL from the commit's .gitmodules; relative URLs resolve against the superproject's. */
-async function submoduleUrl(gitDir, commit, subPath, superUrl, timeoutMs) {
+async function submoduleUrl(gitDir, commit, subPath, superUrl, timeoutMs, gitHosts) {
   const list = await git(gitDir, ['config', '--blob', `${commit}:.gitmodules`, '--no-includes', '-z', '--get-regexp', '^submodule\\..*\\.path$'], { timeoutMs });
   if (list.exitCode !== 0) return null;
   let name = null;
@@ -46,16 +52,25 @@ async function submoduleUrl(gitDir, commit, subPath, superUrl, timeoutMs) {
   if (name === null) return null;
   const u = await git(gitDir, ['config', '--blob', `${commit}:.gitmodules`, '--no-includes', '--get', `submodule.${name}.url`], { timeoutMs });
   if (u.exitCode !== 0) return null;
-  return submoduleHttpsUrl(u.stdout.toString('utf8').trim(), superUrl);
+  return submoduleHttpsUrl(u.stdout.toString('utf8').trim(), superUrl, gitHosts);
 }
 
 /**
  * The https form of a submodule URL: relative URLs against the superproject's, and the ssh and
  * git:// forms of a host's repository as that host's https URL. The transport does not matter
  * for integrity: the submodule is fetched by the commit id its gitlink records.
- * @returns {string|null} null for anything else (file://, plain http, a local path)
+ *
+ * The URL is the maker's to write (.gitmodules is a file of the listed commit), and the builder fetches it from
+ * its own network: so it is held to the rule the listing's own repository is held to (repoUrlCheck): exactly
+ * https://<host>/<owner>/<name>, no port, credentials, query or escape, on a host of `gitHosts`. Before
+ * (review 2026-12-09) any https URL passed, https://localhost:5005/api and a private address among them.
+ * @param {string} raw - the URL as .gitmodules has it
+ * @param {string} superUrl - the superproject's URL
+ * @param {string[]} [gitHosts] - the hosts this builder reads (config.control.gitHosts)
+ * @returns {string|null} null for anything else (file://, plain http, a local path, another host)
  */
-export function submoduleHttpsUrl(raw, superUrl) {
+export function submoduleHttpsUrl(raw, superUrl, gitHosts = DEFAULT_GIT_HOSTS) {
+  if (typeof raw !== 'string' || raw.length > 1024) return null;
   let s = raw;
   const scp = /^[A-Za-z0-9._-]+@([A-Za-z0-9.-]+):(?!\/)(.+)$/.exec(s);
   if (scp) s = `https://${scp[1]}/${scp[2]}`;
@@ -66,7 +81,9 @@ export function submoduleHttpsUrl(raw, superUrl) {
   } catch {
     return null;
   }
-  return /^https:\/\/[^/\s]+\/\S+$/.test(url) && !/^https:\/\/[^/]*@/.test(url) ? url.replace(/\/$/, '') : null;
+  if (!/^https:\/\/[^/\s]+\/\S+$/.test(url) || /^https:\/\/[^/]*@/.test(url)) return null;
+  const plain = url.replace(/\/$/, '');
+  return repoUrlCheck(plain, gitHosts).ok ? plain : null;
 }
 
 /** The blobs' bytes, by id, through one `git cat-file --batch`. */
@@ -127,15 +144,20 @@ export async function listedEntries({ gitDir, commit, timeoutMs = 600000 }) {
  * @param {(url: string) => string|null} [o.mirrorFor]
  * @param {string} o.workDir - where submodules are fetched
  * @param {boolean} [o.submodules] - false: list each submodule as skipped instead of fetching it (the baseline scan)
+ * @param {string[]} [o.gitHosts] - the hosts a submodule may be fetched from (config.control.gitHosts)
+ * @param {number} [o.maxSubmodules] - submodules fetched at most, nested ones included; the rest are skipped
+ * @param {number} [o.maxSubmoduleFetchBytes] - what their fetches may write together
  * @returns {Promise<{ entries: { path: string, mode: string, bytes: Buffer }[], skipped: { path: string, detail: string }[] }>}
  * @throws {Refusal} SOURCE_TREE_INVALID (a path git could not check out, a tree over the runner's bounds)
  * @throws {BuilderError} SOURCE_READ_FAILED, REPO_FETCH_FAILED
  */
-export async function commitTree({ gitDir, repo, baseCommit, mirrorFor = () => null, workDir, timeoutMs = 600000, submodules = true }) {
+export async function commitTree({ gitDir, repo, baseCommit, mirrorFor = () => null, workDir, timeoutMs = 600000, submodules = true,
+  gitHosts = DEFAULT_GIT_HOSTS, maxSubmodules = MAX_SUBMODULES, maxSubmoduleFetchBytes = MAX_SUBMODULE_FETCH_BYTES }) {
   const entries = [];
   const skipped = [];
   let bytes = 0;
   let fetched = 0;
+  let fetchRoom = maxSubmoduleFetchBytes;
 
   async function walk(dir, commit, url, prefix, depth) {
     const r = await git(dir, ['ls-tree', '-r', '-z', '--full-tree', commit], { timeoutMs, maxBytes: 256 * 1024 * 1024 });
@@ -157,20 +179,30 @@ export async function commitTree({ gitDir, repo, baseCommit, mirrorFor = () => n
           skipped.push({ path: full, detail: `submodules nest deeper than ${MAX_DEPTH}` });
           continue;
         }
-        const subUrl = await submoduleUrl(dir, commit, p, url, timeoutMs);
+        const subUrl = await submoduleUrl(dir, commit, p, url, timeoutMs, gitHosts);
         if (!subUrl) {
-          skipped.push({ path: full, detail: 'no https URL for it in .gitmodules' });
+          skipped.push({ path: full, detail: 'no https URL for it in .gitmodules on a host this builder reads' });
+          continue;
+        }
+        if (fetched >= maxSubmodules) {
+          skipped.push({ path: full, detail: `more than ${maxSubmodules} submodules` });
+          continue;
+        }
+        if (fetchRoom <= 0) {
+          skipped.push({ path: full, detail: `the submodules' fetches passed ${maxSubmoduleFetchBytes} bytes` });
           continue;
         }
         const target = path.join(workDir, `submodule-${fetched}.git`);
         fetched += 1;
         try {
-          await fetchListedCommit({ repo: subUrl, baseCommit: id, mirror: mirrorFor(subUrl), dir: target, timeoutMs });
+          await fetchListedCommit({ repo: subUrl, baseCommit: id, mirror: mirrorFor(subUrl), dir: target, timeoutMs, maxBytes: fetchRoom });
         } catch (err) {
           if (!(err instanceof Refusal)) throw err;
-          skipped.push({ path: full, detail: `${subUrl} has no commit ${id}` });
+          fetchRoom -= dirBytes(target);
+          skipped.push({ path: full, detail: err.code === 'REPO_TOO_LARGE' ? `fetching ${subUrl} passed the size the builder reads` : `${subUrl} has no commit ${id}` });
           continue;
         }
+        fetchRoom -= dirBytes(target);
         await walk(target, id, subUrl, `${full}/`, depth + 1);
       } else if (type === 'blob' && MODES.has(mode)) {
         blobs.push({ path: full, mode, id });

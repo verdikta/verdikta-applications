@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/verdikta/verdikta-arbiter.git",
   "branch": "beacon",
-  "commit": "529b94be166aea361d61a42df747b2d392fe6b77",
+  "commit": "d8bdcd962619815c8db74333f10d5d0991d1db1f",
   "note": "The verdikta-arbiter commit this round runs: its external-adapter, ai-node and code-runner, and A6a's IPFS and registry harness under e2e/ and code-runner/test/docker/. Public repository, no secret. It moves with builder/action/pins.json and builder/test/docker/code-runner.pin.json: see stake-attestation/README.md, Moving the arbiter pin."
 }

@@ -153,6 +153,20 @@ export function createListingService({ config, builder, scanner, pinner, logger,
   const jobs = new Map();
   const queue = [];
   let running = 0;
+  // Proof checks run OUTSIDE the build slots (review 2026-12-09): a request is checked first, a few at a time and
+  // under a short limit, and only one whose project's proof holds may wait for a slot. Before, the one slot was
+  // taken first, so requests with no proof that named a large repository held it for the git check's whole time
+  // limit each.
+  const proving = [];
+  let checking = 0;
+  const PROOF_TIMEOUT = Symbol('proof check timed out');
+  /** `work`, or PROOF_TIMEOUT once the proof limit (and a second for a check that stops itself at it) has passed. */
+  function withinProofLimit(work) {
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(() => resolve(PROOF_TIMEOUT), config.builds.proofTimeoutMs + 1000); });
+    work.catch(() => {}); // a check that fails after its limit is nobody's to hear
+    return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+  }
   const workflow = config.builds.backend === 'workflow';
 
   /** The request, or its refusal counted by each reason. */
@@ -349,7 +363,8 @@ export function createListingService({ config, builder, scanner, pinner, logger,
     set(job, { status: 'checking' });
     let answer;
     try {
-      answer = await proofs.checkRepository({ repo: draft.repo, commit: draft.baseCommit });
+      answer = await withinProofLimit(proofs.checkRepository({ repo: draft.repo, commit: draft.baseCommit, timeoutMs: config.builds.proofTimeoutMs }));
+      if (answer === PROOF_TIMEOUT) throw Object.assign(new Error('the proof check passed its time limit'), { code: 'PROOF_CHECK_TIMEOUT' });
     } catch (err) {
       if (err?.code === 'REPO_TOO_LARGE') {
         refuse(job, 'REPO_TOO_LARGE');
@@ -367,11 +382,12 @@ export function createListingService({ config, builder, scanner, pinner, logger,
     if (draft.artifact?.kind !== 'contract') return true;
     const a = artifactOf(draft);
     try {
-      await proofs.checkDeployment({
+      const checked = await withinProofLimit(proofs.checkDeployment({
         artifactHash: job.artifactHash,
         maker,
         artifact: { kind: 'Contract', repo: a.repo, baseCommit: a.baseCommit, chainId: a.chainId, address: a.addr },
-      }, deploymentProof);
+      }, deploymentProof));
+      if (checked === PROOF_TIMEOUT) throw Object.assign(new Error('the deployment proof check passed its time limit'), { code: 'CHAIN_UNAVAILABLE' });
       return true;
     } catch (err) {
       const transient = err?.status === 429 || err?.code === 'CHAIN_UNAVAILABLE';
@@ -412,11 +428,40 @@ export function createListingService({ config, builder, scanner, pinner, logger,
     }
   }
 
-  async function runSteps(job) {
-    if (!(await checkProof(job))) {
+  /**
+   * The proof stage, outside the build slots: a request whose proof holds joins the build queue; any other ends here,
+   * its place in the limits given back, having held no slot.
+   */
+  async function prove(job) {
+    let proven = false;
+    try {
+      proven = await checkProof(job);
+    } catch (err) {
+      logger.error(`listing ${job.id}: the proof check failed (${err?.name ?? 'error'})`);
+      set(job, { status: 'error', error: { code: 'REPO_UNAVAILABLE', detail: CONTROL_REASONS.REPO_UNAVAILABLE } });
+    }
+    if (!proven) {
       budget?.release(job.id);
+      if (job.scan.status === 'pending') job.scan = { status: 'not_run' };
       return;
     }
+    set(job, { status: 'queued' });
+    queue.push(job);
+    pump();
+  }
+
+  function pumpProofs() {
+    while (checking < config.builds.maxProofChecks && proving.length) {
+      const job = proving.shift();
+      checking += 1;
+      prove(job).finally(() => {
+        checking -= 1;
+        pumpProofs();
+      });
+    }
+  }
+
+  async function runSteps(job) {
     if (!chargeOwner(job)) return;
     set(job, { status: 'building' });
     let r;
@@ -509,12 +554,15 @@ export function createListingService({ config, builder, scanner, pinner, logger,
         refusals.count(['MAKER_SIGNATURE_REQUIRED']);
         throw new MakerSignatureError(401, 'MAKER_SIGNATURE_REQUIRED', PROOF_REFUSALS.MAKER_SIGNATURE_REQUIRED);
       }
+      // Room first, then the signature: verifying uses the challenge up, and a maker told "full" would have to sign
+      // again for the same request. Waiting = being checked or waiting for a slot; room = the queue plus free slots.
+      const waitingNow = proving.length + checking + queue.length;
+      if (waitingNow >= config.builds.maxQueued + Math.max(0, config.builds.maxConcurrent - running)) throw new QueueFullError();
       const v = auth.verify({ action: LIST_ACTION, resource: `list-request:${request.digest}`, address: request.maker, nonce: a.nonce, signature: a.signature });
       if (!v.ok) {
         refusals.count(['MAKER_SIGNATURE_INVALID']);
         throw new MakerSignatureError(v.status, 'MAKER_SIGNATURE_INVALID', `${PROOF_REFUSALS.MAKER_SIGNATURE_INVALID} ${v.detail}`);
       }
-      if (running >= config.builds.maxConcurrent && queue.length >= config.builds.maxQueued) throw new QueueFullError();
       const id = crypto.randomBytes(16).toString('hex');
       // Only once the wallet has signed: no one can use up another wallet's attempts.
       if (budget) {
@@ -541,9 +589,9 @@ export function createListingService({ config, builder, scanner, pinner, logger,
       };
       jobs.set(job.id, job);
       prune();
-      queue.push(job);
+      proving.push(job);
       logger.info(`listing ${job.id} queued: ${request.draft.repo}@${request.draft.baseCommit}`);
-      pump();
+      pumpProofs();
       return view(job);
     },
     /** Refused attempts by reason, as /api/status states them. */

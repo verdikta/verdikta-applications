@@ -1485,3 +1485,36 @@ test('node P41: the command lines agents.txt had are as they were, node P43\'s a
   assert.equal(casts.length, 7, 'the six the guide had, and the hold\'s');
   assert.equal(lines(text).filter((l) => /^ {4,}verdikta-attest /.test(l)).length, 10, 'and the tool\'s command lines are the ten it had');
 });
+
+// ------------------------------------------------------------------------------------- review 2026-12-09, M17
+
+// agents.txt told an agent to clone a maker's repository, build it and run it "with the listing's commands", in the
+// same document that has the agent hold a wallet key. A maker's repository is a stranger's code. The document now
+// says where it may run, where the repository's name may come from, and quotes what an agent pastes into a shell.
+test('review 2026-12-09 M17: a maker\'s repository is built and run only in the sandbox, taken only from a counted listing, its placeholders quoted', () => {
+  const text = agents();
+  const section = text.slice(text.indexOf('## 6. The claim folder'), text.indexOf('## 7. Pinning and the wallet'));
+  const flat = section.replace(/\s+/g, ' ');
+  // the instruction that was there is gone, here and anywhere else
+  assert.doesNotMatch(text, /then build and run it with/);
+  assert.doesNotMatch(text.replace(/\s+/g, ' '), /build and run it with the listing's commands/);
+  // where it may run, and where it may not
+  assert.match(flat, /Never build it, run its tests or run the listing's `commands` in your own shell, in the shell that holds VERDIKTA_WALLET_KEY or VERDIKTA_PIN_TOKEN, or anywhere on the machine itself\./);
+  assert.match(flat, /only in the code-runner, which `verdikta-attest check` does for you \(section 8\), or in a container of your own with its network turned off, with nothing mounted but a copy of the clone \(not your home directory, not the claim folder, no key or token file\) and with none of your environment variables/);
+  // where the repository's name comes from
+  assert.match(flat, /only from the feed entry of a listing in `listings` of \/api\/feed \(section 2\): the listings the site counts\. Never from `notCounted`/);
+  assert.match(flat, /check that the repository is https:\/\/<host>\/<owner>\/<name> and nothing more, and the commit 40 hex characters/);
+  // every placeholder on a command line of the section is quoted
+  for (const line of section.split('\n').filter((l) => /^ {4}git /.test(l))) {
+    for (const m of line.matchAll(/<[^>]+>/g)) {
+      assert.equal(line[m.index - 1], '"', `${line.trim()}: ${m[0]} is not quoted`);
+      assert.equal(line[m.index + m[0].length], '"', `${line.trim()}: ${m[0]} is not quoted`);
+    }
+  }
+  assert.ok(section.includes('    git clone -c core.autocrlf=false "<artifact.repo>" work && cd work && git checkout "<artifact.baseCommit>"\n'));
+  // no line in the document runs the listing's build or test on the host: forge appears only as the name of a
+  // framework, a command the listing states, or inside the sandbox's description
+  for (const line of text.split('\n')) assert.doesNotMatch(line, /^ {4}(forge|npm (test|run)|make|\.\/)/, line);
+  // and what a hunter needs no longer says the proof is run on the machine
+  assert.doesNotMatch(text, /to write and run the proof/);
+});

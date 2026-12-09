@@ -110,6 +110,8 @@ Environment:
   CODE_RUNNER_TOKEN            Its token
   VERDIKTA_DEV_BUILDER_KEYS    Builder dev keys to accept, comma separated (Base Sepolia and local nodes)
   VERDIKTA_CONFIRMATIONS       Blocks a commit must have before the ciphertext is pinned (default 2)
+  VERDIKTA_MAX_FEE_GWEI        The most a transaction offers per gas, in gwei (default 50). A fee above it
+                               is refused before anything is signed; each transaction's maximum fee is printed.
 
 Base Sepolia and local nodes only, for now.
 `;

@@ -3,7 +3,8 @@
 // the ZIP's central directory and never extracted: the archive is the maker's, so the download, the
 // directory and each member read are all held to byte caps (zipRead.js). An archive whose CID is the
 // raw sha2-256 form must hash to it. What it says is kept in the store by CID (content addressed, so a
-// read never goes stale); a fetch that failed is retried with a backoff. The archive is trusted for a
+// read never goes stale); a fetch that failed is retried with a backoff, never-tried CIDs first, a bounded number of
+// times (refreshArchives). The archive is trusted for a
 // listing's image and scope only when it is that listing (src/control/counting.js, per listing, since
 // two listings may name one CID).
 //
@@ -30,6 +31,11 @@ const canonical = (v) => JSON.stringify(v, (_k, x) => (isObject(x) ? Object.from
 const factsOf = ({ documents: _d, documentsAttempts: _a, documentsRetryAt: _r, ...facts }) => canonical(facts);
 const RETRY_MAX_MS = 6 * 3600_000;
 const MAX_PER_SYNC = 8;
+/** Failed reads of one CID before it drops to one attempt per FINAL_RETRY_MS (a listing still staked). */
+export const MAX_ATTEMPTS = 10;
+export const FINAL_RETRY_MS = 24 * 3600_000;
+/** Reads of a CID whose listings all ended before it is given up. */
+export const ENDED_MAX_ATTEMPTS = 3;
 
 async function readCapped(response, maxBytes) {
   const declared = Number(response.headers.get('content-length'));
@@ -115,31 +121,77 @@ export function readListingArchive(bytes, listingCid, { maxBytes = Infinity, dev
   };
 }
 
+/** Negatives that say nothing of the archive itself, whatever the CID: nothing came, or what came was not it. */
+const NEVER_FINAL = new Set(['ARCHIVE_UNAVAILABLE', 'ARCHIVE_NOT_CID']);
+/** Whether a CID's bytes are checked against it here: only the raw sha2-256 form is. */
+const verifiable = (cid) => isRawSha256Cid(cid);
+
+/**
+ * Whether a stored answer needs no read now, and if it needs one, when it fell due (0: never tried).
+ *  - no answer: due, never tried;
+ *  - ok, signed, documents read: final. Without documents (stored before node P20): read again, on its own backoff;
+ *  - a negative with a retry time: due at that time;
+ *  - a negative with none: final when it gave up, or when the bytes were checked against the CID (a raw sha2-256 CID:
+ *    what they say is what the archive says). For any other CID a gateway's bytes are unchecked, so one answer that is
+ *    not an archive (an error page with HTTP 200, another file) says nothing about the listing: it is read again
+ *    (review 2026-12-09, "one wrong gateway answer stored as final"). An answer stored as final before that is too.
+ */
+function dueAt(known, cid, t) {
+  if (!known) return 0;
+  if (known.ok) {
+    if (!known.signed) return 0;
+    if (Array.isArray(known.documents)) return null;
+    return (known.documentsRetryAt ?? 0) <= t ? (known.documentsRetryAt ?? 0) : null;
+  }
+  if (known.gaveUp) return null;
+  if (typeof known.retryAt === 'number') return known.retryAt <= t ? known.retryAt : null;
+  return verifiable(cid) && !NEVER_FINAL.has(known.error) ? null : 0;
+}
+
 /**
  * Reads the archives of the listings given (listing and dispute: a listing counts with both) that the
- * store has no answer for yet, at most MAX_PER_SYNC per call; a failed fetch is stored with its next attempt,
- * counted from when it failed. It runs beside the indexer (site/index.js), never inside a sync.
+ * store has no answer for yet or whose wait is over, at most MAX_PER_SYNC per call. It runs beside the
+ * indexer (site/index.js), never inside a sync.
+ *
+ * Order (review 2026-12-09, M16: junk listings must not starve an honest one): the CIDs never tried
+ * first, those of listings still staked before those of listings that ended; then the retries, the one
+ * waiting longest first, as evidence.js and keepContent.js do. Chain order is never the order: a
+ * listing opened today is read before yesterday's failures are tried again.
+ *
+ * A read that fails is stored with its next attempt, counted from when it failed, doubling up to
+ * RETRY_MAX_MS. After MAX_ATTEMPTS failures a CID of a listing still staked is tried once per
+ * FINAL_RETRY_MS; the CID of a listing that ended (closed or rolled forward, with no other listing
+ * naming it) is tried ENDED_MAX_ATTEMPTS times and then given up for good: nobody can stake on, or
+ * claim against, a listing that ended, and its maker no longer has a reason to keep the archive pinned.
  * @param {object} o
  * @param {(cid: string) => Promise<Buffer>} o.fetchArchive
  * @param {import('./store.js').StateStore} o.store
- * @param {{ listingCid: string, disputeCid: string, artifact: object }[]} o.listings
+ * @param {{ listingCid: string, disputeCid: string, artifact: object, closed?: boolean, rolled?: boolean }[]} o.listings
  * @param {() => number} o.now - the clock, ms
  * @param {number} o.maxBytes
  * @param {number} o.retryMs - the first wait after a failure (doubling per failure)
  * @param {() => object[]} [o.devKeys] - the dev keys that count here
  */
 export async function refreshArchives({ fetchArchive, store, listings, now, maxBytes, retryMs, logger, devKeys = () => null }) {
-  let tried = 0;
-  const cids = [...new Set(listings.flatMap((l) => [l.listingCid, l.disputeCid]))];
-  for (const cid of cids) {
+  // a CID is "ended" only when every listing that names it has ended
+  const live = new Map();
+  for (const l of listings) {
+    const ended = Boolean(l.closed || l.rolled);
+    for (const cid of [l.listingCid, l.disputeCid]) live.set(cid, Boolean(live.get(cid)) || !ended);
+  }
+  const t = now();
+  const due = [];
+  for (const cid of live.keys()) {
+    const at = dueAt(store.state.archives[cid], cid, t);
+    if (at !== null) due.push({ cid, at, tier: at === 0 && !store.state.archives[cid] ? (live.get(cid) ? 0 : 1) : 2 });
+  }
+  due.sort((a, b) => a.tier - b.tier || a.at - b.at);
+
+  for (const { cid } of due.slice(0, MAX_PER_SYNC)) {
     const known = store.state.archives[cid];
     // an answer from before the builder's signature was read is read again, and one from before its documents were
     // (node P20), so a listing that names them is never shown as naming none; that one with a backoff of its own
     const refreshing = Boolean(known?.ok && known.signed && !Array.isArray(known.documents));
-    const answered = known && ((known.ok && known.signed && (Array.isArray(known.documents) || known.documentsRetryAt > now())) || (!known.ok && (known.error !== 'ARCHIVE_UNAVAILABLE' || known.retryAt > now())));
-    if (answered) continue;
-    if (tried >= MAX_PER_SYNC) break;
-    tried += 1;
     let result;
     // A read again for documents keeps the stored answer as it was unless it reads the same facts, with documents: a
     // gateway that fails, or answers bytes that are not that archive (a CID that is not raw sha2-256 is not checked
@@ -147,23 +199,30 @@ export async function refreshArchives({ fetchArchive, store, listings, now, maxB
     // and the read is tried again after a backoff of its own.
     const keep = (why) => {
       const attempts = (known.documentsAttempts ?? 0) + 1;
-      const delay = Math.min(RETRY_MAX_MS, retryMs * 2 ** (attempts - 1));
+      const delay = attempts > MAX_ATTEMPTS ? FINAL_RETRY_MS : Math.min(RETRY_MAX_MS, retryMs * 2 ** (attempts - 1));
       logger.warn(`feed: listing archive ${cid} could not be read again for its documents (${why}); kept as it was, retry in ${Math.round(delay / 1000)} s`);
       return { ...known, documentsAttempts: attempts, documentsRetryAt: now() + delay };
+    };
+    // A negative that is not final: its attempt count, and when (or whether) it is tried again.
+    const failed = (error, why) => {
+      const attempts = (known && !known.ok ? known.attempts ?? 0 : 0) + 1;
+      if (!live.get(cid) && attempts >= ENDED_MAX_ATTEMPTS) {
+        logger.warn(`feed: listing archive ${cid} (${why}) is given up after ${attempts} attempts: its listing has ended`);
+        return { ok: false, error, attempts, gaveUp: true };
+      }
+      const delay = attempts >= MAX_ATTEMPTS ? FINAL_RETRY_MS : Math.min(RETRY_MAX_MS, retryMs * 2 ** (attempts - 1));
+      logger.warn(`feed: listing archive ${cid} ${why}; retry in ${Math.round(delay / 1000)} s`);
+      return { ok: false, error, attempts, retryAt: now() + delay };
     };
     try {
       const bytes = Buffer.from(await fetchArchive(cid));
       result = readListingArchive(bytes, cid, { maxBytes, devKeys: devKeys() });
       if (refreshing && !(result.ok && factsOf(result) === factsOf(known))) result = keep(result.ok ? 'the answer read other facts' : result.error);
+      // bytes nobody checked against the CID, and they are not this listing's archive: not final
+      else if (!result.ok && (!verifiable(cid) || NEVER_FINAL.has(result.error))) result = failed(result.error, `was answered with bytes that read ${result.error}, and its CID does not let them be checked`);
     } catch (err) {
-      if (refreshing) {
-        result = keep(String(err?.message ?? err).slice(0, 200));
-      } else {
-        const attempts = (known?.attempts ?? 0) + 1;
-        const delay = Math.min(RETRY_MAX_MS, retryMs * 2 ** (attempts - 1));
-        result = { ok: false, error: 'ARCHIVE_UNAVAILABLE', attempts, retryAt: now() + delay };
-        logger.warn(`feed: listing archive ${cid} could not be fetched (${String(err?.message ?? err).slice(0, 200)}); retry in ${Math.round(delay / 1000)} s`);
-      }
+      if (refreshing) result = keep(String(err?.message ?? err).slice(0, 200));
+      else result = failed('ARCHIVE_UNAVAILABLE', `could not be fetched (${String(err?.message ?? err).slice(0, 200)})`);
     }
     if (!store.locked) return; // the site closed while this fetch ran
     store.transact((s) => {

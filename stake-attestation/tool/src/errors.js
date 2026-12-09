@@ -24,6 +24,7 @@ export const ERROR_TEXTS = Object.freeze({
   CONTRACT_REFUSED: 'The contract refused the call.',
   DISCLOSE_REVERTED: 'The disclose transaction reverted. Run commit again to resume.',
   DISCLOSE_WINDOW_OVER: 'The disclose window is over, so the ciphertext was not pinned: publishing it would buy nothing. Anyone may expire this claim: the bond goes to the maker and the prepay comes back to you.',
+  FEE_ABOVE_CEILING: 'The network fee the RPC asks is above this tool\'s ceiling, so nothing was signed or sent. Check the RPC you gave it; if the fee is real, set VERDIKTA_MAX_FEE_GWEI to the most you accept per gas and run the same command again.',
   FILE_CHANGED: 'A saved file is not what the commitment says. Nothing was pinned or sent.',
   FILE_ERROR: 'A file could not be read or written.',
   FILE_MISSING: 'A saved file is missing, and it cannot be made again: losing the keys or the archive forfeits the bond.',

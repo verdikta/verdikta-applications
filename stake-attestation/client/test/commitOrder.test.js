@@ -244,7 +244,7 @@ test('the List page: a public repository, what a class below the lowest counted 
   assert.match(git, /'-c', 'protocol\.allow=never',\s*'-c', 'protocol\.https\.allow=always',/);
   assert.match(read('builder', 'src', 'spec.js'), /code: 'REPO_URL_CREDENTIALS'/);
   assert.match(read('shared', 'src', 'controlProof.js'), /REPO_URL_FORM: 'The site reads repository URLs of the form https:\/\/host\/owner\/name only/);
-  assert.match(read('client', 'public', 'agents.txt'), /git clone -c core\.autocrlf=false <artifact\.repo>/, 'a hunter clones it');
+  assert.match(read('client', 'public', 'agents.txt'), /git clone -c core\.autocrlf=false "<artifact\.repo>" work/, 'a hunter clones it, the placeholder quoted');
   assert.match(form, /<TextField label=\{F\.repo\} [^>]*hint=\{L\.hints\.repo\}/);
 
   // C2: awardFor pays 0 below the lowest class counted, whatever the table holds; the form says so at each such field

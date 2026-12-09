@@ -32,6 +32,8 @@
 //   SA_BUILDER_GRACE_MS            after SIGTERM, before SIGKILL (30000)
 //   SA_MAX_CONCURRENT_BUILDS       builds run at once (1)
 //   SA_MAX_QUEUED_BUILDS           builds waiting before POST /api/listings answers 429 (8)
+//   SA_MAX_PROOF_CHECKS            proof checks of listing requests run at once, outside the build slots (4)
+//   SA_PROOF_CHECK_TIMEOUT_MS      one listing request's proof check, git host and chain each (30000)
 //   SA_BUILD_BACKEND               local (default): the builder's command line, on this host | workflow: a run of
 //                                  Verdikta's caller, signed in KMS (node P15; docs/builder-kms-signing.md). It takes
 //                                  production trust only, and is refused on Base mainnet: its key is testnet-only
@@ -313,6 +315,9 @@ function buildsConfig(env, trustMode, chainId) {
   const base = {
     maxConcurrent: integer(env, 'SA_MAX_CONCURRENT_BUILDS', 1, { min: 1, max: 16 }),
     maxQueued: integer(env, 'SA_MAX_QUEUED_BUILDS', 8, { min: 0, max: 1000 }),
+    // the project's proof is checked before a request may wait for a build slot (review 2026-12-09)
+    maxProofChecks: integer(env, 'SA_MAX_PROOF_CHECKS', 4, { min: 1, max: 64 }),
+    proofTimeoutMs: integer(env, 'SA_PROOF_CHECK_TIMEOUT_MS', 30000, { min: 100 }),
   };
   const backend = env.SA_BUILD_BACKEND || 'local';
   if (!['local', 'workflow'].includes(backend)) fail('SA_BUILD_BACKEND must be local or workflow');

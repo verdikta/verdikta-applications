@@ -7,7 +7,7 @@
   "codeRunner": {
     "repository": "https://github.com/verdikta/verdikta-arbiter.git",
     "branch": "beacon",
-    "commit": "529b94be166aea361d61a42df747b2d392fe6b77"
+    "commit": "d8bdcd962619815c8db74333f10d5d0991d1db1f"
   },
   "registry": {
     "image": "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"

@@ -6,16 +6,17 @@ const fs = require('fs').promises;
 const fetch = require('node-fetch');
 require('dotenv').config();
 
-const { IPFSClient, classMap } = require('@verdikta/common');
+const { classMap } = require('@verdikta/common');
 const appLogger = require('./utils/appLogger');
+const { UPLOAD_MAX_BYTES, createIpfsClient, fetchFailure, fetchHeaders, receiveUpload, removeUploads, trackedDiskStorage } = require('./utils/ipfsFetch');
 const app = express();
 
-// Initialize IPFS client with sanitized logger
-const ipfsClient = new IPFSClient({
+// Initialize IPFS client with sanitized logger. Its limits (one request's timeout, the whole fetch's time
+// budget, the largest body) are the ones in utils/ipfsFetch.js.
+const ipfsClient = createIpfsClient({
   gateway: 'https://ipfs.io',
   pinningService: process.env.IPFS_PINNING_SERVICE || 'https://api.pinata.cloud',
   pinningKey: process.env.IPFS_PINNING_KEY,
-  timeout: 30000,
   retryOptions: { retries: 5, factor: 2 }
 }, appLogger);
 const logger = appLogger;
@@ -44,13 +45,13 @@ const errorHandler = (err, req, res, next) => {
 };
 
 // Configure multer with error handling
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, path.join(__dirname, 'tmp'));
-  },
-  filename: (req, file, cb) => {
+// The storage keeps every path it opens on the request, so a request that fails or runs out of time has its
+// partial file removed (utils/ipfsFetch.js).
+const storage = trackedDiskStorage({
+  destination: path.join(__dirname, 'tmp'),
+  filename: (req, file) => {
     const uniqueSuffix = `${Date.now()}-${Math.round(Math.random() * 1E9)}`;
-    cb(null, `${uniqueSuffix}-${file.originalname}`);
+    return `${uniqueSuffix}-${file.originalname}`;
   }
 });
 
@@ -72,7 +73,7 @@ const upload = multer({
     }
   },
   limits: {
-    fileSize: 50 * 1024 * 1024,
+    fileSize: UPLOAD_MAX_BYTES,
     files: 1
   }
 }).single('file');
@@ -278,27 +279,14 @@ app.post('/api/classes/:classId/validate', (req, res) => {
 
 // File upload endpoint with timeout
 app.post('/api/upload', async (req, res) => {
-  let uploadedFile = null;
-
   try {
-    // Wrap multer in a promise with timeout
-    await Promise.race([
-      new Promise((resolve, reject) => {
-        upload(req, res, (err) => {
-          if (err) reject(err);
-          else resolve();
-        });
-      }),
-      new Promise((_, reject) => 
-        setTimeout(() => reject(new Error('Upload timeout')), UPLOAD_TIMEOUT)
-      )
-    ]);
+    // multer under a time limit; on a timeout or an error its partial file is closed and removed
+    await receiveUpload({ upload, req, res, timeoutMs: UPLOAD_TIMEOUT });
 
     if (!req.file) {
       throw new Error('No file uploaded');
     }
 
-    uploadedFile = req.file;
     logger.info('Processing upload:', {
       originalname: req.file.originalname,
       path: req.file.path,
@@ -317,15 +305,15 @@ app.post('/api/upload', async (req, res) => {
 
   } catch (error) {
     logger.error('Upload failed:', error);
+    // after a timeout the rest of the body is not read: the connection ends with this answer
+    if (error.code === 'UPLOAD_TIMEOUT') res.set('Connection', 'close');
     res.status(error.message === 'Upload timeout' ? 408 : 500).json({
       error: 'Upload failed',
       details: error.message
     });
   } finally {
-    // Clean up uploaded file
-    if (uploadedFile?.path) {
-      await fs.unlink(uploadedFile.path).catch(console.error);
-    }
+    // Clean up every file this request wrote, whole or partial
+    await removeUploads(req);
   }
 });
 
@@ -369,19 +357,17 @@ app.get('/api/fetch/:cid', async (req, res) => {
       // Fetch the first CID (primary result)
       const primaryCID = cidArray[0];
       logger.info('Fetching primary CID from multi-CID request:', primaryCID);
-      const data = await ipfsClient.fetchFromIPFS(primaryCID);
+      const { data, verified } = await ipfsClient.fetchWithProof(primaryCID);
       
-      logger.info('Successfully fetched primary CID from multi-CID request:', { cid: primaryCID, size: data.length });
+      logger.info('Successfully fetched primary CID from multi-CID request:', { cid: primaryCID, size: data.length, verified });
 
-      res.set({
-        'Content-Type': 'application/octet-stream',
-        'Content-Length': data.length,
-        'Access-Control-Allow-Origin': '*',
-        'Cache-Control': 'public, max-age=31536000',
+      // The URL names several CIDs and the body is the first one's: never cached under that URL for a year
+      res.set(fetchHeaders({ length: data.length, verified: false, extra: {
+        'X-IPFS-Verified': verified ? 'true' : 'false',
         'X-Multi-CID': 'true',
         'X-Primary-CID': primaryCID,
         'X-All-CIDs': cid
-      });
+      } }));
 
       return res.send(data);
     }
@@ -394,41 +380,22 @@ app.get('/api/fetch/:cid', async (req, res) => {
     }
     
     // Use verdikta-common IPFSClient which handles retry logic and multiple gateways
-    const data = await ipfsClient.fetchFromIPFS(cidToFetch);
+    const { data, verified } = await ipfsClient.fetchWithProof(cidToFetch);
     
-    logger.info('Successfully fetched from IPFS:', { cid: cidToFetch, size: data.length });
+    logger.info('Successfully fetched from IPFS:', { cid: cidToFetch, size: data.length, verified });
 
-    res.set({
-      'Content-Type': 'application/octet-stream',
-      'Content-Length': data.length,
-      'Access-Control-Allow-Origin': '*',
-      'Cache-Control': 'public, max-age=31536000'
-    });
+    // A year in every cache only for bytes that were checked against the CID; anything else is not stored
+    res.set(fetchHeaders({ length: data.length, verified }));
 
     res.send(data);
 
   } catch (error) {
-    logger.error('Failed to fetch from IPFS:', { cid, error: error.message });
-    
-    // Check for specific error types
-    if (error.message.includes('not found') || error.message.includes('404')) {
-      return res.status(404).json({
-        error: 'CID not found',
-        details: error.message
-      });
-    }
-    
-    if (error.message.includes('timeout') || error.message.includes('timed out')) {
-      return res.status(504).json({
-        error: 'Request timeout',
-        details: error.message
-      });
-    }
-    
-    return res.status(500).json({
-      error: 'Failed to fetch from IPFS',
-      details: error.message
-    });
+    logger.error('Failed to fetch from IPFS:', { cid, code: error.code, error: error.message });
+
+    // 413 too large, 422 unverifiable, 502 wrong bytes, 404, 504, else 500 (utils/ipfsFetch.js)
+    const failure = fetchFailure(error);
+    res.set('Cache-Control', 'no-store');
+    return res.status(failure.status).json(failure.body);
   }
 });
 

@@ -29,8 +29,30 @@ Each item below is a change on the host or on GitHub, ranked by value per effort
    Every lockfile pins it by integrity, so a new malicious version reaches an arbiter only through a
    lockfile bump or the installer's `npm install @verdikta/common@latest` path (unpinned components).
    Use npm trusted publishing from a GitHub Actions workflow with `--provenance`, require 2FA for publish
-   on the `@verdikta` scope, and keep the token off this machine (there is no `/root/.npmrc` today, which
-   is right).
+   on the `@verdikta` scope, and keep the token off this machine.
+   **Corrected 2026-12-09 (security review of that date, H1):** an earlier revision of this item said
+   there was no `/root/.npmrc` on this machine. Since 2026-12-09 04:28 UTC there is one: mode 0600, one
+   `_authToken` line, left by the publish of `@verdikta/common` 1.10.0-beacon.1 under the `beacon` tag.
+   Its value was not read and not tested. Every service here runs as root (the bounty servers,
+   `vite build --watch`, agent sessions), so a server compromise or a hostile build-time dependency can
+   read it; whether it can publish unattended depends on the token type and the account's 2FA mode.
+   Owner decision (2026-12-09): the token stays while the v2 system is being fielded, because the
+   remaining `beacon` releases of common are published from this host, and is revoked afterwards.
+   **Cut-over step, required, owner action (recorded 2026-12-09; do it the day the final v2 system is
+   fielded, before the cut-over is called done):**
+   1. Revoke the token at npmjs.com (account → Access Tokens → delete it). Revoking is the step that
+      counts: a copy read earlier stays valid until then, whatever happens to the file.
+   2. On this host: `npm logout`, then confirm `/root/.npmrc` has no `_authToken` line left
+      (`grep -c _authToken /root/.npmrc` prints 0, or the file is gone). Never print the file.
+   3. Move publishing to CI: npm trusted publishing from a GitHub Actions workflow in the common
+      repository with `--provenance`, and "require 2FA or a granular token" for publish on the
+      `@verdikta` scope. No later release is published from this machine.
+   4. Check: `npm view @verdikta/common --json` shows a provenance attestation on the first release
+      after the move, and `npm token list` (run by the owner, elsewhere) no longer shows the old token.
+   Until then: do not copy the file, do not add a second token, and do not run a publish from an agent
+   session. There is no v2 cut-over runbook in this repository yet
+   (`example-bounty-program/DEVELOPER-GUIDE.md`, "a v2-specific runbook has not been written yet");
+   when one is written, it must carry this step.
 7. **ClawHub.** The skills carry their own `deployments.json` (escrow address and code hash) and ABI.
    The pin protects against an address swap, but it ships in the same package as the code it checks.
    Whoever can publish `verdikta-bounties-onboarding` to ClawHub controls every agent wallet that installs

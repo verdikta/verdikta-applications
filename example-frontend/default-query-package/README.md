@@ -19,8 +19,10 @@ the jury differs:
 | Anthropic, weight 0.5 | `claude-3-5-sonnet-20241022` (retired) | `claude-haiku-4-5-20251001` |
 
 Both new models are in class 128's pool in every `@verdikta/common` release from
-1.6.0 (the version `server/package-lock.json` pins) to 1.8.0 (the latest, which
-the server's `prestart` step installs); neither old one is in any of them.
+1.6.0 (the version `server/package-lock.json` pinned when this was written) to
+1.8.0 (the latest then, which a `prestart` step used to install; that step was
+removed on 2026-12-09 and the server now runs its exact pin); neither old one is
+in any of them.
 `claude-sonnet-4-5-20250929` was not chosen because class 128 lists it in 1.6.0
 only: 1.7.0 and 1.8.0 dropped it.
 

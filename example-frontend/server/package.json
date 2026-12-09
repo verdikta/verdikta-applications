@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "test": "node --test test/*.test.js",
-    "prestart": "node scripts/check-verdikta-updates.js",
+    "check-common": "node scripts/check-verdikta-updates.js",
     "start": "node server.js",
     "dev": "nodemon server.js"
   },

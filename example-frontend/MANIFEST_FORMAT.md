@@ -165,9 +165,11 @@ With the following manifest.json:
   lists (the class map ships in `@verdikta/common`). An arbiter answers only when
   every juror answered, so a single retired or unlisted model leaves the request
   without a verdict.
-- Class pools change between `@verdikta/common` releases, and the server's
-  `prestart` step installs the latest one. For a package that is pinned once and
-  reused, prefer models every recent release lists.
+- Class pools change between `@verdikta/common` releases. The server runs the
+  one exact version `server/package.json` pins (nothing installs another at
+  start; `npm run check-common` reports the pin and what is installed). For a
+  package that is pinned once and reused, prefer models every recent release
+  lists.
 - The example frontend's default query package is kept in
   [`default-query-package/`](default-query-package/README.md), with a check that
   its jury is in class 128's pool.

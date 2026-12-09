@@ -76,7 +76,7 @@ const networks = {
   },
 };
 
-const DEFAULT_NETWORK = networks[process.env.NETWORK] ? process.env.NETWORK : 'base-sepolia';
+const DEFAULT_NETWORK = Object.hasOwn(networks, process.env.NETWORK ?? '') ? process.env.NETWORK : 'base-sepolia';
 
 /**
  * v2 contract coordinates for a network: the aggregator address and the event-
@@ -106,7 +106,9 @@ function getContractsConfig(networkKey) {
 function normalizeNetwork(key) {
   if (!key) return DEFAULT_NETWORK;
   const canonical = String(key).replace(/_/g, '-').toLowerCase();
-  return networks[canonical] ? canonical : DEFAULT_NETWORK;
+  // Own keys only (review 2026-12-09): `networks['constructor']` is inherited from Object.prototype and truthy, so ?network=constructor came back as a "network" with no fields and every
+  // caller that read `.key` or `.rpcUrl` from it threw.
+  return Object.hasOwn(networks, canonical) ? canonical : DEFAULT_NETWORK;
 }
 
 /**

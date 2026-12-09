@@ -154,3 +154,18 @@ test('alerts ingest rejects an unregistered operator before any owner() read', a
     server.close();
   }
 });
+
+// Review 2026-12-09: normalizeNetwork looked the key up with `networks[key]`, which finds what every object
+// inherits. ?network=constructor came back as a network, and the first read of its fields threw (a 500).
+test('normalizeNetwork: a name every object inherits is no network', () => {
+  const config = require('../config');
+  const fallback = config.normalizeNetwork(undefined);
+  assert.ok(Object.hasOwn(config.networks, fallback));
+  for (const key of ['constructor', 'toString', 'valueOf', 'hasOwnProperty', '__proto__', '--proto--', '__defineGetter__', 'CONSTRUCTOR', 'isPrototypeOf']) {
+    assert.equal(config.normalizeNetwork(key), fallback, key);
+    assert.equal(typeof config.getRpcUrl(key), 'string', `${key}: the callers get the default network, and do not throw`);
+    assert.doesNotThrow(() => config.getContractsConfig(key), key);
+  }
+  assert.equal(config.normalizeNetwork('base_sepolia'), 'base-sepolia');
+  assert.equal(config.normalizeNetwork('BASE'), 'base');
+});

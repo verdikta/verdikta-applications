@@ -61,11 +61,15 @@ module.exports = function createWagerRouter({ readWagerRecords, linkedWagerJobs,
   const limiter = createRateLimiter({ windowMs: RATE_WINDOW_MS, max: RATE_MAX });
   router.use((req, res, next) => {
     if (req.path === '/template') return next();
-    const { allowed, remaining, retryAfterSeconds } = limiter.hit(req.clientId || clientAddress(req));
+    // A bot is limited per key. Every visitor of the website carries the same clientId
+    // ('official-frontend', a key that ships in the bundle), so one visitor, or anyone with that
+    // key, used up the budget of all of them: the site's users are limited per client address.
+    const rateKey = req.clientType === 'bot' && req.clientId ? `bot:${req.clientId}` : `addr:${clientAddress(req)}`;
+    const { allowed, remaining, retryAfterSeconds } = limiter.hit(rateKey);
     res.set('X-RateLimit-Remaining', String(remaining));
     if (allowed) return next();
     res.set('Retry-After', String(retryAfterSeconds));
-    return sendError(res, 429, { code: ErrorCodes.RATE_LIMIT, message: 'Too many wager requests', details: `The wager endpoints allow ${RATE_MAX} requests a minute per key. Retry in ${retryAfterSeconds}s.`, fix: 'Wait for the Retry-After interval.' });
+    return sendError(res, 429, { code: ErrorCodes.RATE_LIMIT, message: 'Too many wager requests', details: `The wager endpoints allow ${RATE_MAX} requests a minute per bot key (per client address on the website). Retry in ${retryAfterSeconds}s.`, fix: 'Wait for the Retry-After interval.' });
   });
   router._limiter = limiter;
 

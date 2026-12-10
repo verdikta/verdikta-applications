@@ -210,14 +210,14 @@ describe('every reader of fetched bytes treats the archive as an invalid package
       const fetchGateway = jest.fn(async () => good);
       // two processes began reading this CID and never returned
       for (let i = 0; i < MAX_UNFINISHED; i++) expect(createPackageReads(file).begin(CID('e'))).toBe(true);
-      expect(JSON.parse(realFs.readFileSync(file, 'utf8'))).toEqual({ [CID('e')]: MAX_UNFINISHED });
+      expect(JSON.parse(realFs.readFileSync(file, 'utf8'))).toEqual({ [CID('e')]: { n: MAX_UNFINISHED, at: expect.any(Number) } });
       // the third process reads the tombstone and records the job without opening the package
       const meta = await fetchEvaluationMetadata(CID('e'), { reads: createPackageReads(file), fetchGateway });
       expect(meta).toMatchObject({ title: null, invalidPackage: 'read-unfinished' });
       // another CID is read as usual, and its entry is removed when the read returns
       const reads = createPackageReads(file);
       expect(await fetchEvaluationMetadata(CID('f'), { reads, fetchGateway })).toMatchObject({ title: 'A real title' });
-      expect(JSON.parse(realFs.readFileSync(file, 'utf8'))).toEqual({ [CID('e')]: MAX_UNFINISHED });
+      expect(JSON.parse(realFs.readFileSync(file, 'utf8'))).toEqual({ [CID('e')]: { n: MAX_UNFINISHED, at: expect.any(Number) } });
     } finally {
       realFs.rmSync(file, { force: true });
     }
@@ -282,17 +282,19 @@ describe('routes any anonymous client can call', () => {
 describe('boundFetchFromIPFS (server.js): the byte cap goes to the client, one fetch per CID at a time', () => {
   test('passes maxBytes down, never above the server limit, and refuses a body past it', async () => {
     const calls = [];
-    const client = { fetchFromIPFS: async (cid, options) => { calls.push([cid, options]); return Buffer.alloc(cid === 'big' ? 2000 : 10); } };
+    // bare CIDs: the bounded client refuses anything else before fetching (reviewSecondPass.test.js)
+    const [a, b, c, big] = [CID('1'), CID('2'), CID('3'), CID('9')];
+    const client = { fetchFromIPFS: async (cid, options) => { calls.push([cid, options]); return Buffer.alloc(cid === big ? 2000 : 10); } };
     boundFetchFromIPFS(client, { maxBytes: 1000 });
-    await client.fetchFromIPFS('a');
-    await client.fetchFromIPFS('b', { maxBytes: 100 });
-    await client.fetchFromIPFS('c', { maxBytes: 10_000_000 });
-    expect(calls).toEqual([['a', { maxBytes: 1000 }], ['b', { maxBytes: 100 }], ['c', { maxBytes: 1000 }]]);
-    await expect(client.fetchFromIPFS('big')).rejects.toMatchObject({ code: 'IPFS_TOO_LARGE' });
+    await client.fetchFromIPFS(a);
+    await client.fetchFromIPFS(b, { maxBytes: 100 });
+    await client.fetchFromIPFS(c, { maxBytes: 10_000_000 });
+    expect(calls).toEqual([[a, { maxBytes: 1000 }], [b, { maxBytes: 100 }], [c, { maxBytes: 1000 }]]);
+    await expect(client.fetchFromIPFS(big)).rejects.toMatchObject({ code: 'IPFS_TOO_LARGE' });
     // cached: no second call, and the per-call cap still holds for cached bytes
-    await client.fetchFromIPFS('a');
+    await client.fetchFromIPFS(a);
     expect(calls).toHaveLength(4);
-    await expect(client.fetchFromIPFS('a', { maxBytes: 5 })).rejects.toMatchObject({ code: 'IPFS_TOO_LARGE' });
+    await expect(client.fetchFromIPFS(a, { maxBytes: 5 })).rejects.toMatchObject({ code: 'IPFS_TOO_LARGE' });
   });
 
   test('ten requests for one slow CID are one download', async () => {
@@ -301,7 +303,7 @@ describe('boundFetchFromIPFS (server.js): the byte cap goes to the client, one f
     const gate = new Promise((r) => { release = r; });
     const client = { fetchFromIPFS: async () => { started++; await gate; return Buffer.from('x'); } };
     boundFetchFromIPFS(client, { maxBytes: 1000 });
-    const all = Array.from({ length: 10 }, () => client.fetchFromIPFS('slow'));
+    const all = Array.from({ length: 10 }, () => client.fetchFromIPFS(CID('5')));
     await new Promise((r) => setImmediate(r));
     expect(started).toBe(1);
     release();

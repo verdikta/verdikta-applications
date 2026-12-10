@@ -118,11 +118,15 @@ describe('sync BountyCreated matcher', () => {
     const hit = findPendingJobForBountyCreated(jobs, { evaluationCid: 'QmC', creator: CREATOR, deadline: 1789400000 });
     expect(hit.jobId).toBe(38);
   });
-  it('falls back to creator+deadline only when no CID matches, and skips synced or orphaned records', () => {
-    const jobs = [{ ...job(36, 'QmA', 'a'), syncedFromBlockchain: true }, { ...job(37, 'QmB', 'b'), status: 'ORPHANED' }, job(38, 'QmC', 'c')];
+  it('falls back to creator+deadline only for a record that stored NO CID, and skips synced or orphaned records', () => {
+    const noCid = { ...job(38, 'QmC', 'c'), evaluationCid: undefined };
+    const jobs = [{ ...job(36, 'QmA', 'a'), syncedFromBlockchain: true }, { ...job(37, 'QmB', 'b'), status: 'ORPHANED' }, noCid];
     const hit = findPendingJobForBountyCreated(jobs, { evaluationCid: 'QmZ', creator: CREATOR, deadline: 1789400010 });
     expect(hit.jobId).toBe(38);
     expect(findPendingJobForBountyCreated(jobs, { evaluationCid: 'QmZ', creator: '0x' + 'd'.repeat(40), deadline: 1789400010 })).toBeNull();
+    // a record whose CID is another package's is not this bounty's, whatever its creator and deadline
+    // (review 2026-12-09, second pass; reviewSecondPass.test.js)
+    expect(findPendingJobForBountyCreated([job(38, 'QmC', 'c')], { evaluationCid: 'QmZ', creator: CREATOR, deadline: 1789400010 })).toBeNull();
   });
 });
 

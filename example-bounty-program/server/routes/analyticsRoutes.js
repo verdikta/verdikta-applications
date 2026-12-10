@@ -16,6 +16,7 @@ const { summarizeTemplateUsage } = require('../utils/templateUsage');
 const hunterLinks = require('../utils/hunterLinks');
 const scoreSpread = require('../utils/scoreSpread');
 const { ethers } = require('ethers');
+const { keyMatches } = require('../utils/adminAuth');
 
 /**
  * GET /api/analytics/overview
@@ -351,10 +352,32 @@ router.get('/system', async (req, res) => {
 
 /**
  * POST /api/analytics/refresh
- * Invalidates cache and triggers blockchain sync for fresh data
+ * Invalidates cache and triggers blockchain sync for fresh data.
+ *
+ * The site's Analytics page calls this with the public client key (its Refresh button), so it
+ * cannot be operator-only without breaking that button. What made it worth abusing was that every
+ * call emptied the cache for everyone, so a loop of calls turned every analytics read into fresh
+ * RPC work. Now the cache is cleared at most once per ANALYTICS_REFRESH_MIN_MS for the whole
+ * server (the sync it triggers was already throttled the same way); in between the call succeeds
+ * and changes nothing. X-Admin-Key (the operator) is not throttled.
  */
+const ANALYTICS_REFRESH_MIN_MS = Number(process.env.ANALYTICS_REFRESH_MIN_MS) || 30_000;
+let lastAnalyticsRefreshAt = 0;
+
 router.post('/refresh', async (req, res) => {
   try {
+    const isOperator = keyMatches(req.headers['x-admin-key'], process.env.ADMIN_API_KEY || '');
+    const now = Date.now();
+    if (!isOperator && now - lastAnalyticsRefreshAt < ANALYTICS_REFRESH_MIN_MS) {
+      return res.json({
+        success: true,
+        throttled: true,
+        message: 'Analytics were refreshed a moment ago; cached data is current',
+        retryAfterSeconds: Math.ceil((ANALYTICS_REFRESH_MIN_MS - (now - lastAnalyticsRefreshAt)) / 1000),
+      });
+    }
+    lastAnalyticsRefreshAt = now;
+
     // Clear analytics cache
     analyticsCache.clear();
     logger.info('Analytics cache manually cleared');

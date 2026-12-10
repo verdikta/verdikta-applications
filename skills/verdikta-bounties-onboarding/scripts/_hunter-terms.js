@@ -59,7 +59,7 @@ export function hunterTerms({ bounty, excludedPacked, formatEther = (wei) => `${
   }
   if (excluded.length) {
     terms.push({ code: 'JURY_NARROWED_BY_CREATOR', flag: TERM_FLAGS.JURY_NARROWED_BY_CREATOR,
-      text: `JURY NARROWED BY THE CREATOR: arbiters registered in class ${excluded.join(', ')} cannot be drawn for this bounty. That can leave only a few arbiters eligible, including the creator's own, and a small pool fills seats by repetition. A jury the creator controls can hard-fail honest work${bond > 0n ? ', which pays the bond above to the creator' : ''}. The site's arbiter counts for the class do not take the exclusion into account.` });
+      text: `JURY NARROWED BY THE CREATOR: arbiters registered in class ${excluded.join(', ')} cannot be drawn for this bounty. That can leave only a few arbiters eligible, including the creator's own, and a small pool fills seats by repetition. A jury the creator controls can hard-fail honest work${bond > 0n ? ', which pays the bond above to the creator' : ''}. The bounty's oracle check counts the pool left after the exclusion; class-wide arbiter counts do not.` });
   }
   if (K != null && M != null && M >= K) {
     terms.push({ code: 'JURY_NEEDS_EVERY_COMMIT',

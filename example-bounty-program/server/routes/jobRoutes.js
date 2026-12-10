@@ -6,6 +6,8 @@
 const { untrustedContent } = require('../utils/untrustedContent');
 const { ethers } = require('ethers');
 const { readEntry, readEntryText, readBodyCapped, openZip, knownBadZip, assertNotKnownBadZip, InvalidZipError, DEFAULT_BODY_MAX_BYTES: DEFAULT_CONTENT_READ_BYTES } = require('../utils/safeZip');
+const { isBareCid, assertBareCid } = require('../utils/boundedIpfsFetch');
+const { buildCancelSubmissionMessage, verifyCancelSubmissionAction } = require('../utils/messageAuth');
 const { bountyAmountWei, bountyAmountFields } = require('../utils/bountyAmounts');
 const express = require('express');
 const { limitPins } = require('../utils/pinLimit');
@@ -601,6 +603,11 @@ function rejectIfNotOnChain(res, job, jobId, extra) {
 }
 
 // Loose IPFS CID check; we still try a HEAD fetch later when possible.
+// GET /submissions/:id/content?includeFileContent=true: bytes of one inlined file, and of all of
+// them together (review 2026-12-09, second pass: the limit was tested on the declared size only).
+const INLINE_FILE_MAX_BYTES = 100000;
+const INLINE_TOTAL_MAX_BYTES = 2 * 1024 * 1024;
+
 const CID_REGEX =
   /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|bafy[0-9A-Za-z]{50,}|z[1-9A-HJ-NP-Za-km-z]{46,}|ba[ef]y[0-9A-Za-z]{50,}|b[A-Za-z2-7]{58,}|B[A-Z2-7]{58,}|F[0-9A-F]{50,})$/i;
 
@@ -2643,6 +2650,10 @@ router.post('/:jobId/submissions/:submissionId/start', async (req, res) => {
       gasEstimate: { source: startGas.source, estimatedGas: startGas.estimatedGas, ...(startGas.reason ? { reason: startGas.reason } : {}) },
       prepayWei,          // escrowed with the aggregator; the unspent part is refunded to the funder
       bondWei,            // held by the escrow; returned unless a hard fail forfeits it to the creator
+      // What the starter stakes the bond on, as the submit responses say it: where a forfeited
+      // bond goes, and the bounty's jury terms (narrowed pool, M = K, no size class).
+      ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
       nextStep: 'After tx confirms, the round must be drawn: POST /submissions/:id/draw (anyone may send it; the server\'s keeper usually does) from two blocks on. Then poll /diagnose for the round and its result.'
     });
 
@@ -7582,12 +7593,71 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
    - Removes the submission from local storage
    ======================= */
 
+/**
+ * Who may cancel a Prepared record (review 2026-12-09, second pass: any key could delete any
+ * hunter's):
+ *  - the hunter, by signature: body { message, signature }, the message from
+ *    utils/messageAuth.js buildCancelSubmissionMessage (the 401 below carries it ready to sign);
+ *  - the bot key that created the record (clientType 'bot' and the same clientId);
+ *  - for now, the website's key for a record the website created (or one with no client on
+ *    record): the site does not send a signature yet. Its key is public, so this is a
+ *    transition, ended with REQUIRE_SIGNED_CANCEL=true once the site signs.
+ * A bot key is never enough for a record that is not its own.
+ */
+async function authorizeCancel(req, job, submission) {
+  const { message, signature } = req.body || {};
+  if (message || signature) {
+    if (typeof message !== 'string' || typeof signature !== 'string' || !submission.hunter) {
+      return { ok: false, status: 401, error: 'message and signature (both strings) are required, signed by the submission\'s hunter' };
+    }
+    try {
+      await verifyCancelSubmissionAction({
+        message, signature,
+        expectedSigner: submission.hunter,
+        expectedBountyId: job.jobId,
+        expectedSubmissionId: submission.submissionId,
+        expectedChainId: config.chainId,
+        expectedEscrow: config.bountyEscrowAddress,
+      });
+      return { ok: true, by: 'signature' };
+    } catch (err) {
+      return { ok: false, status: 401, error: err.message };
+    }
+  }
+  if (req.clientType === 'bot' && submission.clientType === 'bot' && req.clientId && submission.clientId === req.clientId) {
+    return { ok: true, by: 'bot-key' };
+  }
+  const signedOnly = String(process.env.REQUIRE_SIGNED_CANCEL || '').toLowerCase() === 'true';
+  if (!signedOnly && req.clientType === 'frontend' && (submission.clientType === 'frontend' || !submission.clientType || submission.clientType === 'unknown')) {
+    return { ok: true, by: 'frontend-unsigned' };
+  }
+  return { ok: false, status: 401, error: 'Only the submission\'s hunter (by signature) or the bot key that created it may cancel it' };
+}
+
 router.delete('/:jobId/submissions/:submissionId', async (req, res) => {
   const { jobId, submissionId } = req.params;
 
-  logger.info('[cancel] Request received', { jobId, submissionId });
+  logger.info('[cancel] Request received', { jobId, submissionId, clientType: req.clientType, clientId: req.clientId });
 
   try {
+    const found = await jobStorage.getJob(jobId);
+    const record = (found.submissions || []).find(s => s.submissionId === parseInt(submissionId));
+    if (!record) return res.status(404).json({ error: `Submission ${submissionId} not found` });
+    const auth = await authorizeCancel(req, found, record);
+    if (!auth.ok) {
+      logger.warn('[cancel] refused', { jobId, submissionId, clientType: req.clientType, clientId: req.clientId, msg: auth.error });
+      return res.status(auth.status).json({
+        success: false,
+        error: auth.error,
+        hunter: record.hunter || null,
+        signPayload: record.hunter ? {
+          message: buildCancelSubmissionMessage({ bountyId: found.jobId, submissionId: record.submissionId, chainId: config.chainId, escrow: config.bountyEscrowAddress }),
+          validForSeconds: 300,
+          sign: 'Sign `message` verbatim with the hunter wallet (personal_sign / signer.signMessage) and repeat the DELETE with JSON body { message, signature }.',
+        } : null,
+      });
+    }
+    logger.info('[cancel] authorized', { jobId, submissionId, by: auth.by });
     const job = await jobStorage.cancelSubmission(jobId, submissionId);
 
     return res.json({
@@ -8193,6 +8263,7 @@ router.post('/:jobId/submissions/:submissionId/expire-rerun', async (req, res) =
 async function probeCidAccessibility(cid, perGatewayTimeoutMs = 10000) {
   const gateways = config.ipfsReadGateways;
   const attempts = [];
+  if (!isBareCid(cid)) return { ok: false, attempts: [{ gateway: null, status: null, elapsedMs: 0, ok: false, error: 'not a bare IPFS CID' }] };
   for (const gateway of gateways) {
     const url = `${gateway}/ipfs/${cid}`;
     const startedAt = Date.now();
@@ -8868,7 +8939,7 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
     try {
       // fetchFromIPFS returns string, but we need buffer for ZIP
       // Try to get raw buffer if available, otherwise use gateway URL
-      const gatewayUrl = `${process.env.PINATA_GATEWAY || 'https://gateway.pinata.cloud'}/ipfs/${hunterCid}`;
+      const gatewayUrl = `${process.env.PINATA_GATEWAY || 'https://gateway.pinata.cloud'}/ipfs/${assertBareCid(hunterCid)}`;
       const response = await withTimeout(
         fetch(gatewayUrl),
         PIN_TIMEOUT_MS * 2, // Give more time for archive download
@@ -8987,29 +9058,43 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
       });
     }
 
-    // Build response with optional file content
+    // Build response with optional file content. The per-file limit is enforced on the bytes
+    // read, not on the size the archive declares (an entry can declare 1 byte and inflate to the
+    // reader's cap), and the whole response is bounded: past the total, files are listed without
+    // content.
+    let inlineBytes = 0;
     const filesWithContent = includeFileContent === 'true'
       ? submissionFiles.map(f => {
           const entry = zipEntries.find(e => e.entryName === f.path);
           if (!entry) return f;
 
           // Only include content for small text files (< 100KB)
-          const isSmallTextFile = f.size < 100000 &&
-            /\.(txt|md|json|js|ts|py|sol|html|css|xml|yaml|yml|csv)$/i.test(f.filename);
-
-          if (isSmallTextFile) {
+          const isText = /\.(txt|md|json|js|ts|py|sol|html|css|xml|yaml|yml|csv)$/i.test(f.filename);
+          if (!isText) {
+            return { ...f, content: null, contentNote: 'Binary file - use ?file=<filename> to fetch' };
+          }
+          if (f.size >= INLINE_FILE_MAX_BYTES) {
+            return { ...f, content: null, contentNote: 'File too large' };
+          }
+          if (inlineBytes >= INLINE_TOTAL_MAX_BYTES) {
+            return { ...f, content: null, contentNote: 'Response size limit reached - use ?file=<filename> to fetch' };
+          }
+          let data;
+          try {
+            // one byte under the limit, as the declared-size test above
+            data = readEntry(entry, Math.min(INLINE_FILE_MAX_BYTES - 1, INLINE_TOTAL_MAX_BYTES - inlineBytes));
+          } catch (e) {
+            const tooLarge = e && e.code === 'TOO_LARGE';
+            const overTotal = tooLarge && INLINE_TOTAL_MAX_BYTES - inlineBytes < INLINE_FILE_MAX_BYTES - 1;
             return {
               ...f,
-              content: readEntry(entry).toString('utf8'),
-              encoding: 'utf8'
+              content: null,
+              contentNote: overTotal ? 'Response size limit reached - use ?file=<filename> to fetch'
+                : tooLarge ? 'File too large' : 'File could not be read from the archive',
             };
           }
-
-          return {
-            ...f,
-            content: null,
-            contentNote: f.size >= 100000 ? 'File too large' : 'Binary file - use ?file=<filename> to fetch'
-          };
+          inlineBytes += data.length;
+          return { ...f, content: data.toString('utf8'), encoding: 'utf8' };
         })
       : submissionFiles;
 

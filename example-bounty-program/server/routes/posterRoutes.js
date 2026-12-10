@@ -9,7 +9,8 @@
 const express = require('express');
 const path = require('path');
 const { requireAdmin } = require('../utils/adminAuth');
-const { readBodyCapped, openZip, knownBadZip } = require('../utils/safeZip');
+const { readBodyCapped, openZip, knownBadZip, readEntry } = require('../utils/safeZip');
+const { isBareCid } = require('../utils/boundedIpfsFetch');
 const router = express.Router();
 const logger = require('../utils/logger');
 const jobStorage = require('../utils/jobStorage');
@@ -21,26 +22,35 @@ const PREVIEW_MAX_BYTES = 500 * 1024;
 // Max ZIP size we're willing to fetch server-side for preview
 const PREVIEW_ZIP_MAX_BYTES = 20 * 1024 * 1024;
 // Max uncompressed size of any single entry we'll decompress (zip-bomb guard).
-// Must be checked BEFORE calling entry.getData(), which decompresses fully
-// into memory regardless of our downstream slicing.
+// Enforced by readCapped() below while inflating, whatever the entry declares.
 const PREVIEW_ENTRY_MAX_BYTES = 5 * 1024 * 1024;
 const MANIFEST_MAX_BYTES = 256 * 1024;
 
 // Real-world text/markdown/json compresses 2–20x; even highly repetitive
 // content rarely beats 100x. We use 100 as an "almost-always-safe" upper
-// bound for legitimate previewable content. A crafted DEFLATE blob between
-// 100x and ~1032x could slip past this check, but the resulting
-// decompression is still bounded by PREVIEW_ENTRY_MAX_BYTES, so the worst
-// case is a single allocation up to that cap — sized for the host.
-// (The theoretical DEFLATE max is ~1032x; using 1100 here false-positives
-// on normal text since markdown often compresses to >limit/1100 bytes.)
+// bound for legitimate previewable content.
 const MAX_COMPRESSION_RATIO = 100;
+// A cheap early refusal only. An entry's sizes are whatever the archive's author wrote in its
+// headers: adm-zip's getData() caps its inflation at the DECLARED size and not at all when that
+// is 0, so a hunter's entry declaring 0 bytes used to pass this and inflate without limit (review
+// 2026-12-09, second pass). The limit itself is readCapped() below, which stops the inflation at
+// `limit` bytes whatever is declared; entries are never read with getData().
 function entryBombs(entry, uncompressedLimit) {
   const declared = entry?.header?.size ?? 0;
   const compressed = entry?.header?.compressedSize ?? 0;
   if (declared > uncompressedLimit) return true;
   if (compressed * MAX_COMPRESSION_RATIO > uncompressedLimit) return true;
   return false;
+}
+
+/** The entry's bytes, or null when they pass `limit` (declared or actual). Other errors throw. */
+function readCapped(entry, limit) {
+  try {
+    return readEntry(entry, limit);
+  } catch (e) {
+    if (e && e.code === 'TOO_LARGE') return null;
+    throw e;
+  }
 }
 
 const PREVIEWABLE_EXTS = {
@@ -601,7 +611,7 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
     if (!submission) {
       return res.status(404).json({ success: false, error: 'Submission not found' });
     }
-    if (!submission.hunterCid) {
+    if (!submission.hunterCid || !isBareCid(submission.hunterCid)) {
       return res.status(404).json({ success: false, error: 'Submission has no archived content' });
     }
 
@@ -692,7 +702,9 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
           });
           throw new Error('manifest exceeds size limit');
         }
-        const manifest = JSON.parse(manifestEntry.getData().toString('utf8'));
+        const manifestBytes = readCapped(manifestEntry, MANIFEST_MAX_BYTES);
+        if (!manifestBytes) throw new Error('manifest exceeds size limit');
+        const manifest = JSON.parse(manifestBytes.toString('utf8'));
         const additional = Array.isArray(manifest.additional) ? manifest.additional : [];
         manifestAdditional = additional;
         // Pick first text-like entry from manifest
@@ -824,7 +836,18 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
       });
     }
 
-    const raw = fileEntry.getData();
+    const raw = readCapped(fileEntry, PREVIEW_ENTRY_MAX_BYTES);
+    if (!raw) {
+      return res.json({
+        ...commonResponse,
+        previewable: false,
+        reason: 'too-large',
+        filename: previewFilename,
+        byteLength: null,
+        compressedBytes: fileEntry.header?.compressedSize ?? null,
+        details: `File exceeds ${PREVIEW_ENTRY_MAX_BYTES} byte preview limit. Use download instead.`,
+      });
+    }
     const truncated = raw.length > PREVIEW_MAX_BYTES;
     const content = (truncated ? raw.slice(0, PREVIEW_MAX_BYTES) : raw).toString('utf8');
 
@@ -913,6 +936,9 @@ router.get('/jobs/:jobId/submissions/:submissionId/file', async (req, res) => {
       return res.status(410).json({ success: false, error: 'Archive expired' });
     }
 
+    if (!isBareCid(submission.hunterCid)) {
+      return res.status(404).json({ success: false, error: 'Submission has no archived content' });
+    }
     // Fetch the ZIP (same gateway fallback as /preview)
     const gatewayUrls = [
       `${PINATA_GATEWAY}/ipfs/${submission.hunterCid}`,
@@ -981,7 +1007,16 @@ router.get('/jobs/:jobId/submissions/:submissionId/file', async (req, res) => {
       });
     }
 
-    const data = fileEntry.getData();
+    const data = readCapped(fileEntry, FILE_STREAM_MAX_BYTES);
+    if (!data) {
+      return res.status(413).json({
+        success: false,
+        error: 'File exceeds streaming size limit',
+        details: `Use /download for the full archive.`,
+        byteLength: null,
+        compressedBytes: fileEntry.header?.compressedSize ?? null,
+      });
+    }
     const richSpec = RICH_PREVIEWABLE_EXTS[ext];
     const mimeType = richSpec?.mimeType || 'application/octet-stream';
     const safeName = path.basename(rawPath).replace(/[^A-Za-z0-9._-]/g, '_');
@@ -1056,9 +1091,11 @@ router.get('/jobs/:jobId/submissions/:submissionId/status', async (req, res) => 
 
 /**
  * POST /api/poster/jobs/:jobId/submissions/:submissionId/verify
- * Force re-verification of a submission's pin (admin/debug endpoint)
+ * Force re-verification of a submission's pin (admin/debug endpoint; X-Admin-Key)
  */
-router.post('/jobs/:jobId/submissions/:submissionId/verify', async (req, res) => {
+// Operator only: it makes the server probe gateways and rewrite the submission's pin record, and
+// the `posterAddress` it compared was whatever the caller typed (or left out).
+router.post('/jobs/:jobId/submissions/:submissionId/verify', requireAdmin, async (req, res) => {
   try {
     const { jobId, submissionId } = req.params;
     const { posterAddress } = req.body;

@@ -7,6 +7,7 @@ const { config } = require('../config');
 
 const { requireAdmin } = require('../utils/adminAuth');
 const { readBodyCapped } = require('../utils/safeZip');
+const { assertBareCid } = require('../utils/boundedIpfsFetch');
 const { limitPins } = require('../utils/pinLimit');
 const router = express.Router();
 const TMP_DIR = path.join(__dirname, '..', 'tmp');
@@ -127,6 +128,7 @@ const PUBLIC_GATEWAYS = config.ipfsReadGateways;
  * @returns {Promise<string>} The fetched content
  */
 async function fetchWithFallback(cid, ipfsClient, timeoutMs) {
+  assertBareCid(cid);   // before it is part of any gateway URL, whoever the caller is
   // First, try the primary IPFS client
   if (ipfsClient) {
     try {

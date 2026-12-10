@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { openZip } = require('../utils/safeZip');
+const { openZip, readEntry } = require('../utils/safeZip');
 const {
   fetchArchiveBuffer,
   validateArchiveShape,
@@ -82,7 +82,8 @@ function archive(buffer) {
       if (!entry || entry.header.size > 1024 * 1024 || entry.isDirectory)
         throw evidenceError('INVALID_PACKAGE');
       try {
-        return entry.getData();
+        // Capped whatever the entry declares (getData() has no cap for a declared size of 0).
+        return readEntry(entry, 1024 * 1024, { checkCrc: true });
       } catch {
         throw evidenceError('INVALID_PACKAGE');
       }

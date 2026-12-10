@@ -8,13 +8,19 @@
  * same process. So the CID is written here BEFORE its bytes are opened and removed when the read
  * returns, however it returns. A CID found here at the start of a read was being read when the
  * process last died; after MAX_UNFINISHED such reads the package is not opened again and the job is
- * recorded without its metadata. The entry stays as the tombstone.
+ * recorded without its metadata. The entry stays as the tombstone, for TOMBSTONE_TTL_MS: a process
+ * also dies for other reasons (a deploy, the OOM killer over another request) while a package is
+ * open, and a package wrongly blamed twice should not stay unread for good.
+ *
+ * File: { [cid]: { n: unfinishedReads, at: msOfLastBegin } } (a bare number, the first format, is
+ * read as a mark made now).
  */
 const fs = require('fs');
 const path = require('path');
 
 const MAX_UNFINISHED = 2;
 const MAX_TRACKED = 500;
+const TOMBSTONE_TTL_MS = Number(process.env.PACKAGE_READ_TOMBSTONE_TTL_MS) || 3 * 24 * 60 * 60 * 1000;
 
 function defaultFile() {
   // No file under test: suites run in parallel and must not write into a live data directory.
@@ -23,8 +29,8 @@ function defaultFile() {
   return path.join(__dirname, `../data/${network}/package-reads.json`);
 }
 
-function createPackageReads(file = defaultFile()) {
-  let state = null;   // { [cid]: unfinishedReads }
+function createPackageReads(file = defaultFile(), { ttlMs = TOMBSTONE_TTL_MS, now = Date.now } = {}) {
+  let state = null;   // { [cid]: { n, at } }
   const load = () => {
     if (state) return state;
     state = {};
@@ -32,12 +38,27 @@ function createPackageReads(file = defaultFile()) {
       try {
         const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          for (const [cid, n] of Object.entries(parsed)) if (Number.isInteger(n) && n > 0) state[cid] = n;
+          for (const [cid, v] of Object.entries(parsed)) {
+            const n = v && typeof v === 'object' ? v.n : v;
+            const at = v && typeof v === 'object' && Number.isFinite(v.at) ? v.at : now();
+            if (Number.isInteger(n) && n > 0) state[cid] = { n, at };
+          }
         }
       } catch { /* no file yet, or unreadable: start empty */ }
     }
     return state;
   };
+  /** Drop marks older than the TTL (a mark from the future counts as made now). True if any went. */
+  const expire = (s) => {
+    const t = now();
+    let dropped = false;
+    for (const [cid, v] of Object.entries(s)) {
+      if (v.at > t) v.at = t;
+      if (t - v.at >= ttlMs) { delete s[cid]; dropped = true; }
+    }
+    return dropped;
+  };
+  const count = (s, key) => (Object.prototype.hasOwnProperty.call(s, key) ? s[key].n : 0);
   const save = () => {
     if (!file) return;
     try {
@@ -53,13 +74,14 @@ function createPackageReads(file = defaultFile()) {
       const s = load();
       const key = String(cid || '').slice(0, 200);
       if (!key) return true;
-      if ((s[key] || 0) >= MAX_UNFINISHED) return false;
-      if (!(key in s) && Object.keys(s).length >= MAX_TRACKED) {
+      const dropped = expire(s);
+      if (count(s, key) >= MAX_UNFINISHED) { if (dropped) save(); return false; }
+      if (!count(s, key) && Object.keys(s).length >= MAX_TRACKED) {
         // Drop a read that is not a tombstone yet; tombstones are what this file is for.
-        const victim = Object.keys(s).find((k) => s[k] < MAX_UNFINISHED) || Object.keys(s)[0];
+        const victim = Object.keys(s).find((k) => s[k].n < MAX_UNFINISHED) || Object.keys(s)[0];
         delete s[victim];
       }
-      s[key] = (s[key] || 0) + 1;
+      s[key] = { n: count(s, key) + 1, at: now() };
       save();
       return true;
     },
@@ -67,10 +89,14 @@ function createPackageReads(file = defaultFile()) {
     end(cid) {
       const s = load();
       const key = String(cid || '').slice(0, 200);
-      if (key in s) { delete s[key]; save(); }
+      if (count(s, key)) { delete s[key]; save(); }
     },
-    unfinished(cid) { return load()[String(cid || '').slice(0, 200)] || 0; },
+    unfinished(cid) {
+      const s = load();
+      expire(s);
+      return count(s, String(cid || '').slice(0, 200));
+    },
   };
 }
 
-module.exports = { createPackageReads, packageReads: createPackageReads(), MAX_UNFINISHED };
+module.exports = { createPackageReads, packageReads: createPackageReads(), MAX_UNFINISHED, TOMBSTONE_TTL_MS };

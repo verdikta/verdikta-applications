@@ -17,6 +17,9 @@
  */
 const zlib = require('zlib');
 const AdmZip = require('adm-zip');
+const { crc32: admCrc32 } = require('adm-zip/util');
+
+const crc32 = (data) => (typeof zlib.crc32 === 'function' ? zlib.crc32(data) : admCrc32(data)) >>> 0;
 
 const DEFAULT_ENTRY_MAX_BYTES = Number(process.env.ZIP_ENTRY_MAX_BYTES) || 20 * 1024 * 1024;
 const DEFAULT_BODY_MAX_BYTES = Number(process.env.IPFS_FETCH_MAX_BYTES) || 50 * 1024 * 1024;
@@ -33,6 +36,17 @@ class TooLargeError extends Error {
 // it is judged malformed there, so nothing useful is lost by refusing it here.
 const MAX_ZIP_ENTRIES = Number(process.env.ZIP_MAX_ENTRIES) || 2000;
 const MAX_ZIP_DIRECTORY_BYTES = Number(process.env.ZIP_MAX_DIRECTORY_BYTES) || 1024 * 1024;
+// Entry NAMES cost adm-zip more than their record count says (zipFile.js makeTemporaryFolders):
+// for every name it builds each path prefix (`elements.slice(0, i + 1).join('/')`, quadratic in
+// the name) and one more entry object per prefix that is not itself a record. One record named
+// 20,000 slashes (a 20 KB archive) took 9 s and 390 MB (review 2026-12-09, second pass). So a
+// name is bounded like the arbiters bound a path (1,024 bytes, 255 a component), its depth is
+// bounded, and so is the depth summed over all records: at most SEGMENTS_PER_ENTRY x maxEntries
+// objects are ever built, whatever the names are.
+const MAX_ZIP_NAME_BYTES = 1024;
+const MAX_ZIP_COMPONENT_BYTES = 255;
+const MAX_ZIP_NAME_SEGMENTS = 64;
+const ZIP_SEGMENTS_PER_ENTRY = 4;
 
 const END_SIG = 0x06054b50;        // end of central directory, "PK\5\6"
 const END_BYTES = 22;
@@ -97,10 +111,13 @@ function readZipDirectory(buffer) {
  * Refuse, from the raw bytes and before adm-zip is constructed, an archive that declares more
  * than `maxEntries` records or a central directory over `maxDirectoryBytes`, or whose declared
  * counts do not match the bytes present (a directory that runs past the end record, fewer bytes
- * than the count needs, or records that are not records). Costs one pass over at most
- * `maxEntries` record headers. Returns readZipDirectory()'s result.
+ * than the count needs, or records that are not records), or a record whose name is longer or
+ * deeper than the limits above ('name-too-long', 'too-deep'; `maxTotalSegments` bounds the path
+ * segments of all names together, by default 4 per allowed entry). Costs one pass over at most
+ * `maxDirectoryBytes` of records. Returns readZipDirectory()'s result.
  */
-function assertZipDirectory(buffer, { maxEntries = MAX_ZIP_ENTRIES, maxDirectoryBytes = MAX_ZIP_DIRECTORY_BYTES } = {}) {
+function assertZipDirectory(buffer, { maxEntries = MAX_ZIP_ENTRIES, maxDirectoryBytes = MAX_ZIP_DIRECTORY_BYTES, maxTotalSegments } = {}) {
+  const segmentLimit = Number.isFinite(maxTotalSegments) ? maxTotalSegments : ZIP_SEGMENTS_PER_ENTRY * maxEntries;
   const d = readZipDirectory(buffer);
   const declared = Math.max(d.entries, d.totalEntries);
   if (declared > maxEntries) {
@@ -117,11 +134,41 @@ function assertZipDirectory(buffer, { maxEntries = MAX_ZIP_ENTRIES, maxDirectory
     throw new InvalidZipError('inconsistent', `archive declares ${d.entries} entries in a ${d.directoryBytes}-byte central directory at ${d.directoryOffset}, which its ${buffer.length} bytes do not hold`);
   }
   let at = d.directoryOffset;
+  let totalSegments = 0;
   for (let k = 0; k < d.entries; k++) {
     if (at + RECORD_BYTES > end || buffer.readUInt32LE(at) !== RECORD_SIG) {
       throw new InvalidZipError('inconsistent', `archive declares ${d.entries} entries but its central directory holds ${k}`);
     }
-    at += RECORD_BYTES + buffer.readUInt16LE(at + 28) + buffer.readUInt16LE(at + 30) + buffer.readUInt16LE(at + 32);
+    const nameBytes = buffer.readUInt16LE(at + 28);
+    const nameStart = at + RECORD_BYTES;
+    if (nameBytes > MAX_ZIP_NAME_BYTES) {
+      throw new InvalidZipError('name-too-long', `archive entry ${k} has a ${nameBytes}-byte name (limit ${MAX_ZIP_NAME_BYTES})`);
+    }
+    if (nameStart + nameBytes > end) {
+      throw new InvalidZipError('inconsistent', 'archive has a central directory record that runs past the directory');
+    }
+    // Segments as adm-zip will split them: on every '/' byte, empty ones included ("a//b" is three).
+    let segments = 1;
+    let component = 0;
+    for (let i = nameStart; i < nameStart + nameBytes; i++) {
+      if (buffer[i] === 0x2f) { segments++; component = 0; continue; }
+      if (++component > MAX_ZIP_COMPONENT_BYTES) {
+        throw new InvalidZipError('name-too-long', `archive entry ${k} has a path component over ${MAX_ZIP_COMPONENT_BYTES} bytes`);
+      }
+    }
+    if (segments > MAX_ZIP_NAME_SEGMENTS) {
+      throw new InvalidZipError('too-deep', `archive entry ${k} is ${segments} path segments deep (limit ${MAX_ZIP_NAME_SEGMENTS})`);
+    }
+    totalSegments += segments;
+    if (totalSegments > segmentLimit) {
+      throw new InvalidZipError('too-deep', `archive entry names hold over ${segmentLimit} path segments together`);
+    }
+    // adm-zip keeps its entries in a plain object keyed by name: this key would replace the
+    // object's prototype with the entry, and getEntry('header') and the like would answer.
+    if (nameBytes === 9 && buffer.toString('latin1', nameStart, nameStart + 9) === '__proto__') {
+      throw new InvalidZipError('inconsistent', 'archive has an entry named __proto__');
+    }
+    at = nameStart + nameBytes + buffer.readUInt16LE(at + 30) + buffer.readUInt16LE(at + 32);
   }
   if (at > end) throw new InvalidZipError('inconsistent', 'archive has a central directory record that runs past the directory');
   return d;
@@ -187,9 +234,24 @@ function openZip(buffer, options = {}) {
   }
 }
 
-/** The entry's bytes, at most maxBytes of them; throws TooLargeError past that. */
-function readEntry(entry, maxBytes = DEFAULT_ENTRY_MAX_BYTES) {
+/**
+ * The entry's bytes, at most maxBytes of them; throws TooLargeError past that. The cap holds
+ * whatever the entry declares: adm-zip's own getData() caps the inflation only when the declared
+ * size is above 0, so an entry declaring 0 bytes inflates there without limit.
+ * `checkCrc: true` also compares the bytes with the CRC-32 the central directory records, as
+ * getData() did (it throws on a mismatch).
+ */
+function readEntry(entry, maxBytes = DEFAULT_ENTRY_MAX_BYTES, { checkCrc = false } = {}) {
+  const data = readEntryBytes(entry, maxBytes);
+  if (checkCrc && entry && !entry.isDirectory && data.length && crc32(data) !== (Number(entry.header && entry.header.crc) >>> 0)) {
+    throw new Error(`zip entry ${entry.entryName} does not match its CRC-32`);
+  }
+  return data;
+}
+
+function readEntryBytes(entry, maxBytes) {
   if (!entry || entry.isDirectory) return Buffer.alloc(0);
+  if (typeof entry.getCompressedData !== 'function') throw new Error('not a zip entry');
   const h = entry.header || {};
   if (h.encrypted) throw new Error(`zip entry ${entry.entryName} is encrypted`);
   if (Number(h.size) > maxBytes) {
@@ -261,6 +323,8 @@ module.exports = {
   InvalidZipError,
   MAX_ZIP_ENTRIES,
   MAX_ZIP_DIRECTORY_BYTES,
+  MAX_ZIP_NAME_BYTES,
+  MAX_ZIP_NAME_SEGMENTS,
   readEntry,
   readEntryText,
   readBodyCapped,

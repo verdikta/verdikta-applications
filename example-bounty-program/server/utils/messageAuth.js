@@ -274,9 +274,9 @@ async function verifyPublicSubmissionsAction({
  */
 const RETRIEVAL_HEADER = 'Verdikta Bounty: mark submission retrieved';
 
-function buildRetrievalMessage({ bountyId, submissionId, chainId, escrow, timestamp }) {
+function buildSubmissionMessage(header, { bountyId, submissionId, chainId, escrow, timestamp }) {
   return [
-    RETRIEVAL_HEADER,
+    header,
     `Bounty ID: ${bountyId}`,
     `Submission ID: ${submissionId}`,
     ...bindingLines({ chainId, escrow }),
@@ -284,11 +284,13 @@ function buildRetrievalMessage({ bountyId, submissionId, chainId, escrow, timest
   ].join('\n');
 }
 
-async function verifyRetrievalAction({
+function buildRetrievalMessage(o) { return buildSubmissionMessage(RETRIEVAL_HEADER, o); }
+
+async function verifySubmissionAction(header, {
   message, signature, expectedSigner, expectedBountyId, expectedSubmissionId, expectedChainId, expectedEscrow,
   maxAgeMs = DEFAULT_MAX_AGE_MS, provider,
 }) {
-  const fields = parseFields(message, RETRIEVAL_HEADER);
+  const fields = parseFields(message, header);
   const bountyId = Number(fields['Bounty ID']);
   const submissionId = Number(fields['Submission ID']);
   const timestampMs = Date.parse(fields['Timestamp']);
@@ -305,7 +307,28 @@ async function verifyRetrievalAction({
   return parsed;
 }
 
+function verifyRetrievalAction(o) { return verifySubmissionAction(RETRIEVAL_HEADER, o); }
+
+/**
+ * "I, the hunter, cancel my prepared submission": removes the server's record of a submission
+ * that was never started (DELETE /api/jobs/:jobId/submissions/:submissionId). The route took no
+ * proof of who asked (review 2026-12-09, second pass). Same fields as the retrieval message,
+ * always bound to the chain and the escrow, signed by the record's hunter.
+ *
+ *   Verdikta Bounty: cancel prepared submission
+ *   Bounty ID: <jobId>
+ *   Submission ID: <submissionId>
+ *   Chain ID: <chain id>
+ *   Escrow: <escrow address>
+ *   Timestamp: <ISO-8601 UTC>
+ */
+const CANCEL_SUBMISSION_HEADER = 'Verdikta Bounty: cancel prepared submission';
+function buildCancelSubmissionMessage(o) { return buildSubmissionMessage(CANCEL_SUBMISSION_HEADER, o); }
+function verifyCancelSubmissionAction(o) { return verifySubmissionAction(CANCEL_SUBMISSION_HEADER, o); }
+
 module.exports = {
+  buildCancelSubmissionMessage,
+  verifyCancelSubmissionAction,
   buildPublicSubmissionsMessage,
   parsePublicSubmissionsMessage,
   verifyPublicSubmissionsAction,

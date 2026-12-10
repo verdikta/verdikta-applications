@@ -185,7 +185,22 @@ const TERMS_UNVERIFIED = {
     'them (the on-chain status of the bounty, or getBounty) before you submit.',
 };
 
+/**
+ * The record was an API job with no evaluation package on record, joined to its on-chain bounty by
+ * creator and deadline alone. Its task text is then taken from the chain's package, not from what
+ * the API was told. `{ code, label, text }`.
+ */
+const LINKED_WITHOUT_PACKAGE_CID = {
+  code: 'LINKED_WITHOUT_PACKAGE_CID',
+  label: 'Matched to its on-chain bounty by creator and deadline',
+  text: 'This record was created through the API without an evaluation package on record and was matched to its on-chain ' +
+    'bounty by creator and deadline, not by package. The title, description and work product type shown are read from ' +
+    'the package the bounty names on chain (its evaluationCid), which is what the arbiters evaluate against; until that ' +
+    'package has been read they are placeholders. Read the package itself before you work on it.',
+};
+
 module.exports = {
+  LINKED_WITHOUT_PACKAGE_CID,
   CREATOR_TRUST, requiresCreatorTrust, creatorTrustNotice, bondForfeitText, bondForfeitNotice,
   juryNarrowedNotice, juryNoSlackNotice, matchingPresets, unusualJuryNotice, TERMS_UNVERIFIED,
 };

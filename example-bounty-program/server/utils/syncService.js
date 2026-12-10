@@ -17,6 +17,7 @@
 const logger = require('./logger');
 const { readEntry, readBodyCapped, openZip, InvalidZipError, knownBadZip } = require('./safeZip');
 const { packageReads } = require('./packageReads');
+const { isBareCid } = require('./boundedIpfsFetch');
 const { presetByKey } = require('../../shared/classPresets');
 const { bountyAmountFields } = require('./bountyAmounts');
 const { extractTaskDescription } = require('./taskDescription');
@@ -108,6 +109,12 @@ function needsHotPoll(s) {
 
 /** GET a CID from one gateway; returns a Buffer, or null on any HTTP/network failure. */
 async function fetchFromGateway(gateway, cid) {
+  // The CID comes from the chain or from a package's manifest (the rubric's hash): only a bare
+  // CID becomes part of a gateway URL.
+  if (!isBareCid(cid)) {
+    logger.debug('Not a bare CID, not fetched', { cid: String(cid).slice(0, 80) });
+    return null;
+  }
   try {
     const response = await fetch(`${gateway}/ipfs/${cid}`, {
       signal: AbortSignal.timeout(IPFS_FETCH_TIMEOUT_MS),
@@ -239,6 +246,12 @@ async function fetchEvaluationMetadata(evaluationCid, { reads = packageReads, fe
         }
       }
 
+      // The archive is parsed: everything above ran synchronously, so a process that died there
+      // left the mark. What follows waits on the network (the rubric), and a restart or deploy
+      // during that wait must not count as "died reading this package".
+      reads.end(evaluationCid);
+      reading = false;
+
       // Packages built outside the API often carry neither a manifest name nor a
       // "Task Description:" line; the linked grading rubric has both. A failed
       // rubric fetch only matters for a retry when it was the title source.
@@ -304,8 +317,8 @@ async function fetchEvaluationMetadata(evaluationCid, { reads = packageReads, fe
 /**
  * Pick the API-created (not yet synced) job that a BountyCreated event belongs to.
  * evaluationCid is authoritative and is checked FIRST across all candidates; the
- * creator+deadline heuristic is only a fallback when no CID matches (older clients that
- * never stored the CID). A single mixed pass used to let a creator+deadline match on an
+ * creator+deadline heuristic is only a fallback for a record that stored no CID (older clients),
+ * never for one whose CID differs from the chain's. A single mixed pass used to let a creator+deadline match on an
  * EARLIER job win over the exact-CID match further down the array — with several bounties
  * created in parallel by one creator with near-identical deadlines that paired them wrong.
  */
@@ -362,10 +375,36 @@ function findPendingJobForBountyCreated(jobs, { evaluationCid, creator, deadline
     const byCid = candidates.find((j) => j.evaluationCid === evaluationCid && creatorMatches(j, creator));
     if (byCid) return byCid;
   }
+  // Fallback, for the one case it was written for: a record that never stored its package's CID
+  // (older clients). A record that HAS one is some other package: linking it by creator and
+  // deadline showed the API job's title, description and type over a bounty whose arbiters read
+  // a different package (review 2026-12-09, second pass).
   return candidates.find((j) =>
-    j.creator?.toLowerCase() === creator?.toLowerCase() &&
+    !j.evaluationCid &&
+    !!creator && j.creator?.toLowerCase() === creator.toLowerCase() &&
     Math.abs((j.submissionCloseTime || 0) - deadline) < 60
   ) || null;
+}
+
+/**
+ * A pending record linked by creator + deadline alone (it stored no evaluationCid): what it says
+ * about the task was told to the API and was never tied to the package on chain. Take the chain's
+ * CID, put the title, description, type and jury back to the sync's placeholders so the metadata
+ * heal fills them from THAT package, and flag the record (hunterNotices: LINKED_WITHOUT_PACKAGE_CID).
+ */
+function adoptChainPackage(job, bountyId, evaluationCid) {
+  job.linkedWithoutCid = true;
+  if (evaluationCid) job.evaluationCid = evaluationCid;
+  job.title = `Bounty #${bountyId}`;
+  job.description = DEFAULT_SYNCED_DESCRIPTION;
+  job.workProductType = DEFAULT_WORK_PRODUCT_TYPE;
+  job.juryNodes = [];
+  delete job.rubricContent;   // the API's rubric: healJobMetadata would take the title from it
+  delete job.rubricCid;
+  delete job._metadataHealDone;
+  delete job._metadataHealAttempts;
+  delete job._metadataHealNextAt;
+  return job;
 }
 
 /**
@@ -1714,6 +1753,7 @@ class SyncService {
             matchedBy: pendingJob.evaluationCid === evaluationCid ? 'evaluationCid' : 'creator+deadline'
           });
           vacatedId = pendingJob.jobId;
+          if (pendingJob.evaluationCid !== evaluationCid) adoptChainPackage(pendingJob, bountyId, evaluationCid);
           pendingJob.jobId = bountyId;
           pendingJob.syncedFromBlockchain = true;
           pendingJob.contractAddress = currentContract;
@@ -2757,5 +2797,5 @@ module.exports = {
   initializeSyncService,
   getSyncService,
   SyncService, syncHead,
-  applyChainBountyFields, readChainBounty, chainDecisionSettings, CHAIN_TERMS_VERSION, findPendingJobForBountyCreated, creatorMatches, evictUnlinkedSquatters, needsChainFieldHeal,
+  applyChainBountyFields, readChainBounty, chainDecisionSettings, CHAIN_TERMS_VERSION, findPendingJobForBountyCreated, adoptChainPackage, creatorMatches, evictUnlinkedSquatters, needsChainFieldHeal,
   needsMetadataHeal, applyEvaluationMetadata, healJobMetadata, fetchEvaluationMetadata, isUndecodableLogError, logString };

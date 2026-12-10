@@ -10,7 +10,7 @@
  */
 const {
   requiresCreatorTrust, creatorTrustNotice, bondForfeitNotice,
-  juryNarrowedNotice, juryNoSlackNotice, matchingPresets, unusualJuryNotice, TERMS_UNVERIFIED,
+  juryNarrowedNotice, juryNoSlackNotice, matchingPresets, unusualJuryNotice, TERMS_UNVERIFIED, LINKED_WITHOUT_PACKAGE_CID,
 } = require('../../shared/creatorTrust');
 const { CLASS_PRESETS, presetByKey } = require('../../shared/classPresets');
 
@@ -50,6 +50,7 @@ function jobNotices(job, { pool = null } = {}) {
   const fromChain = job && job._chainTerms === CHAIN_TERMS_VERSION;
   // only where it matters: a bounty one can still submit to
   if (isLinked(job) && !fromChain && (job.status == null || job.status === 'OPEN')) out.push({ ...TERMS_UNVERIFIED });
+  if (job && job.linkedWithoutCid === true) out.push({ ...LINKED_WITHOUT_PACKAGE_CID });
   const trust = creatorTrustNotice(job);
   if (trust) out.push(trust);
   const bond = d ? bondForfeitNotice({ bondWei: d.bond, forfeitLine: d.forfeitLine, N: d.jury.N }) : null;

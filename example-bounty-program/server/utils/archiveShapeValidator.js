@@ -15,7 +15,7 @@
  * already spent and every arbiter aborted.
  */
 
-const { openZip } = require('./safeZip');
+const { openZip, readEntry } = require('./safeZip');
 const logger = require('./logger');
 const { config } = require('../config');
 const { MAX_FILE_SIZE } = require('./validation');
@@ -80,6 +80,7 @@ function gatewayList() {
 function tooLargeError(bytes) {
   const err = new Error(`Archive exceeds ${MAX_ARCHIVE_BYTES} bytes${bytes ? ` (got at least ${bytes})` : ''}, the most an arbiter downloads.`);
   err.tooLarge = true;
+  err.code = 'TOO_LARGE';   // as safeZip's TooLargeError, so either test recognises it
   return err;
 }
 
@@ -127,6 +128,7 @@ async function fetchArchiveBuffer(cid, opts = {}) {
     totalTimeoutMs = DEFAULT_TOTAL_TIMEOUT_MS,
     maxBytes = MAX_ARCHIVE_BYTES,
   } = opts;
+  if (!BARE_CID_RE.test(String(cid))) throw new Error('not a bare IPFS CID');   // never part of a gateway URL
   const deadline = Date.now() + totalTimeoutMs;
   let lastErr = null;
   for (const gateway of gatewayList()) {
@@ -153,7 +155,8 @@ async function fetchArchiveBuffer(cid, opts = {}) {
       logger.debug('[archiveShapeValidator] fetched archive', { cid, gateway, bytes: buffer.length });
       return buffer;
     } catch (e) {
-      if (e.tooLarge) throw e;
+      // Too large on one gateway is too large on all: do not download it again from the next.
+      if (e && (e.tooLarge || e.code === 'TOO_LARGE')) throw e;
       lastErr = e;
       logger.debug('[archiveShapeValidator] gateway failed', { cid, gateway, error: e.message });
       if (attemptEndsAtDeadline && e && e.name === 'TimeoutError') {
@@ -171,13 +174,13 @@ async function fetchArchiveBuffer(cid, opts = {}) {
 
 // Parse a small JSON entry without inflating anything that declares itself
 // larger than MAX_JSON_ENTRY_BYTES. An empty entry is reported as not-JSON
-// without calling getData() (adm-zip skips its output cap when size is 0).
+// without inflating it (it declares no content).
 function readJsonEntry(entry) {
   const size = entry.header.size;
   if (size > MAX_JSON_ENTRY_BYTES) return { ok: false, reason: 'too-large', size };
   if (!size) return { ok: false, reason: 'not-json' };
   try {
-    return { ok: true, value: JSON.parse(entry.getData().toString('utf8')) };
+    return { ok: true, value: JSON.parse(readEntry(entry, MAX_JSON_ENTRY_BYTES, { checkCrc: true }).toString('utf8')) };
   } catch (e) {
     return { ok: false, reason: 'not-json' };
   }
@@ -201,6 +204,14 @@ function validateArchiveShape(buffer) {
         check: 'over-arbiter-limits',
         message: `The ${e.message}; arbiters accept at most ${ARBITER_MAX_ENTRIES} entries and ` +
           `${ARBITER_MAX_EXTRACTED_BYTES} bytes, and judge a larger archive malformed (DONT_FUND).`,
+      };
+    }
+    if (e && (e.reason === 'name-too-long' || e.reason === 'too-deep')) {
+      return {
+        ok: false,
+        check: 'over-arbiter-limits',
+        message: `The ${e.message}; entry paths are limited to 1024 bytes (255 a component) and a bounded depth, ` +
+          'and arbiters judge an archive past their path limits malformed (DONT_FUND).',
       };
     }
     return { ok: false, check: 'not-a-zip', message: 'Archive is not a readable ZIP file.' };
@@ -307,7 +318,7 @@ async function fetchAndValidateArchiveShape(cid, opts = {}) {
   try {
     buffer = await fetchArchiveBuffer(cid, opts);
   } catch (e) {
-    if (e.tooLarge) {
+    if (e && (e.tooLarge || e.code === 'TOO_LARGE')) {
       return { ok: false, check: 'archive-too-large', message: e.message };
     }
     return {

@@ -74,7 +74,7 @@ const { startScoreSpreadService, submissionRoundIds } = require('./utils/scoreSp
 const jobStorage = require('./utils/jobStorage');
 const { DEFAULT_BODY_MAX_BYTES } = require('./utils/safeZip');
 const { boundFetchFromIPFS } = require('./utils/boundedIpfsFetch');
-const { resolveAggregator } = require('./utils/aggregatorCheck');
+const { resolveAggregator, recheckUntilVerified } = require('./utils/aggregatorCheck');
 const { getBotRegistry } = require('./utils/botRegistry');
 const clientIdentification = require('./middleware/clientIdentification');
 
@@ -180,6 +180,21 @@ const initializeBlockchainSync = async () => {
       } else {
         logger.info('ℹ️  Verdikta analytics disabled - no aggregator address');
       }
+      // The escrow could not be read just now: keep asking until it answers, then use ITS
+      // aggregator (a no-op when the start-up read succeeded).
+      recheckUntilVerified({
+        first: aggregatorCheck,
+        configured: config.verdiktaAggregator,
+        readEscrowAggregator: () => getContractService().getAggregatorAddress(),
+        logger,
+        onResolved: (result, { changed }) => {
+          app.locals.aggregatorCheck = result;
+          if (changed) {
+            initializeVerdiktaService(config.verdiktaRpcUrl, result.aggregator, config.verdiktaAggregatorDeployBlock);
+            logger.warn('Verdikta analytics service re-pointed at the escrow\'s aggregator', { aggregator: result.aggregator });
+          }
+        }
+      });
 
       // Initialize and start sync service
       const syncService = initializeSyncService(config.syncIntervalSeconds / 60);

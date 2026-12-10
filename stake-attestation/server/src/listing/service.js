@@ -80,13 +80,23 @@ export class MakerSignatureError extends Error {
   }
 }
 
+const FULL = Object.freeze({
+  BUILD_QUEUE_FULL: 'every build slot and queue place is taken; try again later',
+  PROOF_QUEUE_FULL: 'every place for a request whose proof is still to be checked is taken; try again in a minute',
+  MAKER_PROOF_CHECKS_IN_PROGRESS: 'this wallet has as many requests having their proof checked as one wallet may; try again when one has ended',
+});
+/** No room for the request, said before its challenge is used: the same signature works once there is room. */
 export class QueueFullError extends Error {
-  constructor() {
-    super('BUILD_QUEUE_FULL: every build slot and queue place is taken; try again later');
+  constructor(code = 'BUILD_QUEUE_FULL') {
+    super(`${code}: ${FULL[code]}`);
     this.status = 429;
-    this.code = 'BUILD_QUEUE_FULL';
+    this.code = code;
   }
 }
+
+/** How long a proof check that outlived its request is kept for the maker's next one, and how many are. */
+const LATE_ANSWER_KEEP_MS = 15 * 60_000;
+const LATE_ANSWERS_KEPT = 32;
 
 class Stop extends Error {
   constructor(code, detail) {
@@ -159,7 +169,69 @@ export function createListingService({ config, builder, scanner, pinner, logger,
   // limit each.
   const proving = [];
   let checking = 0;
+  /** maker -> its requests in the proof stage (waiting for a check or being checked). */
+  const provingBy = new Map();
   const PROOF_TIMEOUT = Symbol('proof check timed out');
+  // A repository check that outlives its request (second review 2026-12-09): the request's limit is short so that a
+  // request with no proof holds a check's place only briefly, but the check's first step fetches the commit graph
+  // of every branch and tag, which an honest repository with a long history may not finish in that time, on any
+  // try. So up to builds.maxLateProofChecks checks at once are started under the git check's own limit
+  // (control.timeoutMs) and left to finish after their request has ended; the answer is kept LATE_ANSWER_KEEP_MS
+  // for the request the maker sends next. Any check beyond that number is stopped at the request's limit, so the
+  // work a late check holds is bounded: at most that many processes besides the builds.maxProofChecks in flight.
+  /** `${repo}\n${commit}` -> { work: Promise, late: boolean, outcome?: { answer }|{ error }, until?: number } */
+  const lateChecks = new Map();
+  let lateRunning = 0;
+  const lateOk = config.builds.maxLateProofChecks > 0 && config.control.timeoutMs > config.builds.proofTimeoutMs;
+
+  /**
+   * The repository check for a request: a kept answer, a check already running for the same repository and
+   * commit, or a new one.
+   * @returns {{ work: Promise<object>, mayFinishLate: boolean, entry: object|null }}
+   */
+  function repositoryCheck(repo, commit) {
+    const key = `${repo}\n${commit}`;
+    const known = lateChecks.get(key);
+    if (known?.outcome) {
+      if (known.until > Date.now()) return { work: known.outcome.error ? Promise.reject(known.outcome.error) : Promise.resolve(known.outcome.answer), mayFinishLate: false, entry: null };
+      lateChecks.delete(key);
+    } else if (known) {
+      return { work: known.work, mayFinishLate: true, entry: known };
+    }
+    if (!lateOk || lateRunning >= config.builds.maxLateProofChecks) {
+      return { work: proofs.checkRepository({ repo, commit, timeoutMs: config.builds.proofTimeoutMs }), mayFinishLate: false, entry: null };
+    }
+    lateRunning += 1;
+    const entry = { work: null, late: false };
+    const settle = (outcome) => {
+      lateRunning -= 1;
+      // kept only for a request that ended waiting for it; a failure only when another try would end the same way
+      if (!entry.late || (outcome.error && outcome.error?.code !== 'REPO_TOO_LARGE' && !outcome.error?.timedOut)) {
+        if (lateChecks.get(key) === entry) lateChecks.delete(key);
+        return;
+      }
+      Object.assign(entry, { outcome, until: Date.now() + LATE_ANSWER_KEEP_MS });
+      for (const [k, e] of lateChecks) {
+        if (lateChecks.size <= LATE_ANSWERS_KEPT) break;
+        if (e.outcome && e !== entry) lateChecks.delete(k);
+      }
+    };
+    entry.work = Promise.resolve().then(() => proofs.checkRepository({ repo, commit }));
+    entry.work.then((answer) => settle({ answer }), (error) => settle({ error }));
+    lateChecks.set(key, entry);
+    return { work: entry.work, mayFinishLate: true, entry };
+  }
+
+  /** What a maker reads when the repository check passed the request's limit. */
+  function proofTimeoutDetail(mayFinishLate, whole = false) {
+    const time = (ms) => (ms >= 1000 ? `${Math.round(ms / 1000)} s` : `${ms} ms`);
+    const limit = time(config.builds.proofTimeoutMs);
+    if (whole) return `The git host did not finish answering the proof check within ${time(config.control.timeoutMs)}, the longest this site waits for one repository (the check reads the commit graph of every branch and tag, which takes longer for a repository with a long history). Sending the same request again is likely to end the same way: this site's operator can raise the limit (SA_CONTROL_CHECK_TIMEOUT_MS).`;
+    const said = `The git host did not finish answering the proof check within ${limit}, the limit for one listing request (the check reads the commit graph of every branch and tag, which takes longer for a repository with a long history).`;
+    return mayFinishLate
+      ? `${said} The check goes on for up to ${time(config.control.timeoutMs)} in all and its answer is kept for ${LATE_ANSWER_KEEP_MS / 60_000} minutes: submit the request again in a minute or two, and it is answered from that check.`
+      : `${said} The check was stopped: others were already running past their requests. Submit the request again in a few minutes; if it ends this way each time, the repository is one this site cannot check in its time, and its operator can raise the limit.`;
+  }
   /** `work`, or PROOF_TIMEOUT once the proof limit (and a second for a check that stops itself at it) has passed. */
   function withinProofLimit(work) {
     let timer;
@@ -362,12 +434,25 @@ export function createListingService({ config, builder, scanner, pinner, logger,
     const { draft, maker, deploymentProof } = job.request;
     set(job, { status: 'checking' });
     let answer;
+    let check = { mayFinishLate: false, entry: null };
     try {
-      answer = await withinProofLimit(proofs.checkRepository({ repo: draft.repo, commit: draft.baseCommit, timeoutMs: config.builds.proofTimeoutMs }));
+      check = repositoryCheck(draft.repo, draft.baseCommit);
+      answer = await withinProofLimit(check.work);
       if (answer === PROOF_TIMEOUT) throw Object.assign(new Error('the proof check passed its time limit'), { code: 'PROOF_CHECK_TIMEOUT' });
     } catch (err) {
       if (err?.code === 'REPO_TOO_LARGE') {
         refuse(job, 'REPO_TOO_LARGE');
+        return false;
+      }
+      // Its own code: the limit is this request's, not trouble at the git host, and trying again at once with the
+      // same repository would end the same way. REPO_CHECK_TIMEOUT is the check stopping itself at the same limit.
+      if (err?.code === 'PROOF_CHECK_TIMEOUT' || err?.code === 'REPO_CHECK_TIMEOUT' || err?.timedOut) {
+        const late = check.mayFinishLate && err.code === 'PROOF_CHECK_TIMEOUT';
+        if (late && check.entry) check.entry.late = true;
+        // `whole`: a check under the git check's own limit passed that one too
+        const whole = Boolean(err.timedOut) && err.code !== 'REPO_CHECK_TIMEOUT';
+        logger.warn(`listing ${job.id}: the proof check passed ${whole ? 'the git check\'s own limit' : `the request's limit${late ? '; it goes on, and its answer is kept' : ''}`}`);
+        set(job, { status: 'error', error: { code: 'PROOF_CHECK_TIMEOUT', detail: proofTimeoutDetail(late, whole) } });
         return false;
       }
       logger.warn(`listing ${job.id}: the git host gave no answer (${err?.code ?? err?.name ?? 'error'})`);
@@ -456,6 +541,9 @@ export function createListingService({ config, builder, scanner, pinner, logger,
       checking += 1;
       prove(job).finally(() => {
         checking -= 1;
+        const left = (provingBy.get(job.request.maker) ?? 1) - 1;
+        if (left > 0) provingBy.set(job.request.maker, left);
+        else provingBy.delete(job.request.maker);
         pumpProofs();
       });
     }
@@ -555,9 +643,18 @@ export function createListingService({ config, builder, scanner, pinner, logger,
         throw new MakerSignatureError(401, 'MAKER_SIGNATURE_REQUIRED', PROOF_REFUSALS.MAKER_SIGNATURE_REQUIRED);
       }
       // Room first, then the signature: verifying uses the challenge up, and a maker told "full" would have to sign
-      // again for the same request. Waiting = being checked or waiting for a slot; room = the queue plus free slots.
-      const waitingNow = proving.length + checking + queue.length;
-      if (waitingNow >= config.builds.maxQueued + Math.max(0, config.builds.maxConcurrent - running)) throw new QueueFullError();
+      // again for the same request.
+      //
+      // Two rooms, each with its own bound (second review 2026-12-09: counted together, requests with no proof
+      // filled the places the requests with one need). The build queue holds only requests whose proof held:
+      // builds.maxQueued of them beside the free slots. The proof stage holds the requests being checked and those
+      // waiting to be: builds.maxProofChecks and builds.maxProofQueued, and of those at most
+      // builds.maxProofChecksPerWallet of one wallet's. A wallet's count is of requests it signed, so naming
+      // another wallet takes none of its places. The build queue may pass its bound by the requests that were in the
+      // proof stage when it filled: they were admitted, and are not turned away after their proof held.
+      if (queue.length >= config.builds.maxQueued + Math.max(0, config.builds.maxConcurrent - running)) throw new QueueFullError('BUILD_QUEUE_FULL');
+      if (proving.length + checking >= config.builds.maxProofChecks + config.builds.maxProofQueued) throw new QueueFullError('PROOF_QUEUE_FULL');
+      if ((provingBy.get(request.maker) ?? 0) >= config.builds.maxProofChecksPerWallet) throw new QueueFullError('MAKER_PROOF_CHECKS_IN_PROGRESS');
       const v = auth.verify({ action: LIST_ACTION, resource: `list-request:${request.digest}`, address: request.maker, nonce: a.nonce, signature: a.signature });
       if (!v.ok) {
         refusals.count(['MAKER_SIGNATURE_INVALID']);
@@ -590,6 +687,7 @@ export function createListingService({ config, builder, scanner, pinner, logger,
       jobs.set(job.id, job);
       prune();
       proving.push(job);
+      provingBy.set(request.maker, (provingBy.get(request.maker) ?? 0) + 1);
       logger.info(`listing ${job.id} queued: ${request.draft.repo}@${request.draft.baseCommit}`);
       pumpProofs();
       return view(job);

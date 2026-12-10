@@ -166,7 +166,7 @@ const asJson = (value) => `${JSON.stringify(value, replacer, 2)}\n`;
 const eth = (wei) => `${formatEther(wei)} ETH`;
 const when = (s) => (s === 0n || s === undefined ? '-' : `${s} (${new Date(Number(s) * 1000).toISOString()})`);
 
-function printForecast(out, { forecast: f, pack, claimDir }, { noPack }) {
+export function printForecast(out, { forecast: f, pack, claimDir }, { noPack }) {
   if (claimDir) out(`Claim folder: ${claimDir}`);
   if (noPack) out('--no-pack: nothing that can quote your proof is printed, so this says status and codes only.');
   out(`Gate forecast: ${f.verdict.toUpperCase()}`);
@@ -204,7 +204,8 @@ function printForecast(out, { forecast: f, pack, claimDir }, { noPack }) {
   if (f.priorFindings?.unread?.length) out(`Prior findings not read, so this pack lacks them: ${t1(f.priorFindings.unread.join(', '))}`);
   if (f.documents) {
     // node P20: what the listing names, and the tier the runner built from it (forecast.js)
-    out(`Documents the listing names: ${f.documents.globs.join(', ')}. ${STAKE_DOCUMENTS_NOTE}`);
+    // the globs are the maker's text (the listing's code_review.json): one line each, as every other piece of it
+    out(`Documents the listing names: ${f.documents.globs.map((g) => t1(g, 200)).join(', ')}. ${STAKE_DOCUMENTS_NOTE}`);
     const t = f.documents.tier;
     const left = t ? Object.entries(t.omitted).map(([reason, n]) => `${reason} ${n}`).join(', ') : '';
     out(t ? `Documents tier (the runner's): tier ${t.rank}, ${t.status}, ${t.delivered} of ${t.asked} files${left ? ` (${left})` : ''}` : 'Documents tier (the runner\'s): none: the runner built no pack for this run.');

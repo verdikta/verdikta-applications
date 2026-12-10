@@ -396,7 +396,7 @@ async function sendCommit(ctx, ws, state, listingId, late = false, quoted = null
     throw err;
   }
   const claimsBefore = String(await ctx.read('claimCount'));   // bounds findCommittedByState's scan
-  const rec = await ctx.sign({ data, value: price, gasLimit: (estimate * 5n) / 4n + 10000n });
+  const rec = await ctx.sign({ data, value: price, gasLimit: ctx.gasLimitFor(estimate) });
   // The files are private and on disk, and these bytes are saved, before any of it can leave.
   const next = { ...state, stage: 'commit-signed', commitTx: { ...rec, claimsBefore } };
   ws.saveState(next);
@@ -457,7 +457,7 @@ async function disclose(ctx, ws, state, { acceptUnreadPin }) {
     if (err.code === 'CONTRACT_REFUSED' && /disclose window over/.test(err.message)) throw fail('DISCLOSE_WINDOW_OVER');
     throw err;
   });
-  const rec = await ctx.sign({ data, gasLimit: (estimate * 5n) / 4n + 10000n });
+  const rec = await ctx.sign({ data, gasLimit: ctx.gasLimitFor(estimate) });
   current = { ...current, stage: 'disclose-signed', discloseTx: rec };
   ws.saveState(current);
   await ctx.step('disclose:signed');

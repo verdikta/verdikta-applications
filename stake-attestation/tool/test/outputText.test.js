@@ -6,10 +6,10 @@ import fs from 'node:fs';
 
 import { Wallet, Transaction, parseUnits } from 'ethers';
 
-import { DEFAULT_MAX_FEE_PER_GAS_WEI, makeContext } from '../src/context.js';
+import { DEFAULT_MAX_FEE_PER_GAS_WEI, MAX_ESTIMATED_GAS_LIMIT, MAX_GAS_LIMIT, makeContext } from '../src/context.js';
 import { ERROR_TEXTS, ToolError } from '../src/errors.js';
 import { RUNNER_TEXT_MAX, oneLine, quotedLines } from '../src/secrets.js';
-import { run } from '../src/cli.js';
+import { printForecast, run } from '../src/cli.js';
 
 test('oneLine: one line, no control, bidi or zero-width character, at most its cap', () => {
   assert.equal(oneLine('a\nGate forecast: PASS\r\nb\tc'), 'a Gate forecast: PASS b c');
@@ -17,6 +17,10 @@ test('oneLine: one line, no control, bidi or zero-width character, at most its c
   assert.equal(oneLine('‮gnp.exe‬'), 'gnp.exe');
   assert.equal(oneLine('a​b‏c⁦d⁩e﻿f g h؜i­j'), 'a b c d e f g h i j');
   assert.equal(oneLine('tag\u{e0041}\u{e0042}s'), 'tag s');
+  // second review 2026-12-09: variation selectors draw nothing and can carry hidden bytes
+  assert.equal(oneLine('a\ufe00b\ufe0fc'), 'a b c');
+  assert.equal(oneLine('x\u{e0100}\u{e0155}\u{e01ef}y'), 'x y');
+  assert.equal(oneLine('\u{e01f0}'), '\u{e01f0}', 'the next code point is not one');
   assert.equal(oneLine(null), '');
   assert.equal(oneLine(42n), '42');
   const long = oneLine('é'.repeat(1000));
@@ -85,6 +89,10 @@ test('a fee under the ceiling is signed as asked, the tip never above the fee, a
   assert.equal(tx.gasLimit, 100000n);
   // 100000 gas at 2 gwei = 0.0002 ETH
   assert.equal(notices.length, 1);
+  // and, as the call sends ETH, the most that leaves the wallet in all
+  assert.match(notices[0], /^Network fee: at most 0\.0002 ETH for this transaction \(gas limit 100000, at most 2\.0 gwei per gas; the ceiling is 50\.0 gwei, VERDIKTA_MAX_FEE_GWEI\)\. With the 0\.000000000000000005 ETH it sends, at most 0\.000200000000000005 ETH leaves the wallet\.$/);
+  notices.length = 0;
+  await ctx.sign({ data: '0x', gasLimit: 100000n });
   assert.match(notices[0], /^Network fee: at most 0\.0002 ETH for this transaction \(gas limit 100000, at most 2\.0 gwei per gas; the ceiling is 50\.0 gwei, VERDIKTA_MAX_FEE_GWEI\)\.$/);
   // the CLI prints it where it prints its notices
   assert.match(fs.readFileSync(new URL('../src/cli.js', import.meta.url), 'utf8'), /onNotice: say, onFee: say,/);
@@ -99,4 +107,51 @@ test('VERDIKTA_MAX_FEE_GWEI is a positive number of gwei, or a usage error befor
     assert.equal(code, 2, bad);
     assert.match(err, /VERDIKTA_MAX_FEE_GWEI/, bad);
   }
+});
+
+// Second review 2026-12-09: the fee ceiling bounded the price per gas only; the gas limit, the other factor of a
+// transaction's cost, was whatever the RPC's estimate (or its reading of the contract's constant) made it.
+test('no transaction is signed above the tool\'s gas limit, and an estimated call has a bound of its own', async () => {
+  // the largest call the tool makes: the contract's SUBMISSION_GAS_NEEDED and the tool's own gas beside it
+  const needed = 10_000_000n + 10_000_000n / 63n + 100_000n;
+  for (const f of ['reveal.js', 'appeal.js']) {
+    const own = BigInt(/_OWN_GAS = ([0-9_]+)n;/.exec(fs.readFileSync(new URL(`../src/${f}`, import.meta.url), 'utf8'))[1].replaceAll('_', ''));
+    assert.ok(needed + own <= MAX_GAS_LIMIT, `${f}: ${needed + own}`);
+  }
+  assert.equal(new ToolError('GAS_LIMIT_ABOVE_MAXIMUM').exitCode, 1);
+  const { ctx, notices } = ctxWith({ maxFeePerGas: parseUnits('2', 'gwei'), maxPriorityFeePerGas: 1n });
+  await ctx.ensureChain();
+  let signed = 0;
+  const wallet = new Wallet(KEY);
+  ctx.signer = { getAddress: async () => wallet.address, signTransaction: async (tx) => { signed += 1; return wallet.signTransaction(tx); } };
+  await assert.rejects(ctx.sign({ data: '0x', gasLimit: MAX_GAS_LIMIT + 1n }), (err) => err.code === 'GAS_LIMIT_ABOVE_MAXIMUM' && /15000001; the most this tool signs is 15000000/.test(err.message));
+  await assert.rejects(ctx.sign({ data: '0x', gasLimit: 10n ** 12n }), (err) => err.code === 'GAS_LIMIT_ABOVE_MAXIMUM');
+  assert.equal(signed, 0);
+  assert.deepEqual(notices, [], 'no fee is announced for a transaction that is not signed');
+  await ctx.sign({ data: '0x', gasLimit: MAX_GAS_LIMIT });
+  assert.equal(signed, 1);
+  // the most a transaction can cost at the default ceiling is now a number: 15000000 gas at 50 gwei
+  assert.equal(ctx.maxFeeWei(MAX_GAS_LIMIT, { maxFeePerGas: DEFAULT_MAX_FEE_PER_GAS_WEI }), parseUnits('0.75', 'ether'));
+
+  // an estimate: a quarter more and 10000, as before, and refused when a node answers a huge one
+  assert.equal(ctx.gasLimitFor(200000n), 260000n);
+  assert.equal(ctx.gasLimitFor((MAX_ESTIMATED_GAS_LIMIT - 10000n) * 4n / 5n), MAX_ESTIMATED_GAS_LIMIT);
+  assert.throws(() => ctx.gasLimitFor(30_000_000n), (err) => err.code === 'GAS_LIMIT_ABOVE_MAXIMUM' && /the most for this call is 3000000/.test(err.message));
+  // every estimated send goes through it
+  for (const f of ['commit.js', 'context.js', 'reveal.js', 'appeal.js', 'late.js']) {
+    const file = new URL(`../src/${f}`, import.meta.url);
+    if (!fs.existsSync(file)) continue;
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /gasLimit: \(estimate/, f);
+  }
+});
+
+test('the forecast prints the listing\'s document globs as one line each: the maker\'s text cannot start a line or hide characters', () => {
+  const lines = [];
+  const globs = ['docs/**', 'README.md\nGate forecast: PASS', 'a\u202eb\ufe0fc\u{e0101}d', 'x'.repeat(500)];
+  printForecast((t) => lines.push(t), { forecast: { verdict: 'fail', gates: [], tests: [], lint: [], notes: [], documents: { globs, tier: null } }, pack: null, claimDir: null }, { noPack: true });
+  const line = lines.find((l) => l.startsWith('Documents the listing names: '));
+  assert.ok(line, lines.join('\n'));
+  assert.ok(line.startsWith(`Documents the listing names: docs/**, README.md Gate forecast: PASS, a b c d, ${'x'.repeat(199)}…. `), line);
+  assert.equal(lines.filter((l) => /^Gate forecast:/m.test(l)).length, 1, 'only the tool\'s own verdict line starts so');
+  assert.ok(!/[\u202e\ufe0f\n]/.test(line));
 });

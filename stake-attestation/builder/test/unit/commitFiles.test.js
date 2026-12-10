@@ -153,3 +153,27 @@ test('review 2026-12-09: submodules are fetched up to a count and a byte budget;
   assert.ok(tiny.skipped.some((s) => /passed the size the builder reads/.test(s.detail)), JSON.stringify(tiny.skipped));
   assert.ok(tiny.skipped.some((s) => /fetches passed 64 bytes/.test(s.detail)), JSON.stringify(tiny.skipped));
 });
+
+// Second review 2026-12-09: with redirects no longer followed, a submodule whose URL is an old name of a renamed
+// repository failed its fetch, and that ended the whole build with an error "to be retried", on every try.
+test('a submodule whose fetch fails is left out with its reason; the build goes on, and the listed repository\'s own fetch stays strict', async () => {
+  const r = repos();
+  // the mirror stands in for a remote that refuses the fetch, as a host's 301 for a renamed repository does: a path with no repository
+  const nowhere = path.join(r.root, 'no-such-repo.git');
+  const mirrors = { ...r.mirrors, 'https://github.com/acme/ssh.git': nowhere };
+  const { entries, skipped } = await commitTree({ gitDir: await fetched(r), repo: 'https://github.com/acme/vault', baseCommit: r.baseCommit, mirrorFor: (u) => mirrors[u] ?? null, workDir: r.root, timeoutMs: 60000 });
+  assert.ok(entries.some((e) => e.path === 'src/Vault.sol'));
+  assert.ok(entries.some((e) => e.path === 'lib/dep/src/Lib.sol'), 'the other submodules are fetched');
+  assert.ok(!entries.some((e) => e.path.startsWith('lib/ssh/')), 'the unfetchable one is an empty directory');
+  assert.deepEqual(skipped.map((s) => s.path).sort(), ['lib/gone', 'lib/local', 'lib/ssh']);
+  const detail = skipped.find((s) => s.path === 'lib/ssh').detail;
+  assert.match(detail, /^https:\/\/github\.com\/acme\/ssh\.git could not be fetched/);
+  assert.match(detail, /follows no redirect, so a URL that is an old name of a renamed or moved repository is not fetched/);
+  assert.ok(!/\n/.test(detail));
+  // the top-level repository: still an error, not a tree with nothing in it
+  await assert.rejects(
+    fetchListedCommit({ repo: 'https://github.com/acme/vault', baseCommit: r.baseCommit, mirror: nowhere, dir: path.join(r.root, 'top.git'), timeoutMs: 60000 }),
+    (err) => err.name === 'BuilderError' && err.code === 'REPO_FETCH_FAILED',
+  );
+  fs.rmSync(r.root, { recursive: true, force: true });
+});

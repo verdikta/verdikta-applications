@@ -36,7 +36,7 @@
 // for field. A held listing is no feed entry (feed.js), its labels never say live, and the badge says it is on hold.
 import { JsonRpcProvider, Network } from 'ethers';
 
-import { stakeAttestation } from '../chain/abi.js';
+import { outcomeRank, stakeAttestation } from '../chain/abi.js';
 import { outputJson } from '../chain/codec.js';
 import { readerAt } from '../chain/read.js';
 import { notCountedReason } from '../control/counting.js';
@@ -60,6 +60,7 @@ import { feedEvents, listingOf, project, publicEvent } from './projection.js';
 import { sameRepository, stateReader, withCounted } from './sameRepository.js';
 import { StateStore } from './store.js';
 
+const DUPLICATE = outcomeRank('DUPLICATE');
 const DAY = 86400;
 const CACHE_ENTRIES = 256;
 const EVENTS_MAX = 1000;
@@ -459,6 +460,13 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
         const globs = state.archives[known.get(id)?.listingCid]?.documents;
         return [id, Array.isArray(globs) ? globs : null];
       })),
+      // second review 2026-12-09: how many known issues each counted listing has, from its listing archive's signed
+      // terms, which are the chain's for a listing that counts (counting.js: the chain's knownIssueIds are compared
+      // with them); null while that is not at hand
+      knownIssueCount: Object.fromEntries([...counted].map((id) => {
+        const ids = state.archives[known.get(id)?.listingCid]?.terms?.knownIssueIds;
+        return [id, Array.isArray(ids) ? ids.length : null];
+      })),
       notCounted: {
         listings: apart.map((l) => {
           const id = String(l.listingId);
@@ -471,6 +479,15 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
       },
     };
     out.badge = badgeFor(out);
+    // Beside the badge's state, of the listing it shows: its settled DUPLICATE claims (late ones included; the
+    // record's own counts) and its known issues. Neither is drawn on the badge; both say what "no finding" leaves out.
+    const shown = out.badge.listingId === null ? null : rec.listings.find((l) => String(l.listingId) === String(out.badge.listingId));
+    const count = (v) => (v === undefined || v === null ? 0 : Number(v));
+    out.badge = {
+      ...out.badge,
+      duplicates: shown?.history ? count(shown.history.outcomes?.[DUPLICATE]) + count(shown.history.lateOutcomes?.[DUPLICATE]) : null,
+      knownIssueCount: shown ? out.knownIssueCount[String(shown.listingId)] ?? null : null,
+    };
     return out;
   }
 

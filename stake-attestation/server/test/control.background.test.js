@@ -255,6 +255,14 @@ test('the check\'s process is stopped at its time limit, even one ignoring SIGTE
   }
 });
 
+// Second review 2026-12-09: the listing flow's shorter limit passing read as a git host that failed.
+test('a caller\'s shorter limit passing has its own code; the check\'s own limit stays REPO_UNAVAILABLE, marked as a timeout', async () => {
+  const dir = tmpDir('sa-control-');
+  await assert.rejects(checker(dir, 'hang', { graceMs: 100, timeoutMs: 60000 })({ ...ARGS, timeoutMs: 200 }), (err) => err.code === 'REPO_CHECK_TIMEOUT' && err.timedOut === true);
+  await assert.rejects(checker(dir, 'hang', { graceMs: 100 })(ARGS), (err) => err.code === 'REPO_UNAVAILABLE' && err.timedOut === true);
+  await assert.rejects(checker(dir, 'fails', { timeoutMs: 20000 })(ARGS), (err) => err.code === 'REPO_UNAVAILABLE' && err.timedOut === undefined);
+});
+
 test('what the process prints must be an answer about this commit', async () => {
   const dir = tmpDir('sa-control-');
   for (const mode of ['not-json', 'wrong-shape', 'other-commit', 'fails']) {

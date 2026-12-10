@@ -172,6 +172,19 @@ test('a verified file in a submodule the builder could not authenticate stops th
   assert.deepEqual(result.issues.map((i) => [i.code, i.path]), [['SOURCE_SUBMODULE_UNVERIFIABLE', 'src/Vault.sol']]);
 });
 
+// Second review 2026-12-09: a submodule whose fetch failed (a redirect is not followed) is left out by commitTree, not
+// an error; that accepts nothing, because a contract whose sources are under it is refused here, with the reason.
+test('a verified file in a submodule that could not be fetched stops the listing and says why; one the contract does not use is a warning', async () => {
+  const why = 'https://github.com/acme/old-name.git could not be fetched; the builder follows no redirect, so a URL that is an old name of a renamed or moved repository is not fetched';
+  const inside = await check(MATCH, { b: builder({ files: { 'src/Vault.sol': VAULT_SOL }, skipped: [{ path: 'src', detail: why }] }) });
+  assert.equal(inside.result.ok, false);
+  assert.deepEqual(inside.result.issues.map((i) => i.code), ['SOURCE_SUBMODULE_UNVERIFIABLE']);
+  assert.ok(inside.result.issues[0].detail.includes(why));
+  const beside = await check(MATCH, { b: builder({ skipped: [{ path: 'lib/unused', detail: why }] }) });
+  assert.equal(beside.result.ok, true, JSON.stringify(beside.result.issues));
+  assert.deepEqual(beside.result.warnings.filter((w) => w.code === 'SUBMODULE_NOT_FETCHED').map((w) => w.path), ['lib/unused']);
+});
+
 test('compiler settings that differ from the verified ones stop the listing, even when this contract\'s code comes out the same', async () => {
   const runs = clone(ARTIFACT);
   runs.metadata.settings.optimizer = { enabled: true, runs: 1000 };

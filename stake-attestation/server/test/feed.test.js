@@ -138,6 +138,9 @@ describe('GET /api/feed', () => {
     assert.equal(entry.owedWei, '0');
     assert.equal(entry.valueAtRiskUsd, String(open.spec.stake.valueAtRiskUsd));
     assert.equal(entry.invited, false);
+    // second review 2026-12-09: how many known issues the chain holds for the listing
+    assert.equal(entry.knownIssueCount, onchain.knownIssueIds.length);
+    assert.equal(typeof entry.knownIssueCount, 'number');
     assert.equal(entry.listingCid, open.listingCid);
     assert.equal(entry.disputeCid, open.disputeCid);
     assert.equal(entry.disclosureKey, onchain.disclosureKey);

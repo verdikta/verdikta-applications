@@ -44,7 +44,7 @@ export function readCheckAnswer(stdout, { repo, commit }) {
  * @param {{ bin: string, workDir: string, mirrorDir: string|null, timeoutMs: number, maxBytes: number, graceMs?: number }} cfg
  * @param {{ env?: Record<string, string|undefined>, nodePath?: string, mirrorFor?: (url: string) => string|null }} [o]
  * @returns {(o: { repo: string, commit: string }) => Promise<{ reachable: boolean, ref: string|null, file: object|null }>}
- * @throws {RepositoryCheckError} REPO_UNAVAILABLE, REPO_TOO_LARGE
+ * @throws {RepositoryCheckError} REPO_UNAVAILABLE, REPO_TOO_LARGE, REPO_CHECK_TIMEOUT (a caller's shorter limit passed)
  */
 export function createRepositoryChecker(cfg, { env = process.env, nodePath = process.execPath, mirrorFor } = {}) {
   const mirrorOf = mirrorFor ?? ((url) => (cfg.mirrorDir ? mirrorPath(cfg.mirrorDir, url) : null));
@@ -52,6 +52,14 @@ export function createRepositoryChecker(cfg, { env = process.env, nodePath = pro
   // `timeoutMs`: a caller's shorter limit for this one check (the listing flow's proof check), never a longer one.
   return async ({ repo, commit, timeoutMs: asked }) => {
     const timeoutMs = Number.isFinite(asked) && asked > 0 ? Math.min(cfg.timeoutMs, asked) : cfg.timeoutMs;
+    // The time limit passing is told apart from a git host that failed (`timedOut`), and a caller's shorter limit has
+    // a code of its own: that limit is the caller's, and says nothing of the git host (second review 2026-12-09).
+    const timedOut = () => Object.assign(
+      timeoutMs < cfg.timeoutMs
+        ? new RepositoryCheckError('REPO_CHECK_TIMEOUT', `the check was stopped at the ${timeoutMs} ms it was given`)
+        : unavailable('the check was stopped at its time limit'),
+      { timedOut: true },
+    );
     const dir = fs.mkdtempSync(path.join(cfg.workDir, 'sa-control-'));
     try {
       const tmp = path.join(dir, 'tmp');
@@ -59,11 +67,12 @@ export function createRepositoryChecker(cfg, { env = process.env, nodePath = pro
       const mirror = mirrorOf(repo);
       const args = ['--repo', repo, '--commit', commit, '--timeout-ms', String(timeoutMs), '--max-bytes', String(cfg.maxBytes), ...(mirror ? ['--mirror', mirror] : [])];
       const r = await runStep({ nodePath, bin: cfg.bin, args, env: childEnv(env, [], tmp), timeoutMs: timeoutMs + graceMs, graceMs, cwd: dir });
-      if (r.interrupted) throw unavailable('the check was stopped at its time limit');
+      if (r.interrupted) throw timedOut();
       if (r.spawnError) throw unavailable('the check could not be started');
       if (r.code !== 0) {
         const code = /verdikta-control-check: ([A-Z][A-Z0-9_]{0,63})\b/.exec(r.stderr.toString('utf8'))?.[1];
         if (code === 'REPO_TOO_LARGE') throw new RepositoryCheckError('REPO_TOO_LARGE', 'the repository is over the size the site reads');
+        if (code === 'REPO_CHECK_TIMEOUT') throw timedOut(); // the check's own deadline, the same limit
         throw unavailable(`the check exited ${r.code}${code ? `: ${code}` : ''}`);
       }
       return readCheckAnswer(r.stdout.toString('utf8'), { repo, commit });

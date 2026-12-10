@@ -10,7 +10,8 @@ import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { FORBIDDEN_WORDS, findForbiddenWords } from '@verdikta/stake-attestation-shared';
-import { renderBadge } from '../src/record/badge.js';
+import { badgeDrawn, renderBadge } from '../src/record/badge.js';
+import { listingLabels } from '../src/record/labels.js';
 import { WordingError, assertWording } from '../src/wording.js';
 import { fakeBuilder } from './helpers/fixtures.js';
 import { startApi } from './helpers/http.js';
@@ -96,8 +97,18 @@ describe('GET /api/records/:hash/badge.svg', () => {
     assert.equal((await badge(api, L.successor.artifactHash)).message, `no finding at or above MEDIUM while staked · ${NO}`, 'the badge moved to the successor');
   });
 
-  test('the class is the listing\'s lowest class counted, and a finding below it does not end the statement', async () => {
-    assert.equal((await badge(api, L.high.artifactHash)).message, `no finding at or above HIGH while staked · ${NO}`);
+  test('the class is the listing\'s lowest class counted; a finding below it does not end the statement, and is counted beside it', async () => {
+    const b = await badge(api, L.high.artifactHash);
+    assert.equal(b.message, `no finding at or above HIGH while staked · 1 valid finding below HIGH · ${NO}`);
+    assert.match(b.svg, /fill="#b45309"/, 'the qualified colour, not the plain one');
+    const record = await (await api.get(`/api/records/${L.high.artifactHash}`)).json();
+    assert.equal(record.badge.state, 'qualified');
+    // beside the state: the shown listing's settled duplicates and its known issues
+    assert.equal(record.badge.duplicates, 0);
+    assert.equal(record.badge.knownIssueCount, record.knownIssueCount[String(L.high.listingId)]);
+    assert.equal(record.badge.knownIssueCount, (await ctx.sa.getListing(L.high.listingId)).knownIssueIds.length);
+    const plain = await (await api.get(`/api/records/${L.staked.artifactHash}`)).json();
+    assert.equal(plain.badge.state, 'live');
   });
 
   test('under-staked and invited qualify the statement', async () => {
@@ -189,6 +200,40 @@ describe('a stale record states no live stake', () => {
     } finally {
       site.close();
     }
+  });
+});
+
+// Second review 2026-12-09: listing a hash again, counting only a higher class, turned its badge from a count of
+// findings to the plain "no finding" state though the hash's record holds a valid finding.
+describe('a hash listed again counting a higher class', () => {
+  const ctxOf = { price: null, badgeFloorWei: '40000000000000000', underStakedRatioBps: 1000 };
+  const mk = (id, state, cls) => ({ listingId: id, state, lapsed: false, awards: ['1', '2', '3', '1000000000000000000'], lowestClassCounted: cls, valueAtRiskUsd: '0', invited: false });
+  const viewOf = (listings, findings, shown) => ({
+    record: { listings, findings },
+    labels: { listings: Object.fromEntries(listings.map((l) => [l.listingId, listingLabels(l, ctxOf)])) },
+    control: { [shown]: { proof: 'yes', statement: NO } },
+  });
+  const finding = { listingId: '1', outcome: 'HIGH' };
+
+  test('the record\'s finding below the new class keeps the badge from the plain state, and is counted in its message', () => {
+    // listing 1 (LOW counted) took a HIGH finding and was closed; the hash is listed again as 2, counting CRITICAL only
+    const { badge: b, lines } = badgeDrawn(viewOf([mk('1', 'Closed', 'LOW'), mk('2', 'Open', 'CRITICAL')], [finding], '2'));
+    assert.equal(b.listingId, '2');
+    assert.equal(b.state, 'qualified');
+    assert.equal(b.message, `no finding at or above CRITICAL while staked · 1 valid finding below CRITICAL · ${NO}`);
+    assert.deepEqual(lines, ['no finding at or above CRITICAL while staked · 1 valid finding below CRITICAL', NO]);
+    assert.doesNotThrow(() => renderBadge({ ...b, lines }));
+    const two = badgeDrawn(viewOf([mk('1', 'Closed', 'LOW'), mk('2', 'Open', 'CRITICAL')], [finding, { listingId: '1', outcome: 'LOW' }], '2')).badge;
+    assert.match(two.message, /· 2 valid findings below CRITICAL ·/);
+  });
+
+  test('while the first listing was live it read as a finding, and with no finding on the record the state is the plain one', () => {
+    const before = badgeDrawn(viewOf([mk('1', 'Open', 'LOW')], [finding], '1')).badge;
+    assert.equal(before.state, 'finding');
+    assert.equal(before.message, `1 valid finding at or above LOW · ${NO}`);
+    const clean = badgeDrawn(viewOf([mk('1', 'Closed', 'LOW'), mk('2', 'Open', 'CRITICAL')], [], '2')).badge;
+    assert.equal(clean.state, 'live');
+    assert.equal(clean.message, `no finding at or above CRITICAL while staked · ${NO}`);
   });
 });
 

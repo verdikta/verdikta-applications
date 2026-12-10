@@ -5,7 +5,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { ENDED_MAX_ATTEMPTS, FINAL_RETRY_MS, MAX_ATTEMPTS, refreshArchives } from '../src/site/archives.js';
+import { ENDED_MAX_ATTEMPTS, FINAL_RETRY_MS, MAX_ATTEMPTS, RETRY_RESERVED, refreshArchives } from '../src/site/archives.js';
 import { buildListingArchives } from '../src/listing/archives.js';
 import { rawCid } from '../src/pinning/cid.js';
 import { draftSpec, fakeBuilder } from './helpers/fixtures.js';
@@ -112,6 +112,110 @@ describe('the archive reader under junk listings (M16)', () => {
     for (let i = 0; i < ENDED_MAX_ATTEMPTS + 2; i += 1) { await run([{ listingCid: 'both', disputeCid: 'both', closed: true }, { listingCid: 'both', disputeCid: 'both' }]); t += 7 * 24 * HOUR; }
     assert.equal(fetches, ENDED_MAX_ATTEMPTS + 2);
     assert.equal(store.state.archives.both.gaveUp, undefined);
+  });
+});
+
+// Second review 2026-12-09: "given up" was honoured for good, and never-tried CIDs took every read of every run.
+describe('a given-up CID that a live listing names again, and retries under a stream of new listings', () => {
+  const cidOf = (n) => `bafkrei${String(n).padStart(52, 'a')}`;
+
+  test('a listing closed while its gateway failed, then listed again with the same CIDs, is read', async () => {
+    let t = 0;
+    let up = false;
+    let fetches = 0;
+    const store = newStore();
+    const fetchArchive = async () => { fetches += 1; if (!up) throw new Error('gateway 504'); return Buffer.from('not a zip'); };
+    const [X, D] = [cidOf(1), cidOf(2)];
+    const run = (listings) => refreshArchives({ fetchArchive, store, listings, now: () => t, maxBytes: 1 << 23, retryMs: 30000, logger: quiet });
+    const closed = [{ listingCid: X, disputeCid: D, closed: true }];
+    for (let i = 0; i < 10; i += 1) { await run(closed); t += 15 * 60_000; }
+    assert.equal(store.state.archives[X].gaveUp, true);
+    assert.equal(store.state.archives[D].gaveUp, true);
+    assert.equal(fetches, 2 * ENDED_MAX_ATTEMPTS);
+
+    // still down when the same CIDs are listed again: the count starts again, with a retry time, not given up
+    await run([...closed, { listingCid: X, disputeCid: D }]);
+    assert.equal(fetches, 2 * ENDED_MAX_ATTEMPTS + 2, 'both are read in the next run');
+    assert.deepEqual(store.state.archives[X], { ok: false, error: 'ARCHIVE_UNAVAILABLE', attempts: 1, retryAt: t + 30000 });
+    // the gateway recovers: the bytes are read and, hashing to nothing checkable here, answered for what they are
+    up = true;
+    t = store.state.archives[X].retryAt;
+    await run([...closed, { listingCid: X, disputeCid: D }]);
+    assert.notEqual(store.state.archives[X].error, 'ARCHIVE_UNAVAILABLE');
+    assert.equal(store.state.archives[X].gaveUp, undefined);
+  });
+
+  test('a stranger\'s closed listing naming a maker\'s CIDs during gateway trouble does not keep the maker\'s unread', async () => {
+    let t = 0;
+    let up = false;
+    const read = [];
+    const store = newStore();
+    const fetchArchive = async (cid) => { if (!up) throw new Error('timed out'); read.push(cid); return Buffer.from('zip'); };
+    const [X, D] = [cidOf(3), cidOf(4)];
+    const run = (listings) => refreshArchives({ fetchArchive, store, listings, now: () => t, maxBytes: 1 << 23, retryMs: 30000, logger: quiet });
+    const strangers = [{ listingCid: X, disputeCid: D, closed: true }];
+    for (let i = 0; i < 40 && !store.state.archives[X]?.gaveUp; i += 1) { await run(strangers); t += 15_000; }
+    assert.equal(store.state.archives[X].gaveUp, true);
+    up = true;
+    await run(strangers);
+    assert.deepEqual(read, [], 'given up while no live listing names it');
+    // the maker funds: its listing is live and names the same CIDs
+    await run([...strangers, { listingCid: X, disputeCid: D }]);
+    assert.deepEqual(read, [X, D]);
+    assert.equal(store.state.archives[X].gaveUp, undefined);
+  });
+
+  test('a given-up CID named again goes with the never-tried ones, ahead of retries', async () => {
+    const order = [];
+    const store = newStore({
+      back: { ok: false, error: 'ARCHIVE_UNAVAILABLE', attempts: 3, gaveUp: true },
+      retry: { ok: false, error: 'ARCHIVE_UNAVAILABLE', attempts: 1, retryAt: 0 },
+    });
+    await refreshArchives({ fetchArchive: async (cid) => { order.push(cid); throw new Error('down'); }, store, listings: [{ listingCid: 'retry', disputeCid: 'retry' }, { listingCid: 'back', disputeCid: 'back' }], now: () => 1000, maxBytes: 1 << 20, retryMs: 1000, logger: quiet });
+    assert.deepEqual(order, ['back', 'retry']);
+    assert.equal(store.state.archives.back.attempts, 1);
+  });
+
+  test('new listings every run do not starve a retry: part of each run is the retries\'', async () => {
+    let t = 0;
+    let n = 100;
+    let honestTries = 0;
+    const store = newStore();
+    const [H, HD] = [cidOf(9), cidOf(8)];
+    const fetchArchive = async (c) => {
+      if (c === H || c === HD) { honestTries += 1; if (t < 60_000) throw new Error('not propagated yet'); return Buffer.from('zip'); }
+      throw new Error('timed out');
+    };
+    const listings = [{ listingCid: H, disputeCid: HD }];
+    const run = () => refreshArchives({ fetchArchive, store, listings, now: () => t, maxBytes: 1 << 23, retryMs: 30000, logger: quiet });
+    await run(); // its first read fails: the pin has not spread yet
+    assert.equal(store.state.archives[H].error, 'ARCHIVE_UNAVAILABLE');
+    // four junk listings (eight new CIDs) opened and closed before every poll, for five minutes
+    for (let i = 0; i < 20; i += 1) {
+      for (let k = 0; k < 4; k += 1) listings.push({ listingCid: cidOf(n++), disputeCid: cidOf(n++), closed: true });
+      await run();
+      t += 15_000;
+    }
+    assert.notEqual(store.state.archives[H].error, 'ARCHIVE_UNAVAILABLE', 'the honest listing was read again under the stream');
+    assert.notEqual(store.state.archives[HD].error, 'ARCHIVE_UNAVAILABLE');
+    assert.ok(honestTries >= 4 && honestTries <= 8, `honest fetches: ${honestTries}`);
+  });
+
+  test('a run of eight: RETRY_RESERVED retries with never-tried CIDs waiting, and either side takes what the other leaves', async () => {
+    const mk = (retries, fresh) => {
+      const archives = Object.fromEntries(Array.from({ length: retries }, (_, i) => [`retry${i}`, { ok: false, error: 'ARCHIVE_UNAVAILABLE', attempts: 1, retryAt: i }]));
+      const names = [...Object.keys(archives), ...Array.from({ length: fresh }, (_, i) => `fresh${i}`)];
+      return { store: newStore(archives), listings: names.map((c) => ({ listingCid: c, disputeCid: c })) };
+    };
+    const orderOf = async ({ store, listings }) => {
+      const order = [];
+      await refreshArchives({ fetchArchive: async (cid) => { order.push(cid); throw new Error('down'); }, store, listings, now: () => 1000, maxBytes: 1 << 20, retryMs: 1000, logger: quiet });
+      return order;
+    };
+    assert.equal(RETRY_RESERVED, 4);
+    assert.deepEqual(await orderOf(mk(20, 20)), ['fresh0', 'fresh1', 'fresh2', 'fresh3', 'retry0', 'retry1', 'retry2', 'retry3']);
+    assert.deepEqual(await orderOf(mk(2, 20)), ['fresh0', 'fresh1', 'fresh2', 'fresh3', 'fresh4', 'fresh5', 'retry0', 'retry1']);
+    assert.deepEqual(await orderOf(mk(0, 20)), Array.from({ length: 8 }, (_, i) => `fresh${i}`));
   });
 });
 

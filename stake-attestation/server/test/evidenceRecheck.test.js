@@ -38,11 +38,51 @@ test('an unchecked `other` is used at once, read again after a backoff, and repl
   s.clock.t = 1000;
   await s.run();
   assert.equal(s.store.state.evidence[UNCHECKED].says, 'integrity');
-  assert.equal(s.store.state.evidence[UNCHECKED].nextAt, undefined, 'an integrity reading is not read again');
   assert.equal(s.failed(), 1, 'the failure a wrong gateway answer hid is counted');
-  s.clock.t += 10 ** 9;
+  // second review 2026-12-09: it is confirmed as an `other` is, by the same number of reads, and then final
+  assert.equal(s.store.state.evidence[UNCHECKED].confirmations, 1);
+  assert.notEqual(s.store.state.evidence[UNCHECKED].nextAt, undefined, 'an unchecked integrity reading is read again too');
+  for (let i = 0; i < UNCHECKED_CONFIRMATIONS + 3; i += 1) { s.clock.t += 10 ** 9; await s.run(); }
+  assert.equal(s.asked.length, 1 + UNCHECKED_CONFIRMATIONS);
+  assert.equal(s.store.state.evidence[UNCHECKED].confirmations, UNCHECKED_CONFIRMATIONS);
+  assert.equal(s.store.state.evidence[UNCHECKED].nextAt, undefined);
+  assert.equal(s.failed(), 1);
+});
+
+// Second review 2026-12-09: an `integrity` reading under an unverifiable CID was final at once, so one wrong gateway
+// answer marked a plain DUPLICATE as a failed integrity check for good.
+test('an unchecked `integrity` is used at once, read again, and replaced when the upload then reads as a plain duplicate', async () => {
+  const s = setup(UNCHECKED);
+  s.set(integrityUpload()); // the wrong answer: some other claim's upload
   await s.run();
-  assert.equal(s.asked.length, 2);
+  const first = s.store.state.evidence[UNCHECKED];
+  assert.equal(first.says, 'integrity');
+  assert.equal(first.confirmations, 1);
+  assert.equal(first.nextAt, 1000);
+  assert.equal(s.failed(), 1);
+  s.set(juryUpload());
+  s.clock.t = 1000;
+  await s.run();
+  assert.equal(s.store.state.evidence[UNCHECKED].says, 'other');
+  assert.equal(s.failed(), 0, 'the wrong answer does not stand');
+  for (let i = 0; i < UNCHECKED_CONFIRMATIONS + 3; i += 1) { s.clock.t += 10 ** 9; await s.run(); }
+  assert.equal(s.store.state.evidence[UNCHECKED].says, 'other');
+  assert.equal(s.store.state.evidence[UNCHECKED].nextAt, undefined);
+  assert.equal(s.asked.length, 1 + UNCHECKED_CONFIRMATIONS);
+
+  // an integrity reading stored as final by the earlier code is read again; under a raw sha2-256 CID it is final at once
+  const old = setup(UNCHECKED, { [UNCHECKED]: { says: 'integrity', checks: ['x'] } });
+  old.set(juryUpload());
+  await old.run();
+  assert.equal(old.store.state.evidence[UNCHECKED].says, 'other');
+  const c = setup(CHECKED);
+  c.set(integrityUpload());
+  await c.run();
+  c.clock.t += 10 ** 9;
+  await c.run();
+  assert.equal(c.asked.length, 1);
+  assert.equal(c.store.state.evidence[CHECKED].says, 'integrity');
+  assert.equal(c.store.state.evidence[CHECKED].nextAt, undefined);
 });
 
 test('the same unchecked answer read the set number of times is final; reads that fail keep it and are bounded', async () => {

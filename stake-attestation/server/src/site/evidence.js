@@ -9,11 +9,11 @@
 // A read that fails is "could not read": a gateway down, a file over the cap, or an answer with no
 // justification in it (a gateway's error can answer 200, as a page or as JSON). It is tried again with a
 // backoff, counted from the failure, up to a cap, and until then the claim is a plain DUPLICATE, never an
-// integrity failure. An upload with a justification is read, and final: it either has an integrity block
+// integrity failure. An upload with a justification is read, and final (under a CID that names its bytes' hash): it either has an integrity block
 // in the writer's form or says `other`, with the settlement and the known checks its block states, so
 // arbiters that differ can be told from arbiters that agree. A gateway's bytes are checked against the CID only when it names
-// their hash (createGatewayFetcher): a dag-pb CID's aren't, so an `other` under one is read again a few times before
-// it is final (UNCHECKED_CONFIRMATIONS below).
+// their hash (createGatewayFetcher): a dag-pb CID's aren't, so an answer under one, `other` or `integrity`, is read
+// again a few times before it is final (UNCHECKED_CONFIRMATIONS below).
 import { MAX_JUSTIFICATION_UPLOAD_BYTES, integrityFailureOf, justificationCidsOf, readExecutionEvidence } from '@verdikta/stake-attestation-shared';
 
 import { codeReview } from '../common.js';
@@ -30,10 +30,15 @@ const RETRY_MAX_MS = 6 * 3600_000;
  * `justification` in it) would hide an integrity failure for good. Such an answer is used at once, and read again
  * with a backoff until it has been read the same UNCHECKED_CONFIRMATIONS times, or UNCHECKED_MAX_REREADS reads have
  * failed or differed. An answer under a raw sha2-256 CID is final at once: the fetcher checked its bytes.
+ *
+ * Second review 2026-12-09: the same holds in the other direction. An `integrity` reading under such a CID was final
+ * at once, so one wrong answer (any file whose `justification` carries an integrity block) marked a plain DUPLICATE
+ * as a failed integrity check for good. Both readings now need the same confirmation; neither direction is more
+ * to be believed from bytes nobody checked. One stored as final before is read again, within the same bounds.
  */
 export const UNCHECKED_CONFIRMATIONS = 3;
 export const UNCHECKED_MAX_REREADS = 6;
-const unconfirmed = (reading, cid) => reading?.says === 'other' && !isRawSha256Cid(cid)
+const unconfirmed = (reading, cid) => Boolean(reading?.says) && !isRawSha256Cid(cid)
   && (reading.confirmations ?? 1) < UNCHECKED_CONFIRMATIONS && (reading.rereads ?? 0) < UNCHECKED_MAX_REREADS;
 const sameReading = (a, b) => a.says === b.says && (a.settlement ?? null) === (b.settlement ?? null) && String(a.checks) === String(b.checks);
 
@@ -100,7 +105,7 @@ export async function refreshEvidence({ fetchJustification, store, claims, now, 
     if (!store.locked) return; // the site closed while this read ran
     const backoff = (n) => Math.min(RETRY_MAX_MS, retryMs * 2 ** (n - 1));
     if (before?.says) {
-      // A read again of an `other` that could not be checked against its CID. The same answer again confirms it; a
+      // A read again of an answer (`other` or `integrity`) that could not be checked against its CID. The same answer again confirms it; a
       // different one replaces it and is confirmed in its turn; a read that fails leaves the stored answer as it was.
       // Both are bounded, so one CID costs at most a fixed number of fetches.
       if (reading && sameReading(reading, before)) {

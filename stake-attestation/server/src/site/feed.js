@@ -16,6 +16,9 @@
 // behind, and a hunter had no way to see them before paying. Every claim in an entry's queue is one of pendingClaims:
 // no entry has ever taken a late claim (below).
 //
+// Second review 2026-12-09 adds knownIssueCount, and changes none: how many known issues the chain holds for the
+// listing. The ids are digests; the issues themselves are in the listing archive.
+//
 // The maker's hold (node P40; owner, 2026-11-23; StakeAttestation.hold). A held listing stays Open or Depleted for its
 // pending claims, takes no commit and takes late claims instead (acceptsCommits, acceptsLateClaims), so it is not an
 // entry, as a lapsed one is not: the projection's heldAt says so, from the indexed Held event, at the answer's block.
@@ -83,6 +86,9 @@ export async function buildFeed({ read, projection, block, archives, labels, dis
       owedWei: onchain.owedWei,
       valueAtRiskUsd: onchain.valueAtRiskUsd,
       invited,
+      // how many known issues the chain holds for the listing (knownIssueIds, fixed at list()): a claim whose root
+      // cause is one of them settles DUPLICATE, so a hunter sees there are some before reading the archive
+      knownIssueCount: onchain.knownIssueIds.length,
       labels: listingLabels(asRecord, labels),
       listingCid: onchain.listingCid,
       disputeCid: onchain.disputeCid,

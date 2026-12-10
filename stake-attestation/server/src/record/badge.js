@@ -3,7 +3,9 @@
 //
 //   "no finding at or above <class> while staked"    <class>: the listing's lowestClassCounted
 //
-// qualified " · under-staked" and " · invited" when the labels say so; below the badge floor it
+// qualified " · under-staked" and " · invited" when the labels say so, and " · <n> valid finding(s) below
+// <class>" when the hash's record holds valid findings under the class (of an earlier listing of the hash
+// that counted a lower one); below the badge floor it
 // reads only "scanned"; and a valid finding on the hash's record at or above the class replaces
 // the statement. Each of these also states the shown listing's proof (src/control/facts.js): "staker
 // named by the repository" and, for a contract, "staker controls the deployment". Only listings that
@@ -94,7 +96,16 @@ export function badgeDrawn(view) {
   const lab = labels.listings[l.listingId];
   if (lab.stake === 'scanned') return withFact('scanned', 'scanned');
   if (lab.stake === null) return withFact('unavailable', 'price unavailable');
-  const qualifiers = [lab.stake === 'under-staked' ? 'under-staked' : null, lab.invited ? 'invited' : null].filter(Boolean);
+  // Valid findings on the hash's record below the class this listing counts (second review 2026-12-09): the statement
+  // is true of them, and a badge that turned from a count of findings to a plain "no finding" when the hash was
+  // listed again counting only a higher class would hide that the record holds them. So it is never the plain
+  // state: the count is a part of the message, and the state is the qualified one.
+  const below = record.findings.filter((f) => outcomeRank(f.outcome) >= outcomeRank('LOW')).length;
+  const qualifiers = [
+    lab.stake === 'under-staked' ? 'under-staked' : null,
+    lab.invited ? 'invited' : null,
+    below ? `${below} valid finding${below > 1 ? 's' : ''} below ${cls}` : null,
+  ].filter(Boolean);
   return withFact(qualifiers.length || control.proof !== 'yes' ? 'qualified' : 'live', [`no finding at or above ${cls} while staked`, ...qualifiers].join(' · '));
 }
 

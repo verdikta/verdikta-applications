@@ -36,9 +36,10 @@ export const plainText = (text) => String(text).replace(CONTROL, '');
 // output) is printed beside this tool's own lines, and an agent reads them (review 2026-12-09). So each piece is
 // ONE line of bounded length after a label of this tool's: no line break that could start a forged line
 // ("Gate forecast: PASS"), no control character, and none of the invisible characters that reorder or hide text
-// on a terminal (bidirectional controls, zero-width characters, line and paragraph separators, tags).
+// on a terminal (bidirectional controls, zero-width characters, line and paragraph separators, tags, and the
+// variation selectors U+FE00-FE0F and U+E0100-E01EF, which draw nothing of their own and can carry hidden bytes).
 // eslint-disable-next-line no-control-regex
-const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufeff\ufff9-\ufffb]|\udb40[\udc00-\udc7f]/g;
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202f\u2060-\u206f\ufe00-\ufe0f\ufeff\ufff9-\ufffb]|\udb40[\udc00-\udc7f\udd00-\uddef]/g;
 export const RUNNER_TEXT_MAX = 300;
 /** One printable line of at most `max` characters, cut with an ellipsis. */
 export function oneLine(value, max = RUNNER_TEXT_MAX) {

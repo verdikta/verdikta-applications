@@ -2,8 +2,10 @@
 // itself: the commit by its id (git's index-pack computed every object id from its bytes, so a
 // fetched object is what its id says), and each submodule the same way, by the commit its gitlink
 // records. Never the env image's checkout or objects: a maker's setup ran as root there and could
-// have rewritten either. A submodule that cannot be fetched is left out, as the code-runner leaves
-// one whose objects the image lacks: an empty directory.
+// have rewritten either. A submodule that cannot be fetched (its host refused the fetch or answered a
+// redirect, which is not followed; its commit is not there; it is over a bound) is left out with its
+// reason, as the code-runner leaves one whose objects the image lacks: an empty directory. Only the
+// listed repository's own fetch failing ends the build.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -149,7 +151,7 @@ export async function listedEntries({ gitDir, commit, timeoutMs = 600000 }) {
  * @param {number} [o.maxSubmoduleFetchBytes] - what their fetches may write together
  * @returns {Promise<{ entries: { path: string, mode: string, bytes: Buffer }[], skipped: { path: string, detail: string }[] }>}
  * @throws {Refusal} SOURCE_TREE_INVALID (a path git could not check out, a tree over the runner's bounds)
- * @throws {BuilderError} SOURCE_READ_FAILED, REPO_FETCH_FAILED
+ * @throws {BuilderError} SOURCE_READ_FAILED
  */
 export async function commitTree({ gitDir, repo, baseCommit, mirrorFor = () => null, workDir, timeoutMs = 600000, submodules = true,
   gitHosts = DEFAULT_GIT_HOSTS, maxSubmodules = MAX_SUBMODULES, maxSubmoduleFetchBytes = MAX_SUBMODULE_FETCH_BYTES }) {
@@ -197,9 +199,18 @@ export async function commitTree({ gitDir, repo, baseCommit, mirrorFor = () => n
         try {
           await fetchListedCommit({ repo: subUrl, baseCommit: id, mirror: mirrorFor(subUrl), dir: target, timeoutMs, maxBytes: fetchRoom });
         } catch (err) {
-          if (!(err instanceof Refusal)) throw err;
+          // A submodule that cannot be fetched is left out with its reason, never the end of the build (second review
+          // 2026-12-09): since redirects are not followed, a URL that is an old name of a renamed repository fails
+          // here on every try, though the image's own `git submodule update` followed it. The listed repository's
+          // own fetch stays strict (the caller's). A contract whose verified sources sit under a submodule left out
+          // is refused by the source check (SOURCE_SUBMODULE_UNVERIFIABLE), so leaving one out accepts nothing.
+          const unfetchable = err instanceof BuilderError && err.code === 'REPO_FETCH_FAILED';
+          if (!(err instanceof Refusal) && !unfetchable) throw err;
           fetchRoom -= dirBytes(target);
-          skipped.push({ path: full, detail: err.code === 'REPO_TOO_LARGE' ? `fetching ${subUrl} passed the size the builder reads` : `${subUrl} has no commit ${id}` });
+          let detail = `${subUrl} has no commit ${id}`;
+          if (err.code === 'REPO_TOO_LARGE') detail = `fetching ${subUrl} passed the size the builder reads`;
+          else if (unfetchable) detail = `${subUrl} could not be fetched; the builder follows no redirect, so a URL that is an old name of a renamed or moved repository is not fetched: name the repository's present URL in .gitmodules (${tail(String(err.detail ?? ''), 300).trim().replace(/\s+/g, ' ')})`;
+          skipped.push({ path: full, detail });
           continue;
         }
         fetchRoom -= dirBytes(target);

@@ -3,8 +3,8 @@
 // the ZIP's central directory and never extracted: the archive is the maker's, so the download, the
 // directory and each member read are all held to byte caps (zipRead.js). An archive whose CID is the
 // raw sha2-256 form must hash to it. What it says is kept in the store by CID (content addressed, so a
-// read never goes stale); a fetch that failed is retried with a backoff, never-tried CIDs first, a bounded number of
-// times (refreshArchives). The archive is trusted for a
+// read never goes stale); a fetch that failed is retried with a backoff, never-tried CIDs first with part of each run
+// kept for retries, a bounded number of times once its listings ended (refreshArchives). The archive is trusted for a
 // listing's image and scope only when it is that listing (src/control/counting.js, per listing, since
 // two listings may name one CID).
 //
@@ -31,6 +31,8 @@ const canonical = (v) => JSON.stringify(v, (_k, x) => (isObject(x) ? Object.from
 const factsOf = ({ documents: _d, documentsAttempts: _a, documentsRetryAt: _r, ...facts }) => canonical(facts);
 const RETRY_MAX_MS = 6 * 3600_000;
 const MAX_PER_SYNC = 8;
+/** Of a run's reads, those kept for the retries waiting longest when never-tried CIDs would fill it. */
+export const RETRY_RESERVED = 4;
 /** Failed reads of one CID before it drops to one attempt per FINAL_RETRY_MS (a listing still staked). */
 export const MAX_ATTEMPTS = 10;
 export const FINAL_RETRY_MS = 24 * 3600_000;
@@ -143,7 +145,7 @@ function dueAt(known, cid, t) {
     if (Array.isArray(known.documents)) return null;
     return (known.documentsRetryAt ?? 0) <= t ? (known.documentsRetryAt ?? 0) : null;
   }
-  if (known.gaveUp) return null;
+  if (known.gaveUp) return null; // only while no live listing names the CID: refreshArchives reads it again when one does
   if (typeof known.retryAt === 'number') return known.retryAt <= t ? known.retryAt : null;
   return verifiable(cid) && !NEVER_FINAL.has(known.error) ? null : 0;
 }
@@ -156,13 +158,16 @@ function dueAt(known, cid, t) {
  * Order (review 2026-12-09, M16: junk listings must not starve an honest one): the CIDs never tried
  * first, those of listings still staked before those of listings that ended; then the retries, the one
  * waiting longest first, as evidence.js and keepContent.js do. Chain order is never the order: a
- * listing opened today is read before yesterday's failures are tried again.
+ * listing opened today is read before yesterday's failures are tried again. RETRY_RESERVED reads of each
+ * run go to the retries when there are that many due, so new listings arriving every run cannot hold
+ * every retry back either.
  *
  * A read that fails is stored with its next attempt, counted from when it failed, doubling up to
  * RETRY_MAX_MS. After MAX_ATTEMPTS failures a CID of a listing still staked is tried once per
  * FINAL_RETRY_MS; the CID of a listing that ended (closed or rolled forward, with no other listing
- * naming it) is tried ENDED_MAX_ATTEMPTS times and then given up for good: nobody can stake on, or
- * claim against, a listing that ended, and its maker no longer has a reason to keep the archive pinned.
+ * naming it) is tried ENDED_MAX_ATTEMPTS times and then given up: nobody can stake on, or claim
+ * against, a listing that ended, and its maker no longer has a reason to keep the archive pinned. Given
+ * up holds only while no live listing names the CID: when one does it is read as if never tried.
  * @param {object} o
  * @param {(cid: string) => Promise<Buffer>} o.fetchArchive
  * @param {import('./store.js').StateStore} o.store
@@ -180,15 +185,30 @@ export async function refreshArchives({ fetchArchive, store, listings, now, maxB
     for (const cid of [l.listingCid, l.disputeCid]) live.set(cid, Boolean(live.get(cid)) || !ended);
   }
   const t = now();
-  const due = [];
+  const fresh = [];
+  const retries = [];
   for (const cid of live.keys()) {
-    const at = dueAt(store.state.archives[cid], cid, t);
-    if (at !== null) due.push({ cid, at, tier: at === 0 && !store.state.archives[cid] ? (live.get(cid) ? 0 : 1) : 2 });
-  }
-  due.sort((a, b) => a.tier - b.tier || a.at - b.at);
-
-  for (const { cid } of due.slice(0, MAX_PER_SYNC)) {
     const known = store.state.archives[cid];
+    // Given up (its listings had all ended) and a live listing names it now: due as if never tried, and its count
+    // starts again below. Without this a relisting of the same CIDs, or a listing whose CIDs a stranger named in a
+    // listing it closed during gateway trouble, stayed unread for good (review 2026-12-09, second round).
+    const revived = Boolean(known && !known.ok && known.gaveUp && live.get(cid));
+    const at = revived ? 0 : dueAt(known, cid, t);
+    if (at === null) continue;
+    if (!known || revived) fresh.push({ cid, at, tier: live.get(cid) ? 0 : 1 });
+    else retries.push({ cid, at });
+  }
+  fresh.sort((a, b) => a.tier - b.tier);
+  retries.sort((a, b) => a.at - b.at);
+  // Never-tried first, but not the whole run while retries wait: a steady stream of new listings would otherwise
+  // starve every retry (an honest listing whose first read failed before its pin had spread).
+  const freshTaken = Math.min(fresh.length, MAX_PER_SYNC - Math.min(retries.length, RETRY_RESERVED));
+  const due = [...fresh.slice(0, freshTaken), ...retries.slice(0, MAX_PER_SYNC - freshTaken)];
+
+  for (const { cid } of due) {
+    const stored = store.state.archives[cid];
+    // a given-up answer a live listing names again counts as no answer: attempts from one
+    const known = stored && !stored.ok && stored.gaveUp ? undefined : stored;
     // an answer from before the builder's signature was read is read again, and one from before its documents were
     // (node P20), so a listing that names them is never shown as naming none; that one with a backoff of its own
     const refreshing = Boolean(known?.ok && known.signed && !Array.isArray(known.documents));

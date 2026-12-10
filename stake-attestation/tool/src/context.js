@@ -26,6 +26,16 @@ const TX_POLL_MS = 2000;
  * huge fee had the tool sign it (review 2026-12-09). Base Sepolia's fee is a small fraction of one gwei.
  */
 export const DEFAULT_MAX_FEE_PER_GAS_WEI = 50n * 10n ** 9n;
+/**
+ * The most gas a transaction of this tool's is signed with (second review 2026-12-09). The fee ceiling bounds the
+ * price per gas; the gas limit is the other factor of what a transaction can cost, and it too comes from the RPC:
+ * an estimate (commit, lateClaim, disclose), or the contract's SUBMISSION_GAS_NEEDED as the RPC reads it (reveal,
+ * retrigger, appeal, confirm). The largest call the tool makes is one that starts a jury round: the contract's
+ * SUBMISSION_GAS_NEEDED (10258730) and the tool's own 1750000, 12008730 in all. An estimated call does no such
+ * work and gets a bound of its own, far above what one uses.
+ */
+export const MAX_GAS_LIMIT = 15_000_000n;
+export const MAX_ESTIMATED_GAS_LIMIT = 3_000_000n;
 const gwei = (wei) => `${formatUnits(wei, 'gwei')} gwei`;
 
 export const sleepReal = (ms) => new Promise((r) => { setTimeout(r, ms); });
@@ -173,13 +183,32 @@ export function makeContext(options = {}) {
     return ctx.provider.estimateGas({ from, to: ctx.contract, data, value });
   });
 
-  /** Signs a call: the record to save before it is sent. The signed bytes stay on this machine until then. */
+  /**
+   * The gas limit for a call whose gas the RPC estimated: the estimate and a quarter more, refused above the bound
+   * for such calls.
+   * @throws {ToolError} GAS_LIMIT_ABOVE_MAXIMUM
+   */
+  ctx.gasLimitFor = (estimate) => {
+    const gasLimit = (BigInt(estimate) * 5n) / 4n + 10000n;
+    if (gasLimit > MAX_ESTIMATED_GAS_LIMIT) throw fail('GAS_LIMIT_ABOVE_MAXIMUM', `The RPC's estimate gives a gas limit of ${gasLimit}; the most for this call is ${MAX_ESTIMATED_GAS_LIMIT}.`);
+    return gasLimit;
+  };
+
+  /**
+   * Signs a call: the record to save before it is sent. The signed bytes stay on this machine until then.
+   * @throws {ToolError} GAS_LIMIT_ABOVE_MAXIMUM, FEE_ABOVE_CEILING: nothing is signed
+   */
   ctx.sign = async ({ data, value = 0n, gasLimit }) => {
+    if (typeof gasLimit !== 'bigint' || gasLimit <= 0n) throw fail('INTERNAL', 'A transaction is signed with a gas limit.');
+    if (gasLimit > MAX_GAS_LIMIT) throw fail('GAS_LIMIT_ABOVE_MAXIMUM', `The gas limit would be ${gasLimit}; the most this tool signs is ${MAX_GAS_LIMIT}.`);
     const from = await ctx.hunterAddress();
     const nonce = await ctx.rpc(() => ctx.provider.getTransactionCount(from, 'pending'));
     const fee = await ctx.feeCap();
     // said before the signature, so the most this transaction can cost in fees is on the terminal first
-    ctx.feeNotice(`Network fee: at most ${formatEther(ctx.maxFeeWei(gasLimit, fee))} ETH for this transaction (gas limit ${gasLimit}, at most ${gwei(fee.maxFeePerGas)} per gas; the ceiling is ${gwei(ctx.feeCeiling())}, VERDIKTA_MAX_FEE_GWEI).`);
+    // The whole of it: the fee and what the call sends. The tip is a part of the fee per gas, never added to it, so
+    // gas limit times the maximum fee per gas is the most the fee can be whatever tip the node suggested.
+    const feeWei = ctx.maxFeeWei(gasLimit, fee);
+    ctx.feeNotice(`Network fee: at most ${formatEther(feeWei)} ETH for this transaction (gas limit ${gasLimit}, at most ${gwei(fee.maxFeePerGas)} per gas; the ceiling is ${gwei(ctx.feeCeiling())}, VERDIKTA_MAX_FEE_GWEI).${value > 0n ? ` With the ${formatEther(value)} ETH it sends, at most ${formatEther(feeWei + value)} ETH leaves the wallet.` : ''}`);
     let raw;
     try {
       raw = await ctx.signer.signTransaction({ type: 2, chainId, nonce, to: ctx.contract, data, value, gasLimit, ...fee });
@@ -251,7 +280,7 @@ export function makeContext(options = {}) {
   /** For calls with nothing to lose on a crash (finalize, settle, withdraw): the chain's state is the resume. */
   ctx.sendSimple = async ({ data, value = 0n }) => {
     const estimate = await ctx.estimate({ data, value });
-    const rec = await ctx.sign({ data, value, gasLimit: (estimate * 5n) / 4n + 10000n });
+    const rec = await ctx.sign({ data, value, gasLimit: ctx.gasLimitFor(estimate) });
     await ctx.broadcast(rec);
     const { receipt, gone } = await ctx.waitMined(rec);
     if (gone) throw fail('RPC_UNAVAILABLE', 'The transaction was replaced before it was mined.');

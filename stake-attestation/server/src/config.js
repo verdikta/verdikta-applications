@@ -33,7 +33,14 @@
 //   SA_MAX_CONCURRENT_BUILDS       builds run at once (1)
 //   SA_MAX_QUEUED_BUILDS           builds waiting before POST /api/listings answers 429 (8)
 //   SA_MAX_PROOF_CHECKS            proof checks of listing requests run at once, outside the build slots (4)
+//   SA_MAX_QUEUED_PROOF_CHECKS     listing requests waiting for their proof check before POST /api/listings
+//                                  answers 429 PROOF_QUEUE_FULL (16): apart from SA_MAX_QUEUED_BUILDS, which
+//                                  holds only requests whose proof held
+//   SA_MAX_PROOF_CHECKS_PER_WALLET one wallet's requests in the proof stage at once (2)
 //   SA_PROOF_CHECK_TIMEOUT_MS      one listing request's proof check, git host and chain each (30000)
+//   SA_MAX_LATE_PROOF_CHECKS       git checks that may run on past their request's limit, up to
+//                                  SA_CONTROL_CHECK_TIMEOUT_MS, their answer kept for the maker's next request
+//                                  (2; 0: every check is stopped at the request's limit)
 //   SA_BUILD_BACKEND               local (default): the builder's command line, on this host | workflow: a run of
 //                                  Verdikta's caller, signed in KMS (node P15; docs/builder-kms-signing.md). It takes
 //                                  production trust only, and is refused on Base mainnet: its key is testnet-only
@@ -318,6 +325,10 @@ function buildsConfig(env, trustMode, chainId) {
     // the project's proof is checked before a request may wait for a build slot (review 2026-12-09)
     maxProofChecks: integer(env, 'SA_MAX_PROOF_CHECKS', 4, { min: 1, max: 64 }),
     proofTimeoutMs: integer(env, 'SA_PROOF_CHECK_TIMEOUT_MS', 30000, { min: 100 }),
+    // second review 2026-12-09: the proof stage has its own room, and a check may finish after its request
+    maxProofQueued: integer(env, 'SA_MAX_QUEUED_PROOF_CHECKS', 16, { min: 0, max: 1000 }),
+    maxProofChecksPerWallet: integer(env, 'SA_MAX_PROOF_CHECKS_PER_WALLET', 2, { min: 1, max: 64 }),
+    maxLateProofChecks: integer(env, 'SA_MAX_LATE_PROOF_CHECKS', 2, { min: 0, max: 16 }),
   };
   const backend = env.SA_BUILD_BACKEND || 'local';
   if (!['local', 'workflow'].includes(backend)) fail('SA_BUILD_BACKEND must be local or workflow');

@@ -60,7 +60,11 @@ The builder and the server use the same codes. Each is a refusal: nothing is bui
 | `NO_SIGNATURE`, `SIGNATURE_INVALID`, `SIGNER_NOT_CONTROLLER`, `NO_CONTRACT_AT_ADDRESS`, `CHAIN_NOT_CHECKED` | a contract listing's signature |
 
 A git host or a chain that cannot be read is an error to retry, not a refusal (`REPO_UNAVAILABLE`,
-`CHAIN_UNAVAILABLE`), and never an acceptance. `GET /api/status` counts refused attempts by reason
+`CHAIN_UNAVAILABLE`), and never an acceptance. A listing request's git check has a short limit of its own
+(`SA_PROOF_CHECK_TIMEOUT_MS`, 30 s); a repository whose history takes longer to read ends the request with
+`PROOF_CHECK_TIMEOUT`, whose text states the limit. A bounded number of such checks run on to the site's
+own limit and keep their answer 15 minutes, so the same request sent again a minute or two later is
+answered from it. `GET /api/status` counts refused attempts by reason
 (`listings.refused`), with no address or repository name; they live beside the site's state.
 
 ## Who signs the listing request

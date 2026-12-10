@@ -123,6 +123,9 @@ Plain GET requests, JSON, no key. Read them again before each step: they change.
     invited               true: only the wallets the maker listed may commit (a late claim,
                           section 3, is open to every wallet)
     valueAtRiskUsd        the value the maker says the code holds, in USD; 0 when none is declared
+    knownIssueCount       how many known issues the listing has on-chain: a claim whose root cause
+                          is one of them is DUPLICATE. 0 when it has none. The issues themselves
+                          are in the listing archive (below)
     labels                how the site labels the stake: `stake` (scanned, staked or under-staked,
                           by its top award and the declared value), `invited`, `lapsed`, and
                           `live`, which is true of every entry here
@@ -138,6 +141,14 @@ Plain GET requests, JSON, no key. Read them again before each step: they change.
     record.listings       each listing's narrowInvalidFloor (a mass out of SCORE_SCALE: an INVALID
                           whose LOW to CRITICAL hold at least it is narrow) and confirmAboveWei
                           (section 3, step 7)
+    knownIssueCount       each counted listing's number of known issues, by listingId; null while
+                          the site has not read it
+    badge                 what the badge says: `state`, `message`, and the listing it shows
+                          (`listingId`, `class`). `state` is `live` only when the record holds no
+                          valid finding; with valid findings below the class the listing counts
+                          it is `qualified`, and `message` says how many. Beside them, of the
+                          listing shown: `duplicates`, its claims settled DUPLICATE, and
+                          `knownIssueCount`
     labels.listings       each counted listing's labels, by listingId, `heldAt` among them (below,
                           "A listing on hold")
     sameRepository        the listings of the same repository on its other versions that opened
@@ -690,7 +701,10 @@ The wallet:
 - The tool signs no transaction at a network fee above its ceiling per gas: the help states the
   default, and VERDIKTA_MAX_FEE_GWEI sets another, as a number of gwei. The fee is the RPC's to
   suggest, and a wrong RPC could suggest anything. Above the ceiling it ends with FEE_ABOVE_CEILING and nothing
-  is signed or sent. Before each signature it prints the most that transaction can cost in fees.
+  is signed or sent. Before each signature it prints the most that transaction can cost in fees,
+  and with what the call sends, the most that leaves the wallet. The gas limit is bounded too: a
+  limit above the most any of the tool's calls needs ends with GAS_LIMIT_ABOVE_MAXIMUM, nothing
+  signed or sent, and means the RPC answered something no call of the tool's needs.
 - Use a wallet that holds test ETH only.
 
 ## 8. check and its local runner

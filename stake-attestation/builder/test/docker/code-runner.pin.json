@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/verdikta/verdikta-arbiter.git",
   "branch": "beacon",
-  "commit": "d8bdcd962619815c8db74333f10d5d0991d1db1f",
+  "commit": "5cf5a9c439018f8bd5482bc9c0f977ba0434566e",
   "note": "The verdikta-arbiter commit whose code-runner (POST /v1/listing-checks) the Docker tests run as a sidecar. It moves with action/pins.json and e2e/arbiter.pin.json: see stake-attestation/README.md, Moving the arbiter pin."
 }

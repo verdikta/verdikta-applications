@@ -2485,7 +2485,7 @@ differ, or if a fourth file names a commit of its own. None of them follows the 
 
 **It must move before launch to whatever arbiter commit the canaries run.** The site's listing check and the arbiters must hold listings to one rule, and nothing can check that from here: a runner's
 version does not move with each commit (`0.3.0` at this pin, as at the one before it), so nothing it answers names its commit. The builder's own check is a floor (a shell in front of a command refused, the image's compilers read), not a commit. A site's runner (`runner.url` in its `builder.json`) is its operator's to keep at that commit.
-On `main` the pin is the merge of the arbiter's G3 pull request, the same tree as the commit the canaries were upgraded to; on `beacon` it is the arbiter's `beacon` at `d8bdcd9`, which holds G3. Either runner raises the defaults a listing
+On `main` the pin is the merge of the arbiter's G3 pull request, the same tree as the commit the canaries were upgraded to; on `beacon` it is the arbiter's `beacon` at `5cf5a9c`, which holds G3. Either runner raises the defaults a listing
 check derives to the class time floors of `@verdikta/common` (60 s build, 30 s test, 180 s run), as every arbiter does for a claim's run. The builder writes those defaults into
 `code_review.json`, unless the draft states its own time limits.
 

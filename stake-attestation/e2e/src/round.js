@@ -832,7 +832,9 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     const makerBeforeExpiry = await balance(maker);
     const hunterBeforeExpiry = await balance(hunter);
     const deadline = await sa.retriggerDeadline(abstainId);
-    await chain.advance(Number(deadline) - await chain.latest() + 1);
+    // The second failed round was waited out on the chain's clock (900 s from its draw since the aggregator's
+    // minimum timeout), which can already be past this deadline: the clock only moves forward.
+    await chain.advance(Math.max(1, Number(deadline) - await chain.latest() + 1));
     await stateIs(abstainId, 'Expired');
     one('abstain.keeper.expired', (await senderOf((await eventOf('Expired', abstainId))[0])) === chain.accounts.keeper.address, 'the keeper expired it, with SA_KEEPER_EXPIRE=on');
     expect(moneyChecks('abstain.expiry', [
@@ -853,8 +855,10 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
       judgedEvents: (await eventOf('Judged', abstainId)).length,
       settledEvents: (await eventOf('Settled', abstainId)).length,
       record: finalView.record,
-      // the reveal pinned the claim itself; the arbiters, nothing
-      uploads: ipfs.pins.slice(pinsBeforeAbstain).filter((cid) => cid !== abstainFinal.bcid),
+      // the reveal pinned the claim itself, and the site keeps the claim's ciphertext and claim under their CIDs
+      // (server/src/site/keepContent.js) whenever its indexer reaches them, which can be after the count above
+      // was taken; the arbiters, nothing
+      uploads: ipfs.pins.slice(pinsBeforeAbstain).filter((cid) => cid !== abstainFinal.bcid && cid !== abstainFinal.ciphertextCid),
     }));
     expect(recordChecks('final', finalView, {
       artifactHash,
@@ -1130,7 +1134,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     // The jury's script is a sequence by call (fixtures.js): the second juror answers this claim as it answered the
     // first only if it has answered the two claims before it and nothing else.
     const secondJurorCalls = providerCalls().filter((c) => c.model === panel[1].model).length;
-    one('held.jury.scriptInStep', secondJurorCalls === 2 * REAL_CONFIG.k, `${panel[1].model} has answered ${secondJurorCalls} calls, ${2 * REAL_CONFIG.k} expected: the valid claim's K and the narrow claim's K`);
+    one('held.jury.scriptInStep', secondJurorCalls === 2 * LISTING_JURY.K, `${panel[1].model} has answered ${secondJurorCalls} calls, ${2 * LISTING_JURY.K} expected: the valid claim's K and the narrow claim's K`);
     // the maker's own moves on a claim are open on a listing on hold: the release
     await makerRelease(heldId);
     one('held.release.released', (await eventOf('Released', heldId)).length === 1, 'Released on the chain, with the listing on hold');
@@ -1151,7 +1155,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     }));
     expect(servedRoundChecks('held', heldRound, { vector: JURY_AVERAGE }));
     const heldPath = since(beforeHeld);
-    one('held.jury.reached', heldPath.runnerCalls.length === 1 && heldPath.runnerCalls[0].response?.outcome === 'definitive' && heldPath.aiCalls.length === REAL_CONFIG.k && heldPath.aiCalls.every((c) => c.status === 200), `${heldPath.runnerCalls.length} run(s), ${heldPath.aiCalls.length} AI Node calls for K = ${REAL_CONFIG.k} jobs`);
+    one('held.jury.reached', heldPath.runnerCalls.length === 1 && heldPath.runnerCalls[0].response?.outcome === 'definitive' && heldPath.aiCalls.length === LISTING_JURY.K && heldPath.aiCalls.every((c) => c.status === 200), `${heldPath.runnerCalls.length} run(s), ${heldPath.aiCalls.length} AI Node calls for K = ${LISTING_JURY.K} jobs`);
     await stateIs(heldId, 'Judged');
     const heldJudged = (await eventOf('Judged', heldId))[0];
     one('held.judged.outcome', OUTCOMES[Number(heldJudged.args.outcome)] === 'HIGH', OUTCOMES[Number(heldJudged.args.outcome)]);
@@ -1209,7 +1213,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     one('held.late.waitedItsTurn', (await listingOnChain(listingId)).headClaim === lateId && (await claimStateOf(lateId)) === 'Committed', `claim ${lateId} is ${await claimStateOf(lateId)} and first in the queue once claim ${heldId} is settled`);
     // the second juror's script is a sequence by call: it answers this claim as the first only after the three before it
     const jurorCallsBeforeLate = providerCalls().filter((c) => c.model === panel[1].model).length;
-    one('held.late.jury.scriptInStep', jurorCallsBeforeLate === 3 * REAL_CONFIG.k, `${panel[1].model} has answered ${jurorCallsBeforeLate} calls, ${3 * REAL_CONFIG.k} expected: the valid claim's K, the narrow claim's K and the K of the claim from before the hold`);
+    one('held.late.jury.scriptInStep', jurorCallsBeforeLate === 3 * LISTING_JURY.K, `${panel[1].model} has answered ${jurorCallsBeforeLate} calls, ${3 * LISTING_JURY.K} expected: the valid claim's K, the narrow claim's K and the K of the claim from before the hold`);
     // The stake's own claims as the site counted them before the late claim was filed (a server that counted a late
     // claim among them at filing would show here), and its verdicts as they are after the earlier claim settled.
     const claimsBeforeLate = siteOnHold.record.record.history.claims;
@@ -1234,7 +1238,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     }));
     expect(servedRoundChecks('late', lateRound, { vector: JURY_AVERAGE }));
     const latePath = since(beforeLateRun);
-    one('held.late.jury.reached', latePath.runnerCalls.length === 1 && latePath.runnerCalls[0].response?.outcome === 'definitive' && latePath.aiCalls.length === REAL_CONFIG.k && latePath.aiCalls.every((c) => c.status === 200), `${latePath.runnerCalls.length} run(s), ${latePath.aiCalls.length} AI Node calls for K = ${REAL_CONFIG.k} jobs`);
+    one('held.late.jury.reached', latePath.runnerCalls.length === 1 && latePath.runnerCalls[0].response?.outcome === 'definitive' && latePath.aiCalls.length === LISTING_JURY.K && latePath.aiCalls.every((c) => c.status === 200), `${latePath.runnerCalls.length} run(s), ${latePath.aiCalls.length} AI Node calls for K = ${LISTING_JURY.K} jobs`);
     await stateIs(lateId, 'Judged');
     const lateJudged = (await eventOf('Judged', lateId))[0];
     one('held.late.judged.outcome', OUTCOMES[Number(lateJudged.args.outcome)] === 'HIGH', OUTCOMES[Number(lateJudged.args.outcome)]);

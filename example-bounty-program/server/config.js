@@ -198,7 +198,7 @@ config.submissionDefaults = {
 // These are the blocks at or just before the BountyEscrow deployment transactions.
 // Used as the starting point for bootstrap event replay.
 const deploymentBlocks = {
-  'base-sepolia': 46_734_719,  // ETH BountyEscrow v0.5.0 0x1B4F…e08f (lens + wallet clones), 2026-09-12
+  'base-sepolia': 70_208_672,  // v2 BountyEscrow 0xc5f1…651e (aggregator 0x6EC2…2033), testnet fielding 2026-12-11
   'base':         51_224_966,  // ETH BountyEscrow v0.5.0 0xA741…D3f6 (lens + wallet clones), 2026-09-12
 };
 

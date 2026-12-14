@@ -3779,6 +3779,7 @@ router.get('/', async (req, res) => {
         submissionCount: job.submissionCount,
         submissionOpenTime: job.submissionOpenTime,
         submissionCloseTime: job.submissionCloseTime,
+        submissionCloseTimeIso: isoFromUnix(job.submissionCloseTime),   // as POST /jobs/create answers it
         hoursLeft, // Computed field for agent convenience
         createdAt: job.createdAt,
         creator: job.creator, // Bounty creator address
@@ -4607,6 +4608,7 @@ router.get('/:jobId', async (req, res) => {
         'job.submissions[].narrative', 'job.submissions[].files', 'job.validationStatus']),
       job: {
         ...jobForClient,
+        submissionCloseTimeIso: isoFromUnix(job.submissionCloseTime),   // as POST /jobs/create answers it
         // What a hunter should know about the terms, each null when it does not apply
         // (utils/hunterNotices.js): creatorTrustRequired + trustNotice (open + creator window),
         // bondNotice (a forfeited bond goes to the creator), excludedClasses + juryNarrowedNotice

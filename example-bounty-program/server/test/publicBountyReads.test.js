@@ -113,6 +113,12 @@ describe('anonymous GET /api/jobs/:id', () => {
     expect(res.body.job).toMatchObject({ jobId: 5, creator: CREATOR, description: 'Wager terms: Jets beat the Patriots.' });
   });
 
+  it('gives the deadline in ISO form beside the unix one, as POST /jobs/create does', async () => {
+    const { job } = (await request(app).get('/api/jobs/5')).body;
+    expect(job.submissionCloseTime).toBe(CREATED_AT + 3600);
+    expect(job.submissionCloseTimeIso).toBe(new Date((CREATED_AT + 3600) * 1000).toISOString());
+  });
+
   it('answers HEAD with no key', async () => {
     const res = await request(app).head('/api/jobs/5');
     expect(res.status).toBe(200);

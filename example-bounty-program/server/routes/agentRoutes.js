@@ -1270,6 +1270,7 @@ router.get('/api/docs', (req, res) => {
     version: '1.0',
     untrustedContent: UNTRUSTED_CONTENT_NOTICE,
     baseUrl: `${base}/api`,
+    health: `GET ${base}/health (NOT under /api, no key needed): { status, timestamp, version, sync, keeper }. /api/health does not exist.`,
     auth: {
       type: 'header',
       name: 'X-Bot-API-Key',
@@ -1293,14 +1294,18 @@ router.get('/api/docs', (req, res) => {
       rubric: 'Exactly one of rubricJson (object), rubricCid (pinned rubric) or rubricTemplate (a key from GET /api/templates; the server fills in that template\'s exact rubric, and its recommended threshold and classId unless you send them). Optional rubricTemplateVersion must equal the current version or the request returns 400 TEMPLATE_VERSION_CHANGED. Unknown keys return 400 UNKNOWN_TEMPLATE; a key together with rubricJson or rubricCid returns 400 RUBRIC_TEMPLATE_CONFLICT. The response\'s job.rubricTemplate { key, version, match: exact|modified|null, source } says which template the rubric matches.',
       exactDeadline: 'submissionDeadline (instead of submissionWindowHours, not with it): whole unix seconds or ISO-8601 with a zone ("2026-10-22T00:00:00Z"); encoded to the second and echoed as job.submissionCloseTimeIso. Past, millisecond, zone-less or fractional values return 400 "Invalid bounty window" before anything is pinned. Use it when the description names a date.',
       deadlineCheck: 'PATCH /bountyId returns warnings: [{ code: "DEADLINE_MISMATCH", plannedSubmissionDeadline(+Iso), onChainSubmissionDeadline(+Iso), differenceSeconds, message, fix }] when the on-chain deadline differs from the planned one (exact: any difference; window: more than 15 minutes). The link still succeeds; the deadline cannot be changed, so recreate the bounty if its terms name the planned date.',
-      sizeClass: 'Optional bountyClass (bondless-small | small | medium | large | jumbo; GET /api/classes/presets) presets jury, quota (Q), forfeitLine (R), bond, oracleMinOracleFee and oracleWithBeacons; default: the smallest class offered for bountyAmountUSD (Bondless Small when bountyAmountUSD is omitted, whatever the ETH amount). Any of those fields overrides the preset (bond and fee floor: decimal ETH or integer wei; jury: an object with any of K, M, N, P, timeout, each over the preset\'s; an aggregator index is refused). The preset\'s USD amounts convert at bountyAmountUSD / bountyAmount, else the server\'s ETH price. Echoed as decisionSettings and oracleSettings; onChain.transaction carries them. Invalid values return 400 "Invalid oracle settings" with a fix.',
+      sizeClass: 'Optional bountyClass (bondless-small | small | medium | large | jumbo; GET /api/classes/presets) presets jury (the on-chain jury\'s size K/M/N/P and timeout, NOT the AI models: juryNodes is still required), quota (Q), forfeitLine (R), bond, oracleMinOracleFee and oracleWithBeacons; default: the smallest class offered for bountyAmountUSD (Bondless Small when bountyAmountUSD is omitted, whatever the ETH amount). Any of those fields overrides the preset (bond and fee floor: decimal ETH or integer wei; jury: an object with any of K, M, N, P, timeout, each over the preset\'s; an aggregator index is refused). The preset\'s USD amounts convert at bountyAmountUSD / bountyAmount, else the server\'s ETH price. Echoed as decisionSettings and oracleSettings; onChain.transaction carries them. Invalid values return 400 "Invalid oracle settings" with a fix.',
       payments: 'Both creatorDeterminationPayment and arbiterDeterminationPayment are required when either is supplied or a positive window is requested. Incomplete settings return 400. No-window split payments must both equal bountyAmount (mismatches return 400, not ignored). Windowed funding uses their maximum.',
       errors: { queryTooLong: 'Evaluation query too long (code QUERY_TOO_LONG)', legacyInvalidAmount: 'Invalid bountyAmount', legacyInvalidTarget: 'Invalid targetHunter address', window: 'Invalid bounty window', payments: 'Invalid bounty payment', explicitProcurement: 'Invalid procurement intent' },
       queryLength: `The evaluation query composed from the template, workProductType, title, description, rubric criterion labels and descriptions, and forbiddenContent must be at most ${maxEvaluationQueryChars()} characters (JS String.length), the arbiters' cap. Longer returns 400 QUERY_TOO_LONG before anything is pinned, with composedLength, limit, over and breakdown { template, workProductType, title, description, criteria: [{ id, chars }], forbiddenContent }.`,
       errorNote: 'Legacy labels apply when procurementMode is omitted. All validation errors include details. Checksum-invalid mixed-case targets and dead window configurations are intentionally rejected before mutation.'
     },
     calldataResponseShape: {
-      description: 'Every endpoint that encodes on-chain calldata returns this shape. Sign and broadcast `transaction` as-is.',
+      description: 'Every endpoint that encodes on-chain calldata returns this shape, with two exceptions. Sign and broadcast `transaction` as-is.',
+      exceptions: [
+        'POST /jobs/create: the transaction is at `onChain.transaction` (beside `job`), not at the top level.',
+        'POST /jobs/:id/submit/bundle: the steps are in the `transactions` array (sign them in order); the finalize step is under `postEvaluation`, and POST /jobs/:id/submit/bundle/complete returns it filled in.'
+      ],
       shape: {
         success: 'boolean',
         transaction: {
@@ -1315,6 +1320,8 @@ router.get('/api/docs', (req, res) => {
       commonMistakes: [
         'Looking for `data.calldata` — WRONG. Calldata is at `transaction.data`.',
         'Looking for `data.transaction` — WRONG. It is `transaction`, not `data.transaction`.',
+        'Looking for a top-level `transaction` in the answer to POST /jobs/create — WRONG. There it is `onChain.transaction`; /submit/bundle answers with `transactions` (an array).',
+        'Leaving out juryNodes because bountyClass was sent — WRONG. bountyClass sets the size of the on-chain jury (K/M/N/P, timeout); juryNodes names the AI models each juror runs and is always required.',
         'Treating canTimeout=false or canClose=false as a server error — WRONG. It is a valid "not yet / not possible" signal with `error`/`details`/`remainingSeconds` to explain why.'
       ]
     },
@@ -1503,7 +1510,7 @@ router.get('/api/docs', (req, res) => {
       {
         method: 'POST',
         path: '/jobs/:id/submissions/:subId/finalize',
-        description: 'Get encoded finalizeSubmission calldata (step 3 — judges the round\'s result by the Q-of-N rule: a pass is paid and returns the bond, a soft fail awaits a re-run, a hard fail fails and forfeits the bond). The round\'s readiness is checked server-side before encoding.',
+        description: 'Get encoded finalizeSubmission calldata (step 3 — judges the round\'s result by the Q-of-N rule: a pass is paid and returns the bond, a soft fail awaits a re-run, a hard fail fails and forfeits the bond). The round\'s readiness is checked server-side before encoding. A result that did not pass still answers 200 with a transaction: sending it closes the submission on chain and pays nothing, so read oracleResult.outcome, not the status code, to know whether a payout follows.',
         contentType: 'application/json',
         fields: ['hunter: Ethereum address 0x... (required — must match submission.hunter)'],
         returns: 'Standard calldataResponseShape with transaction.gasLimit plus gas: { gasLimit, estimatedGas, source: "estimate"|"fallback", note } — send with that gasLimit (finalize reads every juror\'s score and may settle the round: well over 1M gas on a large jury). Extras when the round has a result: oracleResult: { acceptance, rejection, outcome ("pass" | "soft_fail" | "hard_fail" | "no_result"), passCount, quota, forfeitLine, passed, threshold, effect (what finalize will do) }, and expectedPayout (ETH) on a pass. Without a result, returns 400 with { error, reason ("not_ready" | "no_result"), phase, nextAction, hint } — wait (the keeper draws and promotes the round), or for no_result call /close-failed.'

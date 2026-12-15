@@ -1022,11 +1022,12 @@ function Analytics() {
                   <span className="health-status healthy"><Zap size={16} /></span>
                   <span className="health-title">Aggregator Configuration</span>
                 </div>
+                <p className="config-note">
+                  Each bounty sets its own jury: how many arbiters are drawn (K), promoted to reveal (M),
+                  counted (N) and clustered for the bonus (P), and the round timeout. The values below are
+                  the aggregator's limits and settings that apply to every bounty.
+                </p>
                 <div className="health-details config-grid">
-                  <div className="config-item" title="Each bounty carries its own jury: K drawn, M promoted (the commit window closes at M+ commits, or after T+ with at least M), N counted, P clustered, and the round timeout. With fewer than K eligible arbiters the draw repeats arbiters; it fails only when none is eligible.">
-                    <span className="config-label">Jury (K/M/N/P, timeout)</span>
-                    <span className="config-value">per bounty</span>
-                  </div>
                   {c.maxJury != null && (
                     <div className="config-item" title="The largest K a request may ask for (each request also checks the keeper's shortlist)">
                       <span className="config-label">Max Jury (K)</span>

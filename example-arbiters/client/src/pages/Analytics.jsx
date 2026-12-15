@@ -1633,11 +1633,12 @@ function Analytics() {
                   <span className="health-status healthy"><Zap size={16} /></span>
                   <span className="health-title">Aggregator Configuration</span>
                 </div>
+                <p className="config-note">
+                  Each request sets its own jury: how many arbiters are drawn (K), promoted to reveal (M),
+                  counted (N) and clustered for the bonus (P), and the round timeout. The values below are
+                  the aggregator's limits and settings that apply to every request.
+                </p>
                 <div className="health-details config-grid">
-                  <div className="config-item" title="Each request carries its own jury (K, M, N, P) and round timeout">
-                    <span className="config-label">Jury</span>
-                    <span className="config-value">Per request</span>
-                  </div>
                   <div className="config-item" title="maxJury(): the largest K a request may ask for (also capped by the keeper's shortlist)">
                     <span className="config-label">Max jury (K)</span>
                     <span className="config-value">{data.system.aggregatorConfig.maxJury ?? '—'}</span>

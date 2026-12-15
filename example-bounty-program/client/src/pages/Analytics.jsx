@@ -1035,7 +1035,7 @@ function Analytics() {
                     </div>
                   )}
                   {c.maxTimeout != null && (
-                    <div className="config-item" title="The longest round timeout a request may ask for; every timeout must exceed T+ and be at least 900 s. The timeout runs from the draw.">
+                    <div className="config-item" title="The longest round timeout a request may ask for; every timeout must exceed T+ and be at least 900 s. The timeout runs from the draw. A late close and promotion extend a round by up to 150 s (30 s to promote, the reveal window to reveal), so a result can come up to timeout + 150 s after the draw.">
                       <span className="config-label">Max Round Timeout</span>
                       <span className="config-value">{c.maxTimeout}s</span>
                     </div>

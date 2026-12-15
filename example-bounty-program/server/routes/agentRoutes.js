@@ -987,7 +987,10 @@ The server's keeper usually draws, closes commit windows and promotes, so hunter
 just wait. Anyone may do it instead: POST .../draw, or POST .../round-step for whichever
 of draw / closeCommits / promote / closeFailedRound / expireRerun is due.
 There is no fixed timeout: a drawn round runs through phases (commit, reveal) with a
-deadline counted from the draw. An undrawn round can be cancelled (its whole prepay then goes to the
+deadline counted from the draw. The jury's timeout is not the last moment for a result: a commit
+window that closes in its last seconds leaves 30 s to promote and the promoted arbiters 120 s to
+reveal, so a round can run to draw + timeout + 150 s (1,050 s for a 900 s jury). Wait on the round's
+own deadline, not the timeout. An undrawn round can be cancelled (its whole prepay then goes to the
 aggregator's arbiter pool, paid out to random arbiters at later draws): about 8,191 blocks after its start (~27 minutes at Base's 0.2 s blocks) if its
 seed block was never stored, or a day after its start if it was (sealed but never drawn).
 

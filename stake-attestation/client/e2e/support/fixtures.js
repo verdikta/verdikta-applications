@@ -44,7 +44,69 @@ export async function shot(page, name, { target = null } = {}) {
   if (!process.env.SA_SCREENSHOTS) return;
   fs.mkdirSync(SCREENSHOTS, { recursive: true });
   const o = { path: path.join(SCREENSHOTS, `${name}.png`), mask: [page.locator('[data-private]')] };
+  // LOCAL, NEVER COMMITTED (tutorial captures): the boxes of what the PNG shows, read at the same moment
+  fs.writeFileSync(path.join(SCREENSHOTS, `${name}.boxes.json`), `${JSON.stringify(await boxesOf(page, target), null, 1)}\n`);
+  fs.writeFileSync(path.join(SCREENSHOTS, `${name}.meta.json`), `${JSON.stringify({ kind: target ? 'element' : 'page', ...await metaOf(page, target) }, null, 1)}\n`);
   await (target ? target.screenshot(o) : page.screenshot({ ...o, fullPage: true }));
+}
+
+// LOCAL, NEVER COMMITTED (tutorial captures): what the manifest says of a capture, read from the page at that moment.
+export async function metaOf(page, target = null) {
+  const accounts = readStack().accounts;
+  const root = target ? await target.elementHandle() : null;
+  const m = await page.evaluate((el0) => ({
+    route: window.location.hash || '#/',
+    wallet: document.querySelector('[data-testid="wallet"]')?.innerText ?? null,
+    h2: [...document.querySelectorAll('main h2')].map((e) => e.innerText),
+    h3: [...(el0 ?? document).querySelectorAll('h3')].map((e) => e.innerText),
+    targetTestid: el0 ? el0.getAttribute('data-testid') : null,
+    targetText: el0 ? el0.innerText.replace(/\s+/g, ' ').trim().slice(0, 400) : null,
+    viewport: { w: window.innerWidth, h: window.innerHeight },
+    dark: window.matchMedia('(prefers-color-scheme: dark)').matches,
+  }), root);
+  const account = m.wallet ? m.wallet.replace(/^Wallet /, '') : null;
+  const role = account ? (Object.entries(accounts).find(([, a]) => a.toLowerCase() === account.toLowerCase())?.[0] ?? 'unknown') : null;
+  return { ...m, walletRole: role };
+}
+
+// LOCAL, NEVER COMMITTED (tutorial captures). The page's boxes in CSS pixels, for scrolling and highlighting in the
+// video: every h1, h2, h3, legend, label, button, a.button, input, textarea, select, dl, ul.terms, every element with a
+// data-testid or a class naming a card, and every section and fieldset. A full-page capture: page-relative (the client
+// rect plus the scroll offsets). An element capture: the element's own page rect first, as tag "target", then the boxes
+// inside it, relative to its top-left. `text` is the innerText (a field's value, a select's shown option), whitespace
+// runs as one space, cut to 80 characters; a private-key field's value is never written.
+export const BOX_SELECTOR = 'h1, h2, h3, legend, label, button, a.button, input, textarea, select, dl, ul.terms, [data-testid], [class~="card"], [class*="card"], section, fieldset';
+export async function boxesOf(page, target = null) {
+  const root = target ? await target.elementHandle() : null;
+  return page.evaluate(({ sel, root: el0 }) => {
+    const r2 = (n) => Math.round(n * 100) / 100;
+    const sx = window.scrollX;
+    const sy = window.scrollY;
+    const origin = el0 ? el0.getBoundingClientRect() : null;
+    const ox = origin ? origin.left : -sx;
+    const oy = origin ? origin.top : -sy;
+    const textOf = (el) => {
+      const tag = el.tagName.toLowerCase();
+      let t;
+      if (el.hasAttribute('data-private')) t = '';
+      else if (tag === 'select') t = el.selectedOptions[0]?.text ?? el.value;
+      else if (tag === 'input' || tag === 'textarea') t = el.value;
+      else t = el.innerText ?? '';
+      return String(t).replace(/\s+/g, ' ').trim().slice(0, 80);
+    };
+    const out = [];
+    if (el0) out.push({ tag: 'target', testid: el0.getAttribute('data-testid'), text: textOf(el0), x: r2(origin.left + sx), y: r2(origin.top + sy), w: r2(origin.width), h: r2(origin.height) });
+    for (const el of (el0 ?? document).querySelectorAll(sel)) {
+      const b = el.getBoundingClientRect();
+      if (b.width === 0 || b.height === 0) continue;
+      // not drawn: display none, visibility hidden, or inside a folded <details> (content-visibility: hidden)
+      if (el.checkVisibility && !el.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true, contentVisibilityAuto: false })) continue;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden' || cs.display === 'none') continue;
+      out.push({ tag: el.tagName.toLowerCase(), testid: el.getAttribute('data-testid'), text: textOf(el), x: r2(b.left - ox), y: r2(b.top - oy), w: r2(b.width), h: r2(b.height) });
+    }
+    return out;
+  }, { sel: BOX_SELECTOR, root });
 }
 
 /**

@@ -437,7 +437,7 @@ Rules enforced by the validator (see errors verbatim from /rubric/validate):
 - must=true ("must-pass") criteria MUST have weight=0; they gate pass/fail without contributing to the score.
 - Scored (must=false) criteria weights MUST sum to 1.0 (±0.001).
 - Threshold is NOT part of the rubric. It's a separate top-level field on /jobs/create and is enforced on-chain.
-- How the score meets the threshold: each juror sets FUND to the rubric's weighted average (one decimal; 0 if any must criterion fails), and the contract rounds the aggregated score DOWN to a whole percent before comparing it to the threshold, so 79.9 fails a threshold of 80. Jurors are told to ignore any pass mark written in the description. (Evaluation packages created before 2026-10-18 used a looser rule, under which jurors often scored their confidence of passing instead.)
+- How the score meets the threshold: each AI model (a juryNodes entry) sets FUND to the rubric's weighted average (one decimal; 0 if any must criterion fails). Each arbiter runs all of the bounty's models and reports their weighted average as its ONE score. The contract compares each counted arbiter's FUND score with the threshold, unrounded (79.9 fails a threshold of 80), and the round passes when at least Q of them (the bounty's quota) meet it. The mean of the scores decides nothing: a round whose mean is above the threshold can fail, and one below it can pass (see "Outcome (Q-of-N)"). The models are told to ignore any pass mark written in the description. (Evaluation packages created before 2026-10-18 used a looser rule, under which jurors often scored their confidence of passing instead.)
 - Length: the server builds ONE evaluation query from a fixed template plus your
   workProductType, title, description, every criterion's label and description,
   and forbiddenContent. Arbiters reject a query over ${queryCap} characters
@@ -653,8 +653,9 @@ Flow:
     via POST .../draw), then it commits and reveals. Poll /diagnose until nextAction is
     FINALIZE (or CLOSE_FAILED: the round got no result). Typically a few minutes.
  6. Broadcast step 3 (finalizeSubmission) — payment is NOT automatic. A soft fail leaves
-    the submission AWAITING_RERUN: POST .../rerun within 2 hours (see "Evaluation
-    Lifecycle (v2)").
+    the submission AWAITING_RERUN. That is NOT a re-run in progress: nothing re-runs by
+    itself. You (the hunter, or the bond funder) must POST .../rerun within 2 hours, or the
+    submission fails as RERUN_EXPIRED (see "Evaluation Lifecycle (v2)").
 
 ## List Submissions for a Bounty
 GET /api/jobs/:id/submissions
@@ -994,7 +995,11 @@ own deadline, not the timeout. An undrawn round can be cancelled (its whole prep
 aggregator's arbiter pool, paid out to random arbiters at later draws): about 8,191 blocks after its start (~27 minutes at Base's 0.2 s blocks) if its
 seed block was never stored, or a day after its start if it was (sealed but never drawn).
 
-Outcome (Q-of-N, judged by the contract). Each juror's score is compared with the threshold:
+Outcome (Q-of-N, judged by the contract). Each juror's score is compared with the threshold.
+A juror here is one on-chain ARBITER, a counted seat of the bounty's jury { K, M, N, P }. It is
+not one of the AI models (juryNodes): every arbiter runs all of those models and reports their
+weighted average as its one score, and the "JURORS" listed inside a justification file are that
+one arbiter's models. Two models that disagree move each arbiter's score; they are not two votes.
   pass       >= Q scores at the threshold: paid (subject to payout priority), bond returned
   soft_fail  R..Q-1: the submission awaits a re-run (AwaitingRerun), keeping its place and bond
   hard_fail  < R: Failed, the bond goes to the CREATOR (bondNotice, code BOND_FORFEIT_TO_CREATOR, in
@@ -1013,6 +1018,12 @@ Re-runs. An AwaitingRerun submission may re-run (POST .../rerun: rerunSubmission
 attach requiredPrepay; the hunter or the bond funder) within 2 hours of the round resolving,
 before the submission deadline, up to 6 rounds in all. Otherwise anyone may expire it
 (POST .../expire-rerun: expireRerun), which fails it and returns the bond.
+AWAITING_RERUN means "waiting for someone to start a re-run", never "a re-run is running":
+neither the server, its keeper nor the contract starts one. If the hunter or the bond funder
+does not call /rerun by rerunDeadline, the submission ends REJECTED with failureReason
+RERUN_EXPIRED. GET /api/jobs/:id/submissions and POST .../refresh carry a "rerun" object on
+such a submission: { automatic: false, rerunDeadline, rerunDeadlineISO, secondsRemaining,
+windowOpen, nextStep }.
 
 nextAction(bountyId, submissionId) — the call that succeeds now (also diagnosis.nextAction):
   START          startPreparedSubmission with startValue (POST .../start); windowed bounties
@@ -1116,7 +1127,8 @@ do NOT call contract functions directly unless you know the ABI.
    - On-chain it reverts "round still open" while the round can still get a result and
      "result available - use finalizeSubmission" if it has one. Neither loses anything.
 
-6. AWAITING_RERUN (soft fail or no result):
+6. AWAITING_RERUN (soft fail or no result). Nothing happens by itself in this status: no
+   re-run is in progress, and if nobody starts one in time the submission fails (RERUN_EXPIRED).
    - nextAction RERUN: POST .../rerun (hunter or bond funder; attach requiredPrepay) within
      2 hours and before the deadline, up to 6 rounds in all. Then the new round is drawn.
    - nextAction EXPIRE_RERUN: POST .../expire-rerun (anyone): fails it, returns the bond.
@@ -1947,7 +1959,7 @@ router.get('/api/docs', (req, res) => {
           'SOFT_FAIL_PENDING_FINALIZATION': 'PendingVerdikta (1), soft fail (or a result of the wrong shape) — call finalizeSubmission; the submission then awaits a re-run',
           'REJECTED_PENDING_FINALIZATION': 'PendingVerdikta (1), hard fail — call finalizeSubmission (the bond goes to the creator)',
           'NO_RESULT_PENDING_CLOSE': 'PendingVerdikta (1), the round ended (or must end) with no result — call closeFailedRound (/close-failed); the submission then awaits a re-run',
-          'AWAITING_RERUN': 'AwaitingRerun (6) — may re-run (/rerun, hunter or bond funder, attach requiredPrepay) until rerunDeadline (2 h, up to 6 rounds); after it anyone may /expire-rerun (bond returned)',
+          'AWAITING_RERUN': 'AwaitingRerun (6) — waiting for someone to START a re-run; none is in progress and none starts by itself. May re-run (/rerun, hunter or bond funder, attach requiredPrepay) until rerunDeadline (2 h, up to 6 rounds); after it anyone may /expire-rerun (bond returned)',
           'APPROVED': 'PassedPaid (3) — done, payment sent (PassedUnpaid (4): passed after the bounty was awarded or closed)',
           'REJECTED': 'Failed (2) — done. failureReason NO_RESULT (no usable result and no re-run possible) RERUN_EXPIRED (a re-run not taken in time) or WORK_UNAVAILABLE (half of the jury could not fetch or read the submitted work, all for the same reason: final, no re-run, the bond is returned and the unspent oracle prepay is NOT refunded; keep the work pinned and reachable from the moment you start) when no score failed it'
         }

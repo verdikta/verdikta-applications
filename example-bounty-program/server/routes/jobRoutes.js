@@ -43,6 +43,7 @@ const { rubricTemplateRecord, summarizeTemplateUsage, classifyRubric } = require
 const { expandRubricTemplate } = require('../utils/rubricTemplates');
 const { findFinalizeBlockers, blockerCalldata, blockersHint } = require('../utils/finalizeBlockers');
 const { buildActionRequired } = require('../utils/actionRequired');
+const { rerunNotice } = require('../utils/rerunNotice');
 const { checkWagerCreate, wagerRefusal, isLinkedWagerJob, sameAddress } = require('../utils/wagerGuard');
 const { verifyWagerPackage } = require('../utils/wagerPackage');
 const { looksLikeMutualWager } = require('../../shared/mutualWager');
@@ -3991,6 +3992,11 @@ router.get('/:jobId/submissions', async (req, res) => {
           creatorWindowEnd: sub.creatorWindowEnd || null,
           creatorWindowSecondsRemaining: (mappedStatus === 'PENDING_CREATOR_APPROVAL' && sub.creatorWindowEnd)
             ? Math.max(0, sub.creatorWindowEnd - Math.floor(Date.now() / 1000))
+            : null,
+          // AWAITING_RERUN is not "a re-run in progress": nothing re-runs by itself. Say who must
+          // do what by when (utils/rerunNotice.js); null in every other status.
+          rerun: mappedStatus === 'AWAITING_RERUN'
+            ? rerunNotice({ jobId: job.jobId, submissionId: sub.submissionId, rerunDeadline: sub.rerunDeadline })
             : null
         };
       })
@@ -7926,6 +7932,10 @@ router.post('/:jobId/submissions/:submissionId/refresh', async (req, res) => {
         } : null,
         rounds: Number(sub.rounds ?? 0),
         rerunDeadline: Number(sub.rerunDeadline ?? 0) || null,
+        // AWAITING_RERUN: nothing re-runs by itself; who must do what by when (utils/rerunNotice.js)
+        rerun: statusIndex === 6
+          ? rerunNotice({ jobId, submissionId: subId, rerunDeadline: Number(sub.rerunDeadline ?? 0) })
+          : null,
         bondHeldWei: (sub.bondHeld ?? 0n).toString()
       }
     });

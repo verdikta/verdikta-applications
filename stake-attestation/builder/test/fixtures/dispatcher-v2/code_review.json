@@ -1,0 +1,55 @@
+{
+  "version": 1,
+  "kind": "bug",
+  "repo": "https://github.com/verdikta/verdikta-dispatcher",
+  "baseCommit": "216f6c69155c59fe3ff9218aaf6a2f1295c189b5",
+  "env": {
+    "from": "foundry"
+  },
+  "attestation": "attestation.json",
+  "commands": {
+    "framework": "forge",
+    "setup": "forge build",
+    "build": "forge build",
+    "test": "forge test",
+    "testFiles": "forge test --match-path $FILES",
+    "testIds": "forge test --match-test $TEST_IDS"
+  },
+  "baseline": "baseline.json",
+  "paths": {
+    "tests": [
+      "reputationBasedAggregator/foundry/test/**"
+    ],
+    "protected": [
+      "foundry.toml",
+      "reputationBasedAggregator/foundry/lib/**",
+      "reputationBasedAggregator/foundry/test/base/**",
+      ".github/**",
+      ".verdikta/**"
+    ]
+  },
+  "stake": {
+    "awards": {
+      "LOW": "0",
+      "MEDIUM": "0.002 ETH",
+      "HIGH": "0.005 ETH",
+      "CRITICAL": "0.01 ETH"
+    },
+    "lowestClassCounted": "MEDIUM",
+    "bondWei": "1000000000000000",
+    "fixWindowDays": 7,
+    "disputeWindowHours": 72,
+    "disclosureGraceHours": 48,
+    "revealWindowDays": 7,
+    "scope": {
+      "include": [
+        "reputationBasedAggregator/contracts/**"
+      ],
+      "exclude": [
+        "reputationBasedAggregator/contracts/test/**"
+      ]
+    },
+    "severityRubric": "immunefi-v2.3",
+    "disclosureKey": "age1fxxhpw5t88yync25uk0ph498jqeka8x834q2vfq7yqyre9k7gvesswmck3"
+  }
+}

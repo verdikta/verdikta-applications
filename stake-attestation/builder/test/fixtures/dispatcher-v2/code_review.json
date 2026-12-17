@@ -2,7 +2,7 @@
   "version": 1,
   "kind": "bug",
   "repo": "https://github.com/verdikta/verdikta-dispatcher",
-  "baseCommit": "216f6c69155c59fe3ff9218aaf6a2f1295c189b5",
+  "baseCommit": "4c00d8a6bbb4f50ba0f0446dafb39fdad15411db",
   "env": {
     "from": "foundry"
   },
@@ -49,6 +49,9 @@
         "reputationBasedAggregator/contracts/test/**"
       ]
     },
+    "documents": [
+      "reputationBasedAggregator/foundry/listing/SCOPE.md"
+    ],
     "severityRubric": "immunefi-v2.3",
     "disclosureKey": "age1fxxhpw5t88yync25uk0ph498jqeka8x834q2vfq7yqyre9k7gvesswmck3"
   }

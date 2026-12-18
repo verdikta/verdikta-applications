@@ -7,6 +7,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { ethers } from 'ethers';
 import { listingOracleOf } from '@verdikta/stake-attestation-shared/class-presets';
 
 import { RESPONSE_MAX_BYTES, siteCall } from '../src/maker/site.js';
@@ -210,6 +211,16 @@ test('a whole saved answer that the folder\'s state does not lead to is refused,
       assert.deepEqual(api.calls, [], `${what}: nothing asked`);
       assert.deepEqual(bytesOf(dir), before, `${what}: every file kept`);
     }
+  }
+  // and with no state file, run with another wallet: that wallet's whole answer is kept too
+  fs.rmSync(stateFile(dir), { force: true });
+  const before = bytesOf(dir);
+  const other = new ethers.Wallet(w.keyOf(2), w.provider);
+  for (const o of [{ acknowledge: true, wait: true }, {}]) {
+    api.reset();
+    await assert.rejects(makerOf(w, api, { signer: other }).request({ listingDir: dir, ...o }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes(id) && e.message.includes('not this one'), JSON.stringify(o));
+    assert.deepEqual(api.calls, []);
+    assert.deepEqual(bytesOf(dir), before, 'every file kept');
   }
   // the state put back, the folder is ready as it was, from the folder alone
   fs.writeFileSync(stateFile(dir), JSON.stringify(state), { mode: 0o600 });

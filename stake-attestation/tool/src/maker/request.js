@@ -19,7 +19,7 @@
 //     request of another draft can replace it or take its files with it.
 //
 // The baseline scan is the maker's alone: the site hands it out for a second sign-in, read-scan, held the same way.
-import { AbiCoder, keccak256 } from 'ethers';
+import { AbiCoder, getAddress, isAddress, keccak256 } from 'ethers';
 import { DEFAULT_LISTING_CLASS } from '@verdikta/stake-attestation-shared/class-presets';
 import { isCidShaped } from '@verdikta/stake-attestation-shared/execution-evidence';
 
@@ -72,15 +72,19 @@ function whole(ctx, view, maker) {
     && report?.status === 'accepted' && mine(report.control?.maker) && report.control.repo === artifact.repo && report.control.commit === artifact.baseCommit;
 }
 
-/** The folder's view.json when it is a whole ready answer for this wallet with an id of the site's form; else null. */
-function wholeSaved(ctx, ws, maker) {
+/**
+ * The folder's view.json when it is a whole ready answer with an id of the site's form, for the wallet it names (this
+ * one's or another's: a folder restored without its state may be run with another wallet, and that answer is no less
+ * the folder's); else null.
+ */
+function wholeSaved(ctx, ws) {
   let view = null;
   try {
     view = readSaved(ws, 'view.json');
   } catch (err) {
     if (err.code !== 'SAVED_ANSWER_CHANGED') throw err; // missing or spoiled: no answer; unreadable stops the run
   }
-  return view && ID.test(text(view.id)) && whole(ctx, view, maker) ? view : null;
+  return view && ID.test(text(view.id)) && isAddress(text(view.maker)) && whole(ctx, view, view.maker) ? view : null;
 }
 
 /**
@@ -169,7 +173,10 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     // restored from an older backup, or none) is older than the answer: a run on it would replay a spent sign-in, ask
     // anew or follow another id, and each of those ends by removing the answer, the only copy once the site has
     // forgotten the request. Refused, before anything is asked or removed.
-    const stray = req?.stage === 'ready' ? null : wholeSaved(ctx, ws, maker);
+    const stray = req?.stage === 'ready' ? null : wholeSaved(ctx, ws);
+    if (stray && stray.maker.toLowerCase() !== maker.toLowerCase()) {
+      throw fail('SAVED_ANSWER_CHANGED', `view.json is the whole answer to request ${stray.id} for the wallet ${getAddress(stray.maker)}, not this one: every file was kept. Run with that wallet, or request the listing from a new folder.`);
+    }
     if (stray && !(req?.stage === 'sent' && stray.id === req.id)) {
       throw fail('SAVED_ANSWER_CHANGED', `view.json is the whole answer to request ${stray.id}, which this folder's state does not lead to: every file was kept. Restore state.json from the same backup as the answer, or request the listing from a new folder.`);
     }

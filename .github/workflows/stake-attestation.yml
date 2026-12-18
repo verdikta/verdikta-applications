@@ -4,6 +4,8 @@ on:
     branches:
       - main
       - claude/stake-attestation
+      # v2's integration branch: pull requests into it are tested as into the other two
+      - beacon
     paths:
       - 'stake-attestation/**'
       - '.github/workflows/stake-attestation.yml'

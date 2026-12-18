@@ -182,3 +182,38 @@ test('without --yes the notice says what the run would do from the folder\'s sta
   assert.match(sent, new RegExp(`request ${readState(dir).request.id} is with .*: this follows its build, signs nothing new for it`));
   assert.doesNotMatch(sent, /This asks/);
 });
+
+// R22-F1: a folder whose state is older than its saved answer (a state.json restored from an earlier backup, or none at
+// all) is not acted on: replaying a spent sign-in, asking anew, or following another id would each remove the answer
+test('a whole saved answer that the folder\'s state does not lead to is refused, with nothing asked of the site and every file kept', async () => {
+  api.reset();
+  const dir = await makeListingDir(w);
+  await ready(dir);
+  const state = readState(dir);
+  const { digest, site, id } = state.request;
+  const otherId = id.replace(/.$/, (c) => (c === '0' ? '1' : '0'));
+  const older = [
+    ['signed and tried', { ...state, request: { digest, site, stage: 'signed', auth: { nonce: 'ab'.repeat(16), signature: `0x${'11'.repeat(65)}` }, tried: true } }],
+    ['signed', { ...state, request: { digest, site, stage: 'signed', auth: { nonce: 'ab'.repeat(16), signature: `0x${'11'.repeat(65)}` } } }],
+    ['sent with another id', { ...state, request: { digest, site, stage: 'sent', id: otherId } }],
+    ['marked unanswered', { ...state, request: { digest, site, stage: 'unanswered' } }],
+    ['no request', { ...state, request: null }],
+    ['no state file', null],
+  ];
+  for (const [what, value] of older) {
+    if (value === null) fs.rmSync(stateFile(dir));
+    else fs.writeFileSync(stateFile(dir), JSON.stringify(value), { mode: 0o600 });
+    const before = bytesOf(dir);
+    for (const o of [{ acknowledge: true, wait: true }, { acknowledge: true, sendAgain: true }, {}]) {
+      api.reset();
+      await assert.rejects(makerOf(w, api).request({ listingDir: dir, ...o }), (e) => e.code === 'SAVED_ANSWER_CHANGED' && e.message.includes(id), `${what} ${JSON.stringify(o)}`);
+      assert.deepEqual(api.calls, [], `${what}: nothing asked`);
+      assert.deepEqual(bytesOf(dir), before, `${what}: every file kept`);
+    }
+  }
+  // the state put back, the folder is ready as it was, from the folder alone
+  fs.writeFileSync(stateFile(dir), JSON.stringify(state), { mode: 0o600 });
+  api.reset();
+  assert.equal((await ready(dir)).status, 'ready');
+  assert.equal(api.accepted, 0, 'no second request');
+});

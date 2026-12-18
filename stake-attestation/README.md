@@ -1962,7 +1962,9 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
   and removes nothing. A saved request id that is not of the site's form, 32 lowercase hex digits, is `STATE_INVALID`,
   with nothing asked of the site and nothing removed: no run of the tool saves one. No answer of the site is read past
   `RESPONSE_MAX_BYTES` (16 MiB, `src/maker/site.js`), by its stated length or as it comes: a larger one is
-  `SITE_UNAVAILABLE`, and nothing of it is kept. With it:
+  `SITE_UNAVAILABLE`, and nothing of it is kept. A whole answer in the folder that its state does not lead to (a state
+  at `signed` or marked unanswered, none at all, or `sent` with another id: a `state.json` older than the answer) is
+  `SAVED_ANSWER_CHANGED`, with nothing asked and nothing removed, since a run on that state would remove the answer. With it:
   1. The site's `GET /api/status` must name the chain and the contract the tool is set to (`SITE_MISMATCH`); the chain
      id is taken as a number or as its decimal digits.
   2. It asks `POST /api/listings/challenge` and builds the sign-in message itself with the shared package's

@@ -72,6 +72,17 @@ function whole(ctx, view, maker) {
     && report?.status === 'accepted' && mine(report.control?.maker) && report.control.repo === artifact.repo && report.control.commit === artifact.baseCommit;
 }
 
+/** The folder's view.json when it is a whole ready answer for this wallet with an id of the site's form; else null. */
+function wholeSaved(ctx, ws, maker) {
+  let view = null;
+  try {
+    view = readSaved(ws, 'view.json');
+  } catch (err) {
+    if (err.code !== 'SAVED_ANSWER_CHANGED') throw err; // missing or spoiled: no answer; unreadable stops the run
+  }
+  return view && ID.test(text(view.id)) && whole(ctx, view, maker) ? view : null;
+}
+
 /**
  * A scan's answer for request `id`, over (done or error) and in one of the server's two forms: the builder's
  * document, with its own outcome (ok or error) and its findings, or no document and the error that says why. Null
@@ -153,6 +164,15 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     // stage that has one) is a state.json this tool did not write. Refused as it is, before the site is asked anything
     // on it and before anything is removed: a site answers 404 for an id of no request at all.
     if (req && (['sent', 'ready'].includes(req.stage) || req.id !== undefined) && !ID.test(text(req.id))) throw fail('STATE_INVALID', 'Its request id is not one the site gives.');
+    // A whole ready answer in the folder is the end of a request, and only a state at sent with that answer's id, or at
+    // ready, leads to it (a ready state holds its answer to its own id below, as it did). Any other (a state.json
+    // restored from an older backup, or none) is older than the answer: a run on it would replay a spent sign-in, ask
+    // anew or follow another id, and each of those ends by removing the answer, the only copy once the site has
+    // forgotten the request. Refused, before anything is asked or removed.
+    const stray = req?.stage === 'ready' ? null : wholeSaved(ctx, ws, maker);
+    if (stray && !(req?.stage === 'sent' && stray.id === req.id)) {
+      throw fail('SAVED_ANSWER_CHANGED', `view.json is the whole answer to request ${stray.id}, which this folder's state does not lead to: every file was kept. Restore state.json from the same backup as the answer, or request the listing from a new folder.`);
+    }
     // With that mark the tool cannot know whether a build is under way, so it sends no other request from this
     // folder unless it is told to (--send-again), and none for another draft: one folder holds one listing.
     const unanswered = req?.stage === 'unanswered';

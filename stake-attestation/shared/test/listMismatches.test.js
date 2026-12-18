@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-import { LIST_MISMATCH_FIELDS, listMismatches } from '../src/listMismatches.js';
+import { JURY_MISMATCH_FIELDS, LIST_MISMATCH_FIELDS, listMismatches } from '../src/listMismatches.js';
+import { LISTING_CLASSES, listingOracleOf } from '../src/classPresets.js';
 
 const KEY = `0x${'7c'.repeat(32)}`;
 const keyBytes32 = (recipient) => {
@@ -115,6 +116,49 @@ test('a key that does not decode, or arguments with a part missing, match nothin
   }
 });
 
+// v2: the jury is the class's, and a caller that gives the jury it asked for (the tool) has it compared; the page gives
+// none and shows the jury instead (a site may give every listing one jury of its own)
+test('given the jury asked for, the jury and the beacon flag are compared too; given none, they are not', () => {
+  const SMALL = listingOracleOf('small');
+  const withJury = (oracle) => { const l = list(); l.params.oracle = { requestedClass: '133', minOracleFee: '0', ...oracle }; return l; };
+  const small = () => withJury({ withBeacons: false, jury: { ...SMALL.jury } });
+  assert.deepEqual(listMismatches(sent(), small(), keyBytes32, SMALL), []);
+  assert.deepEqual(listMismatches(sent(), small(), keyBytes32), [], 'the page\'s call');
+  // the five numbers, each as written: a string of its digits is the number, anything else is not
+  for (const f of ['K', 'M', 'N', 'P', 'timeout']) {
+    const l = small();
+    l.params.oracle.jury[f] += 1;
+    assert.deepEqual(listMismatches(sent(), l, keyBytes32, SMALL), ['jury'], f);
+    assert.deepEqual(listMismatches(sent(), l, keyBytes32), [], `${f}: not compared without the jury asked for`);
+  }
+  const digits = small();
+  digits.params.oracle.jury = Object.fromEntries(Object.entries(SMALL.jury).map(([k, v]) => [k, String(v)]));
+  assert.deepEqual(listMismatches(sent(), digits, keyBytes32, SMALL), []);
+  for (const odd of [{ ...SMALL.jury, K: '06' }, { ...SMALL.jury, timeout: [900] }, { ...SMALL.jury, N: undefined }, null, 'small']) {
+    assert.deepEqual(listMismatches(sent(), withJury({ withBeacons: false, jury: odd }), keyBytes32, SMALL), ['jury'], JSON.stringify(odd));
+  }
+  assert.deepEqual(listMismatches(sent(), withJury({ withBeacons: false }), keyBytes32, SMALL), ['jury'], 'no jury');
+  const noOracle = list();
+  delete noOracle.params.oracle;
+  assert.deepEqual(listMismatches(sent(), noOracle, keyBytes32, SMALL), [...JURY_MISMATCH_FIELDS]);
+  // another class's jury is no match, and the beacon flag is the class's, or true (beacons on every listing)
+  for (const cls of LISTING_CLASSES.filter((c) => c !== 'small')) {
+    const theirs = withJury({ withBeacons: listingOracleOf(cls).withBeacons, jury: { ...listingOracleOf(cls).jury } });
+    assert.deepEqual(listMismatches(sent(), theirs, keyBytes32, SMALL), ['jury'], cls);
+    assert.deepEqual(listMismatches(sent(), theirs, keyBytes32, listingOracleOf(cls)), [], `${cls} asked for`);
+  }
+  assert.deepEqual(listMismatches(sent(), withJury({ withBeacons: true, jury: { ...SMALL.jury } }), keyBytes32, SMALL), [], 'beacons on for every listing');
+  const JUMBO = listingOracleOf('jumbo');
+  assert.equal(JUMBO.withBeacons, true);
+  for (const off of [false, undefined, 'true', 1]) {
+    assert.deepEqual(listMismatches(sent(), withJury({ withBeacons: off, jury: { ...JUMBO.jury } }), keyBytes32, JUMBO), ['withBeacons'], String(off));
+  }
+  // the order: the terms first, then the jury's two
+  const both = withJury({ withBeacons: false, jury: { ...SMALL.jury } });
+  both.params.bondWei = '0';
+  assert.deepEqual(listMismatches(sent(), both, keyBytes32, JUMBO), ['bondWei', 'jury', 'withBeacons']);
+});
+
 test('an award is read as common writes amounts: wei as a decimal string, or ether with its unit; anything else matches nothing', () => {
   const inWei = sent();
   inWei.spec.stake.awards = { LOW: '0', MEDIUM: '100000000000000000', HIGH: '0.4 ETH', CRITICAL: '2.000000000000000000 ETH' };
@@ -130,6 +174,7 @@ test('the package exports it, and the module holds nothing of node: the client b
   const exported = await import('@verdikta/stake-attestation-shared/list-mismatches');
   assert.equal(exported.listMismatches, listMismatches);
   assert.equal((await import('../src/index.js')).listMismatches, listMismatches);
+  assert.equal((await import('../src/index.js')).JURY_MISMATCH_FIELDS, JURY_MISMATCH_FIELDS);
   const source = fs.readFileSync(new URL('../src/listMismatches.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /\bimport\b|\brequire\(|\bBuffer\b|\bprocess\./);
 });

@@ -42,6 +42,12 @@ export function siteUrl(value) {
 }
 
 export const CALL_TIMEOUT_MS = 60_000;
+/**
+ * The most of one answer this tool reads, of any route: a listing's ready view, with its report and its arguments, and
+ * a baseline scan's document are the largest, and far below it. An answer past it is no answer of the site's: its
+ * reading stops there, and nothing of it is kept or parsed, so no site can make the tool hold more than this.
+ */
+export const RESPONSE_MAX_BYTES = 16 * 1024 * 1024;
 const CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
 const NONCE = /^[0-9a-f]{32}$/;
 const TIME = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
@@ -53,10 +59,29 @@ const MAX_CLOCK_SKEW_MS = 300_000;
 /** A code the site answered, if it has the form of one; else `otherwise`. Never the site's free text. */
 export const codeOf = (value, otherwise = 'UNNAMED') => (typeof value === 'string' && CODE.test(value) ? value : otherwise);
 
+/** The body of an answer, read to RESPONSE_MAX_BYTES and no further; null past it. The read is stopped there. */
+async function cappedBody(res) {
+  const declared = Number(res.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > RESPONSE_MAX_BYTES) {
+    await res.body?.cancel?.().catch(() => {});
+    return null;
+  }
+  if (!res.body) return Buffer.alloc(0);
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res.body) {
+    size += chunk.length;
+    if (size > RESPONSE_MAX_BYTES) return null; // leaving the loop cancels the stream
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
 /**
  * One call. The answer's status and its JSON come back whatever the status, for the caller to read; a site that
- * cannot be reached, is over its time (`timedOut` on the error), fails (5xx) or answers no JSON object is
- * SITE_UNAVAILABLE.
+ * cannot be reached, is over its time (`timedOut` on the error), fails (5xx), answers more than RESPONSE_MAX_BYTES or
+ * answers a 2xx or 3xx with no JSON object is SITE_UNAVAILABLE. A 4xx with no JSON object is a page of the web server
+ * in front of the site: a no that passed nothing on, for the caller to read as it reads the site's, with no code.
  * @param {keyof typeof SITE_ROUTES} name @param {{ id?: string, body?: object, timeoutMs?: number }} [o]
  * @returns {Promise<{ status: number, json: object }>}
  */
@@ -75,11 +100,17 @@ export async function siteCall(ctx, name, { id, body, timeoutMs = CALL_TIMEOUT_M
         ...(method === 'POST' ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) } : {}),
       });
       // the body may be no JSON at all: a page of the web server in front of the site, whose status is still its answer
-      const json = await res.json().catch(() => null);
+      const bytes = await cappedBody(res);
+      if (bytes === null) throw fail('SITE_UNAVAILABLE', `It answered more than ${RESPONSE_MAX_BYTES} bytes, which no answer of the site's is.`);
+      let json = null;
+      try {
+        json = JSON.parse(bytes.toString('utf8'));
+      } catch { /* no JSON */ }
       if (res.status >= 500 && res.status !== 503) throw fail('SITE_UNAVAILABLE', `It answered ${res.status}${codeOf(json?.error, '') && `, ${codeOf(json.error)}`}.`);
       const object = json !== null && typeof json === 'object' && !Array.isArray(json);
-      // a 429 with no JSON is that web server's limit on requests: a no, for the caller to read as it reads the site's
-      if (!object && res.status === 429) return { status: 429, json: {} };
+      // a 4xx with no JSON is that web server's no (its limit on requests, a body too large, a path it denies), with
+      // nothing passed on to the site: for the caller to read as it reads the site's, with no code
+      if (!object && res.status >= 400 && res.status < 500) return { status: res.status, json: {} };
       if (!object) throw fail('SITE_UNAVAILABLE', `It answered ${res.status} with no JSON object.`);
       return { status: res.status, json };
     })(), Math.min(CALL_TIMEOUT_MS, timeoutMs), () => Object.assign(fail('SITE_UNAVAILABLE', 'It took too long.'), { timedOut: true }));

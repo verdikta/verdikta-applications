@@ -4,11 +4,17 @@
 // for both: it lived in the client (src/lib/draft.js), which now takes it from here. Nothing of node and no dependency in this file: the client
 // bundles it.
 //
-// The oracle settings are the site's, not the maker's, and are not compared; nor are the two archive CIDs, which the
-// maker never sent.
+// The oracle settings are the site's, not the maker's: the arbiter class, the fee ceilings and the fee floor are not
+// compared, nor are the two archive CIDs, which the maker never sent. But the jury (v2) is the one of the class the
+// request names, and a caller that gives the jury it asked for has `jury` and `withBeacons` compared too: the tool's
+// `maker request` does, for an agent that has no person to show the jury to. The listing page gives none: it shows the
+// jury list() will store before it is sent, since a site may give every listing one jury of its own (SA_ORACLE_JURY).
 
 /** The arguments the rule covers, in the order it names them. */
 export const LIST_MISMATCH_FIELDS = Object.freeze(['artifact', 'disclosureKey', 'awards', 'lowestClassCounted', 'bondWei', 'fixWindow', 'disputeWindow', 'disclosureGrace', 'revealWindow', 'allowlist', 'valueAtRiskUsd', 'knownIssueIds']);
+/** And the two of the oracle settings it covers when it is given the jury asked for, in the order it names them. */
+export const JURY_MISMATCH_FIELDS = Object.freeze(['jury', 'withBeacons']);
+const JURY_FIELDS = Object.freeze(['K', 'M', 'N', 'P', 'timeout']);
 
 const SEVERITY_CLASSES = Object.freeze(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
 const OUTCOME_OF_CLASS = Object.freeze({ LOW: 2, MEDIUM: 3, HIGH: 4, CRITICAL: 5 }); // StakeAttestation.Outcome
@@ -42,9 +48,13 @@ function awardWei(amount) {
  * @param {{ spec: object, knownIssues?: object[], allowlist: string[] }} sent - the request the maker sent
  * @param {{ params: object, knownIssueIds: string[] }} list - the ready view's `list`
  * @param {(recipient: string) => string} keyBytes32 - the disclosure key as list() stores it; it may throw
- * @returns {string[]} the names of the arguments that differ, of LIST_MISMATCH_FIELDS
+ * @param {{ jury: { K: number, M: number, N: number, P: number, timeout: number }, withBeacons: boolean }|null} [asked]
+ *   the jury the request's class has (class-presets' listingOracleOf): given, `params.oracle` must hold that jury, each
+ *   of its five numbers as written, and the class's beacon flag or true (a site may ask for beacons on every listing,
+ *   which draws no jury the maker did not choose)
+ * @returns {string[]} the names of the arguments that differ, of LIST_MISMATCH_FIELDS then JURY_MISMATCH_FIELDS
  */
-export function listMismatches(sent, list, keyBytes32) {
+export function listMismatches(sent, list, keyBytes32, asked = null) {
   const { spec } = sent;
   const p = list.params;
   const out = [];
@@ -75,5 +85,11 @@ export function listMismatches(sent, list, keyBytes32) {
   const ids = issues.every((k) => typeof k?.id === 'string') ? issues.map((k) => `0x${k.id.slice('sha256:'.length)}`).sort() : null;
   // in the order answered: list() takes them ascending only, which is the order the request's ids are put in here
   if (ids === null || !sameItems(list.knownIssueIds, ids, lower)) out.push('knownIssueIds');
+  if (asked) {
+    const oracle = p.oracle !== null && typeof p.oracle === 'object' ? p.oracle : {};
+    const jury = oracle.jury !== null && typeof oracle.jury === 'object' ? oracle.jury : {};
+    if (!JURY_FIELDS.every((f) => text(jury[f]) !== null && text(jury[f]) === String(asked.jury[f]))) out.push('jury');
+    if (oracle.withBeacons !== true && oracle.withBeacons !== asked.withBeacons) out.push('withBeacons');
+  }
   return out;
 }

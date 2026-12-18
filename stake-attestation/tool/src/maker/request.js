@@ -20,6 +20,7 @@
 //
 // The baseline scan is the maker's alone: the site hands it out for a second sign-in, read-scan, held the same way.
 import { AbiCoder, keccak256 } from 'ethers';
+import { DEFAULT_LISTING_CLASS } from '@verdikta/stake-attestation-shared/class-presets';
 import { isCidShaped } from '@verdikta/stake-attestation-shared/execution-evidence';
 
 import { within } from '../context.js';
@@ -53,6 +54,8 @@ export function artifactHashOf(a) {
 }
 
 function whole(ctx, view, maker) {
+  // a view that says it is not ready is not a ready answer, whatever else it holds
+  if (view?.status !== 'ready') return false;
   try {
     ctx.encode('list', [view.list.params, view.list.listingCid, view.list.disputeCid, view.list.knownIssueIds]);
     // the hash it names is the hash of the artifact those arguments name, as the contract will compute it
@@ -97,8 +100,19 @@ const requestNotice = (ctx, body, key) => [
   `This asks ${ctx.site} to build and sign a listing of ${text(body.spec.repo)} at ${text(body.spec.baseCommit)}, with ${body.maker} as its maker.`,
   `Disclosure key: ${key.recipient} (${key.bytes32}), this folder's. Hunters encrypt their proofs to it.`,
   `Invited hunters: ${body.allowlist.length || 'none, so every hunter may commit'}. Known issues: ${body.knownIssues?.length ?? 0}.`,
+  `Jury class: ${body.juryClass ?? `${DEFAULT_LISTING_CLASS}, as the site gives a request that names none`}.`,
   'It signs a sign-in message for this request with the wallet, and a second one to read the baseline scan. A sign-in message is not a transaction: it costs nothing and moves no funds. Nothing goes to the chain.',
 ].join('\n');
+
+const SCAN_SIGN_IN = 'Reading the baseline scan takes a sign-in message signed with the wallet, which costs nothing and moves no funds.';
+
+/** What a run with --yes would do from the folder's stage: a new request, the saved one sent again, or a build followed. */
+function stageNotice(ctx, req, body, key, unanswered) {
+  if (req?.stage === 'ready') return `The listing is ready and saved. Its baseline scan is not read yet. ${SCAN_SIGN_IN}`;
+  if (req?.stage === 'sent') return `This folder's request ${req.id} is with ${ctx.site}: this follows its build, signs nothing new for it, and then reads the baseline scan. ${SCAN_SIGN_IN} Nothing goes to the chain.`;
+  if (req?.stage === 'signed') return `This folder holds a request signed by a run that stopped before the site's answer reached it: this sends those same bytes with that same sign-in, signs nothing new for it, follows the build and reads the baseline scan. ${SCAN_SIGN_IN} Nothing goes to the chain.`;
+  return `${requestNotice(ctx, body, key)}${unanswered ? '\nAn earlier request for this draft may have been taken: this one would be a second build.' : ''}`;
+}
 
 export async function runRequest(ctx, { listingDir, acknowledge = false, wait = false, maxWaitMs = REQUEST_WAIT_MAX_MS, sendAgain = false }) {
   // with `wait`, the time given is the whole run's, from here: the chain's answers are part of it
@@ -135,6 +149,10 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
     };
     let req = state.request;
     if (req && req.site !== ctx.site) throw fail('STATE_MISMATCH', `Its request was sent to ${req.site}.`);
+    // A request the site took has an id of its form, and only such an id is ever saved: one that is not (or none, at a
+    // stage that has one) is a state.json this tool did not write. Refused as it is, before the site is asked anything
+    // on it and before anything is removed: a site answers 404 for an id of no request at all.
+    if (req && (['sent', 'ready'].includes(req.stage) || req.id !== undefined) && !ID.test(text(req.id))) throw fail('STATE_INVALID', 'Its request id is not one the site gives.');
     // With that mark the tool cannot know whether a build is under way, so it sends no other request from this
     // folder unless it is told to (--send-again), and none for another draft: one folder holds one listing.
     const unanswered = req?.stage === 'unanswered';
@@ -214,7 +232,7 @@ export async function runRequest(ctx, { listingDir, acknowledge = false, wait = 
       if (req.scan !== 'unread') return done();
     }
     if (!acknowledge) {
-      ctx.notice(req?.stage === 'ready' ? 'The listing is ready and saved. Its baseline scan is not read yet: that takes a sign-in message signed with the wallet, which costs nothing and moves no funds.' : `${requestNotice(ctx, body, key)}${unanswered ? '\nAn earlier request for this draft may have been taken: this one would be a second build.' : ''}`);
+      ctx.notice(stageNotice(ctx, req, body, key, unanswered));
       throw fail('NEEDS_ACKNOWLEDGEMENT');
     }
     // Only a run with its --yes removes anything: files with no request, which a stop while one was forgotten or

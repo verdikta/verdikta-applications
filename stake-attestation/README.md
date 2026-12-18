@@ -1926,9 +1926,11 @@ verdikta-attest maker request ./listing --yes --send-again   # only after REQUES
 ```
 
 **The listing folder.** The maker writes the draft in it: `code_review.json` (what the listing API takes as `spec`) and,
-when the listing has them, `known_issues.json`, `allowlist.json` (the invited hunters' addresses) and
+when the listing has them, `known_issues.json`, `allowlist.json` (the invited hunters' addresses),
 `deployment_proof.json` (a contract listing's `{ signer, signature, creationTx? }`, passed on as it is: making that
-signature is not the tool's). The tool keeps its own files in `./listing/.verdikta-listing/`, mode 0700 with each file
+signature is not the tool's) and `jury_class.json` (the request's `juryClass`, the class preset whose jury every round
+of the listing asks for: a JSON string, `"small"`, `"medium"`, `"large"` or `"jumbo"`; with none the request names none
+and the site gives `small`; any other is `DRAFT_INVALID`, before anything is asked). The tool keeps its own files in `./listing/.verdikta-listing/`, mode 0700 with each file
 0600, as a claim folder's are kept (`src/workspace.js`): `disclosure-key.txt`, `state.json` (the request's id and
 stage), `request.json`, `view.json` (the site's answer), `validation-report.json`, `list.json` (the arguments of
 `list()`) and `scan.json`. Back that folder up: the private half of the disclosure key is
@@ -1955,7 +1957,12 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
 - **`maker request`** refuses a draft whose `stake.disclosureKey` is not the folder's key, naming both, before any network
   call (the CLI too, before it asks the RPC anything). A draft file that is a link, or larger than a request may be, is
   not read, and a draft with the folder's private half anywhere in a file's bytes, or in that file as it is sent (read
-  and written out again), in any letter case, is refused without repeating it (`DRAFT_HOLDS_PRIVATE_KEY`). Without `--yes` it says what it would sign and send, exits 3 and removes nothing. With it:
+  and written out again), in any letter case, is refused without repeating it (`DRAFT_HOLDS_PRIVATE_KEY`). Without `--yes` it says what it would sign and send from where the folder is (a new request; the
+  request a stopped run signed, sent again with its saved sign-in; or a build the site has, followed by its id), exits 3
+  and removes nothing. A saved request id that is not of the site's form, 32 lowercase hex digits, is `STATE_INVALID`,
+  with nothing asked of the site and nothing removed: no run of the tool saves one. No answer of the site is read past
+  `RESPONSE_MAX_BYTES` (16 MiB, `src/maker/site.js`), by its stated length or as it comes: a larger one is
+  `SITE_UNAVAILABLE`, and nothing of it is kept. With it:
   1. The site's `GET /api/status` must name the chain and the contract the tool is set to (`SITE_MISMATCH`); the chain
      id is taken as a number or as its decimal digits.
   2. It asks `POST /api/listings/challenge` and builds the sign-in message itself with the shared package's
@@ -1984,9 +1991,9 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      folder with no mark, forgets it with no mark. Any no to a request tried before or sent again leaves the mark, a
      400 too: what the site takes for a valid draft is its setting and can change, so the issues are said and the mark
      stays. A request is counted as tried just before it is sent. The time given is looked at once
-     that note is saved: if it has run out, nothing is sent and the note is taken back. A 429 that is the web server's own page, not the site's JSON, is a no like
-     the site's own for a request, and at the status it is the site limiting requests (`SITE_UNAVAILABLE`), not a
-     site of another chain. Any other answer with no id, a 5xx among them, is said with the site's code,
+     that note is saved: if it has run out, nothing is sent and the note is taken back. A 4xx that is the web server's own page, not the site's JSON (its 429, a 403 or a
+     413), is a no like the site's own for a request, with no code, and at the status a 429 is the site limiting
+     requests (`SITE_UNAVAILABLE`), not a site of another chain. Any other answer with no id, a 5xx among them, is said with the site's code,
      if it gave one, and so is a refused sign-in. A request, or its scan, at its challenge or its answer, is taken as
      forgotten by the site only on a 404 that says `LISTING_NOT_FOUND`.
   4. On `ready` it saves the view, the report and the arguments of `list()`, then signs in for the baseline scan
@@ -2006,13 +2013,17 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      and `listDiffers`, in the text and in `--json`), by the rule the listing page uses before it asks the wallet
      anything: `listMismatches`, which moved to the shared package (`shared/src/listMismatches.js`), one implementation
      for both. Windows the draft leaves out are common's defaults, an award is read in either of common's two forms,
-     and the disclosure key is compared as the bytes `list()` stores. The oracle settings and the two CIDs are the
-     site's and are not compared. An array is compared item by item, a scalar is never an array, a JSON number too
+     and the disclosure key is compared as the bytes `list()` stores. The oracle's arbiter class, fee ceilings and fee
+     floor (`minOracleFee`), and the two CIDs, are the site's and are not compared. The jury (v2) is the draft's class's:
+     `jury` and `withBeacons` are held to what `listingOracleOf` (`shared/src/classPresets.js`) gives for it, each of the
+     jury's five numbers as written, the beacon flag also taken when true, since a site may ask for beacons on every
+     listing. The listing page compares no jury and shows it instead; an agent has no one to show it to, so a site that
+     gives every listing one jury of its own (`SA_ORACLE_JURY`) has its jury named here as `jury`. An array is compared item by item, a scalar is never an array, a JSON number too
      large to be exact is nobody's amount, and known issue ids are read in the order answered, which `list()` takes
      ascending only: text that only reads the same is no match. `request` refuses nothing on the report and sends nothing to the chain: refusing to
      send arguments that differ is for the verb that sends them (#258), as the page refuses for a request of its own.
      `list.json` is what such a sender reads, so every run on a ready request first holds the saved answer together,
-     before anything is said or signed on it: `view.json` is this request's and whole, and `list.json` and
+     before anything is said or signed on it: `view.json` is this request's, says `ready` and is whole, and `list.json` and
      `validation-report.json` are what it holds, in any order of keys (`SAVED_ANSWER_CHANGED`). A folder restored
      without its `scan.json`, or with one that is not this request's scan, reads the scan again. A whole answer, or
      a scan, that is in the folder is taken from it, whatever a stop left the state at.

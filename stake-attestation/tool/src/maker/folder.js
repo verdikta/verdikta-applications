@@ -1,5 +1,5 @@
 // A maker's listing folder (node P50). The maker writes the draft in it: code_review.json, and known_issues.json,
-// allowlist.json and deployment_proof.json when the listing has them. The tool keeps its own files under
+// allowlist.json, deployment_proof.json and jury_class.json when the listing has them. The tool keeps its own files under
 // <listing-dir>/.verdikta-listing/, as a claim folder has .verdikta-claim/ (workspace.js: mode 0700, each file 0600,
 // measured on every read, written atomically): disclosure-key.txt, the pair in age-keygen's format, whose private
 // half is in that file and nowhere else (no output, no error, no log and no other file here ever holds it, but for
@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { disclosureRecipientOf } from '@verdikta/stake-attestation-shared/disclosure-key';
+import { DEFAULT_LISTING_CLASS, LISTING_CLASSES, listingOracleOf } from '@verdikta/stake-attestation-shared/class-presets';
 import { listMismatches } from '@verdikta/stake-attestation-shared/list-mismatches';
 
 import { codeReview } from '../common.js';
@@ -20,7 +21,7 @@ import { openWorkspace } from '../workspace.js';
 export const LISTING_STATE_DIR = '.verdikta-listing';
 export const KEY_FILE = 'disclosure-key.txt';
 /** The draft's files, by what each is in the request. */
-export const DRAFT_FILES = Object.freeze({ spec: 'code_review.json', knownIssues: 'known_issues.json', allowlist: 'allowlist.json', deploymentProof: 'deployment_proof.json' });
+export const DRAFT_FILES = Object.freeze({ spec: 'code_review.json', knownIssues: 'known_issues.json', allowlist: 'allowlist.json', deploymentProof: 'deployment_proof.json', juryClass: 'jury_class.json' });
 /** The site takes a request of at most this many bytes (server/src/app.js): no draft file is read past it. */
 const DRAFT_MAX_BYTES = 1024 * 1024;
 const IDENTITY_LINE = /^AGE-SECRET-KEY-1[0-9A-Z]+$/;
@@ -125,18 +126,22 @@ const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v)
 /**
  * The draft as the maker wrote it. Only its shape is read here: what a listing may say is the site's to check, with
  * @verdikta/common, and it answers with the issues it finds.
- * @returns {{ spec: object, knownIssues?: object[], allowlist: string[], deploymentProof?: object }}
+ * The jury class is read against the classes a listing may pick, since the tool compares the jury the site answers
+ * with that class's (listDiffers).
+ * @returns {{ spec: object, knownIssues?: object[], allowlist: string[], deploymentProof?: object, juryClass?: string }}
  */
 export function readDraft(listingDir, refuse) {
   const spec = readJson(listingDir, DRAFT_FILES.spec, { required: true, refuse });
   const knownIssues = readJson(listingDir, DRAFT_FILES.knownIssues, { refuse });
   const allowlist = readJson(listingDir, DRAFT_FILES.allowlist, { refuse }) ?? [];
   const deploymentProof = readJson(listingDir, DRAFT_FILES.deploymentProof, { refuse });
+  const juryClass = readJson(listingDir, DRAFT_FILES.juryClass, { refuse });
+  if (juryClass !== undefined && !LISTING_CLASSES.includes(juryClass)) throw fail('DRAFT_INVALID', `${DRAFT_FILES.juryClass} is not one of ${LISTING_CLASSES.map((c) => JSON.stringify(c)).join(', ')}.`);
   if (!isObject(spec) || !isObject(spec.stake)) throw fail('DRAFT_INVALID', `${DRAFT_FILES.spec} is not a draft with a stake block.`);
   if (knownIssues !== undefined && !Array.isArray(knownIssues)) throw fail('DRAFT_INVALID', `${DRAFT_FILES.knownIssues} is not a list.`);
   if (!Array.isArray(allowlist) || allowlist.some((a) => typeof a !== 'string')) throw fail('DRAFT_INVALID', `${DRAFT_FILES.allowlist} is not a list of addresses.`);
   if (deploymentProof !== undefined && !isObject(deploymentProof)) throw fail('DRAFT_INVALID', `${DRAFT_FILES.deploymentProof} is not an object.`);
-  return { spec, ...(knownIssues ? { knownIssues } : {}), allowlist, ...(deploymentProof ? { deploymentProof } : {}) };
+  return { spec, ...(knownIssues ? { knownIssues } : {}), allowlist, ...(deploymentProof ? { deploymentProof } : {}), ...(juryClass ? { juryClass } : {}) };
 }
 
 /**
@@ -170,13 +175,15 @@ export function heldDraft(ctx, listingDir) {
   return { ws, key, draft };
 }
 
-/** The body of POST /api/listings, less its signature: the draft, with this wallet as its maker. */
-export const requestBody = (draft, maker) => ({ spec: draft.spec, ...(draft.knownIssues ? { knownIssues: draft.knownIssues } : {}), allowlist: draft.allowlist, maker, ...(draft.deploymentProof ? { deploymentProof: draft.deploymentProof } : {}) });
+/** The body of POST /api/listings, less its signature: the draft, with this wallet as its maker, in the server's order. */
+export const requestBody = (draft, maker) => ({ spec: draft.spec, ...(draft.knownIssues ? { knownIssues: draft.knownIssues } : {}), allowlist: draft.allowlist, ...(draft.juryClass ? { juryClass: draft.juryClass } : {}), maker, ...(draft.deploymentProof ? { deploymentProof: draft.deploymentProof } : {}) });
 
 /**
  * Where the arguments of list() the site answered differ from the draft, by the rule the listing page uses before it
  * asks the wallet anything (the shared package's listMismatches): the names of those that differ, none when they are
- * the draft's. The windows a draft leaves out are @verdikta/common's defaults, as the site fills them in.
+ * the draft's. The windows a draft leaves out are @verdikta/common's defaults, as the site fills them in. The jury is
+ * compared too, with the one of the draft's class (the site's default when it names none), which the page leaves to
+ * the person who reads it: an agent has no one to show it to.
  */
 export function listDiffers(draft, list) {
   let stake;
@@ -186,7 +193,7 @@ export function listDiffers(draft, list) {
     stake = draft.spec.stake; // an amount common cannot read: the rule names it
   }
   const windows = Object.fromEntries(['fixWindowDays', 'disputeWindowHours', 'disclosureGraceHours', 'revealWindowDays'].map((k) => [k, stake[k]]));
-  return listMismatches({ ...draft, spec: { ...draft.spec, stake: { ...draft.spec.stake, ...windows } } }, list, keyBytes32);
+  return listMismatches({ ...draft, spec: { ...draft.spec, stake: { ...draft.spec.stake, ...windows } } }, list, keyBytes32, listingOracleOf(draft.juryClass ?? DEFAULT_LISTING_CLASS));
 }
 
 /** The SHA-256 the site names in the sign-in it asks for: of the request as it is sent, less its signature. */

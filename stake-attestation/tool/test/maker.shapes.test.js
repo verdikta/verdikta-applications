@@ -41,10 +41,10 @@ test('the stand-in site answers what the server answers: its routes, the fields 
     assert.deepEqual(Object.keys((await call('GET', '/api/status')).json), ['chainId', 'contract']);
 
     // the challenge: the fields the sign-in holds, and the message shared builds from them
-    const made = /const c = \{\n([\s\S]*?)\n {6}\};\n {6}c\.message = authMessage\(c\);/.exec(server('auth/walletAuth.js'));
+    const made = /const c = \{ ([^}]*) \};\n {6}c\.message = authMessage\(c\);/.exec(server('auth/walletAuth.js'));
     const body = { spec: draftFor(codeReview.generateDisclosureKeyPair().recipient), allowlist: [], maker: wallet.address };
     const challenge = (await call('POST', '/api/listings/challenge', body)).json;
-    assert.deepEqual(Object.keys(challenge), [...keysAt(made[1], 8), 'message']);
+    assert.deepEqual(Object.keys(challenge), [...made[1].split(', ').map((f) => f.split(':')[0]), 'message']);
     // the digest is of the request as it was sent, less its signature, and the resource names it
     assert.match(server('listing/request.js'), /const \{ auth, \.\.\.signed \} = body;[\s\S]{0,400}?const signedBody = JSON\.stringify\(signed\);\n.*digest: crypto\.createHash\('sha256'\)\.update\(signedBody\)\.digest\('hex'\)/);
     assert.match(server('listing/service.js'), /auth\.challenge\(\{ action: LIST_ACTION, resource: `list-request:\$\{request\.digest\}`, address: request\.maker \}\)/);
@@ -117,6 +117,6 @@ test('the README\'s tool section describes the maker\'s verbs and the listing fo
   const section = readme.slice(start, readme.indexOf('\n## ', start + 1));
   for (const line of ['verdikta-attest maker keygen ./listing', 'verdikta-attest maker request ./listing --yes --wait']) assert.ok(section.includes(line), line);
   const flat = section.replace(/\s+/g, ' ');
-  for (const said of ['.verdikta-listing/', 'disclosure-key.txt', 'code_review.json', 'known_issues.json', 'allowlist.json', 'deployment_proof.json', 'VERDIKTA_SITE_URL', '/api/status', 'listMatches', 'listDiffers']) assert.ok(flat.includes(said), said);
+  for (const said of ['.verdikta-listing/', 'disclosure-key.txt', 'code_review.json', 'known_issues.json', 'allowlist.json', 'deployment_proof.json', 'jury_class.json', 'RESPONSE_MAX_BYTES', 'STATE_INVALID', 'VERDIKTA_SITE_URL', '/api/status', 'listMatches', 'listDiffers']) assert.ok(flat.includes(said), said);
   assert.match(flat, /Back that folder up: the private half of the disclosure key is in it and nowhere else/);
 });

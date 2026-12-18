@@ -9,7 +9,7 @@
 // a 400, at the challenge or with `invalidAt: 'submit'` at the request), `outcome` (ready, refused or error),
 // `pending` (how many reads say building first), `scanStatus`, `tamper` (a function over a challenge before it is
 // answered), `alterView` and `alterScan` (one over a listing's view, or its scan, as it is read), `submitAnswer` (what a
-// request with a good sign-in is answered, in the place of a job), `submitDelayMs` (how long a request's answer takes), `submitFirst` (what any request is answered, before its sign-in is read), `notFound` (the error of a 404), `limited` (a route the web server in front answers 429 with a page of its own, passing nothing on), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
+// request with a good sign-in is answered, in the place of a job), `submitDelayMs` (how long a request's answer takes), `submitFirst` (what any request is answered, before its sign-in is read), `notFound` (the error of a 404), `limited` (a route the web server in front answers `limitedStatus`, 429 unless set, with a page of its own, passing nothing on), `dropAnswer` (the request is taken, and the connection cut before its answer), `noId` (it is taken,
 // and answered 202 with no id), and `viewDelayMs`, `statusDelayMs` and `scanDelayMs` (how long a read of a listing,
 // of the status, or a scan's challenge takes to answer).
 import crypto from 'node:crypto';
@@ -18,7 +18,9 @@ import { ethers } from 'ethers';
 import { LIST_ACTION, authMessageText } from '@verdikta/stake-attestation-shared/auth-message';
 import { encodeSiteAuth, encodeSiteRequest, verifySiteRequest } from '@verdikta/stake-attestation-shared/site-request';
 
-import { IMAGE, buildArchives, listParamsFor } from './world.js';
+import { DEFAULT_LISTING_CLASS, listingOracleOf } from '@verdikta/stake-attestation-shared/class-presets';
+
+import { IMAGE, ORACLE, buildArchives, listParamsFor } from './world.js';
 
 export const SCAN_MARKER = 'SCAN-FINDING-MARKER-5d1e';
 export const iso = (ms) => new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.[0-9]{3}Z$/, 'Z');
@@ -28,7 +30,7 @@ const LIMITS = { cpus: 2, memoryMb: 4096, buildSeconds: 13, testSeconds: 5, runS
 export async function startListingApi(w) {
   const api = { calls: [], listings: new Map(), challenges: new Map(), accepted: 0 };
   api.reset = () => Object.assign(api, {
-    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, submitAnswer: null, submitFirst: null, limited: null, submitDelayMs: 0, notFound: 'LISTING_NOT_FOUND', dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
+    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, submitAnswer: null, submitFirst: null, limited: null, limitedStatus: 429, submitDelayMs: 0, notFound: 'LISTING_NOT_FOUND', dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
   });
   api.reset();
 
@@ -51,7 +53,7 @@ export async function startListingApi(w) {
     const out = {
       id: job.id, status, createdAt: job.at, updatedAt: job.at,
       listing: { repo: spec.repo, baseCommit: spec.baseCommit, artifact: spec.artifact ?? { kind: 'repo' } },
-      maker: job.body.maker, refusal: null, scan: { status: 'pending' }, artifactHash: null,
+      maker: job.body.maker, juryClass: job.body.juryClass ?? DEFAULT_LISTING_CLASS, refusal: null, scan: { status: 'pending' }, artifactHash: null,
       disclosureKey: { recipient: spec.stake.disclosureKey, bytes32: null },
       validationReport: null, run: null, error: null, archives: null, list: null, trust: null, devTrust: null,
     };
@@ -62,7 +64,8 @@ export async function startListingApi(w) {
     const built = { ...spec, env: { image: IMAGE, from: spec.env.from, platform: 'linux/amd64', unpackedBytes: 812000000 }, limits: LIMITS };
     const archives = buildArchives(built, w.builderKey, { knownIssues });
     const cids = { listing: w.ipfs.put(archives.listing), dispute: w.ipfs.put(archives.dispute) };
-    const { params, knownIssueIds } = listParamsFor(built, { knownIssues, allowlist });
+    // the site's oracle, with the jury and the beacon flag of the request's class (server/src/listing/listParams.js listingOracle)
+    const { params, knownIssueIds } = listParamsFor(built, { knownIssues, allowlist, oracle: { ...ORACLE, ...listingOracleOf(job.body.juryClass ?? DEFAULT_LISTING_CLASS) } });
     if (spec.artifact?.kind === 'contract') params.artifact = { kind: 1, repo: spec.repo, baseCommit: spec.baseCommit, chainId: BigInt(spec.artifact.chainId), addr: ethers.getAddress(spec.artifact.address.toLowerCase()) };
     const a = params.artifact;
     const coder = ethers.AbiCoder.defaultAbiCoder();
@@ -132,8 +135,8 @@ export async function startListingApi(w) {
       const route = new URL(req.url, 'http://x').pathname;
       api.calls.push({ method: req.method, route, body });
       if (api.limited === route) {
-        res.writeHead(429, { 'content-type': 'text/html' });
-        return res.end('<html><head><title>429 Too Many Requests</title></head><body><center><h1>429 Too Many Requests</h1></center></body></html>');
+        res.writeHead(api.limitedStatus, { 'content-type': 'text/html' });
+        return res.end(`<html><head><title>${api.limitedStatus} ${http.STATUS_CODES[api.limitedStatus]}</title></head><body><center><h1>${api.limitedStatus}</h1></center></body></html>`);
       }
       let status = 500;
       let out = { error: 'INTERNAL' };

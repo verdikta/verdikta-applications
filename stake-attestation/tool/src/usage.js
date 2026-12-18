@@ -98,8 +98,8 @@ A claim folder holds finding.json, report.md, poc.patch and optionally fix.patch
 files in <claim-dir>/.verdikta-claim/: back that folder up, since losing its keys forfeits the bond.
 A run that stops can be run again: it goes on from what was saved, and never pays twice.
 
-A listing folder holds the maker's draft: code_review.json, and known_issues.json, allowlist.json and
-deployment_proof.json when the listing has them. The maker's verbs keep their files in
+A listing folder holds the maker's draft: code_review.json, and known_issues.json, allowlist.json,
+deployment_proof.json and jury_class.json when the listing has them. The maker's verbs keep their files in
 <listing-dir>/.verdikta-listing/: the disclosure key, the request and the site's answer, the report,
 the scan and the arguments of list(). Back that folder up: the private half of the disclosure key is
 in it and nowhere else, and without it no proof a hunter discloses to the listing can be read. A

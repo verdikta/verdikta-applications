@@ -308,7 +308,7 @@ test('every verdikta-attest command they name is one of the CLI\'s, and each fla
 
 test('every --flag anywhere in them is the CLI\'s, or one of the few another command line owns', () => {
   const parsed = parsedFlags();
-  const FOREIGN = new Map([['--branch', /^\s*git clone /], ['--cached', /\bgit diff --cached\b/], ['--match-test', /\bforge test --match-test\b/], ['--ignore-scripts', /\bnpm ci\b/], ['--max-time', /^\s*curl /]]);
+  const FOREIGN = new Map([['--branch', /^\s*git clone /], ['--cached', /\bgit diff --cached\b/], ['--match-test', /\bforge test --match-test\b/], ['--ignore-scripts', /\bnpm ci\b/]]);
   for (const [name, text] of docs()) {
     lines(text).forEach((line, i) => {
       for (const m of line.matchAll(/(?<![\w-])--[a-z][a-z-]*/g)) {
@@ -744,10 +744,9 @@ test('no per-listing value is stated as a fact: no amount, address or hash, and 
       // the memory a run's sandbox asks for: the class's hard limit, which no listing and no setting changes
       String(codeReview.CLASS_HARD_LIMITS.memoryMb),
     ]);
-    // in the maker's part alone (node P49): the constants it states, a dispute statement's size and the proof file's, each
-    // the code's own, and the most the site's page reads of a disclosed ciphertext, with the one byte more at which M10's
-    // read stops
-    const makerOnly = new Set([...statedConstants(makerPart(text)).map((s) => value(s.name)), codeReview.MAX_DISPUTE_STATEMENT_BYTES, controlFileMaxBytes(), maxCiphertextBytes(), maxCiphertextBytes() + 1].map(String));
+    // in the maker's part alone (node P49): the constants it states, and a dispute statement's size and the proof file's,
+    // each the code's own
+    const makerOnly = new Set([...statedConstants(makerPart(text)).map((s) => value(s.name)), codeReview.MAX_DISPUTE_STATEMENT_BYTES, controlFileMaxBytes()].map(String));
     for (const m of stripped.matchAll(/(?<!\w|\d\.)\d{3,}(?!\w|\.\d)/g)) assert.ok(allowed.has(m[0]) || (makerOnly.has(m[0]) && inMakerPart(name, stripped, m.index)), `${name}: ${m[0]} is a number nothing here checks (a listing's value?)`);
     assert.doesNotMatch(stripped, /\b\d+(?:\.\d+)?\s*(?:ETH|wei|gwei)\b/i, `${name}: an amount`);
     assert.doesNotMatch(text, /0x[0-9a-fA-F]{8,}/, `${name}: an address or a hash`);

@@ -422,6 +422,7 @@ const runningSection = () => {
 // The names the kit may hold, each one the site's or a public service the code needs. A new one is added here, in review.
 const HOSTS = new Set([
   SITE,
+  `test.${SITE}`, // the v2 test site, the kit's second instance on the same host (README "The test site")
   'sepolia.base.org', // Base's public RPC endpoint: the client's reads (client.env, the CSP)
   'gateway.pinata.cloud', 'ipfs.io', // the public gateways the check page reads a disclosed ciphertext from (client.env, the CSP)
   'api.github.com', // the workflow backend and the fork label (SA_GITHUB_API_URL's default)

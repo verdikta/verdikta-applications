@@ -1,0 +1,43 @@
+# The test site's server (https://test.verifiers.verdikta.org; README "Running the site", "The test site"): the second
+# instance on the host, beside verdikta-verifiers.service and apart from it. Install as
+# /etc/systemd/system/verdikta-verifiers-test.service (deploy/test-site.sh, step start). It runs server/src/index.js
+# from the test site's own release checkout at /opt/verdikta-verifiers-test, as its own unprivileged user
+# verifiers-test (not the first site's user, so neither server can read the other's environment file, keeper key or
+# state; not in the docker group: the scan uses that user's own rootless Docker), with every setting in
+# /etc/verdikta-verifiers-test/server.env (deploy/server.env.example with deploy/test-site.env's lines). Its state is
+# under /var/lib/verdikta-verifiers-test. Otherwise it is verdikta-verifiers.service, line for line
+# (server/test/deployTestSite.test.js holds the two to each other).
+# One per deployment: its keeper is the deployment's only keeper (README, "The feed, the record and the badge").
+[Unit]
+Description=Verdikta stake attestation site server, v2 test site (test.verifiers.verdikta.org)
+Documentation=https://github.com/verdikta/verdikta-applications/blob/main/stake-attestation/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=verifiers-test
+Group=verifiers-test
+EnvironmentFile=/etc/verdikta-verifiers-test/server.env
+WorkingDirectory=/opt/verdikta-verifiers-test/stake-attestation/server
+ExecStart=/usr/bin/node src/index.js
+Restart=on-failure
+RestartSec=10s
+# SIGTERM: the server closes its indexer and keeper (src/index.js); a scan's docker run passes it to its container.
+TimeoutStopSec=60s
+# /var/lib/verdikta-verifiers-test: SA_DATA_DIR (which the server makes) and SA_BUILDER_WORK_DIR (which it does not)
+StateDirectory=verdikta-verifiers-test verdikta-verifiers-test/work
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

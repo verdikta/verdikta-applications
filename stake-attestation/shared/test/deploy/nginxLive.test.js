@@ -15,7 +15,11 @@ import { parseHeaderInclude } from '../../src/deployKit.js';
 
 const LIVE = process.env.SA_DEPLOY_NGINX_LIVE === '1';
 const here = path.dirname(fileURLToPath(import.meta.url));
-const SITE = 'verifiers.verdikta.org';
+// The site under test, and the port its server listens on: the first site by default; CI's deploy job runs this once
+// more for the test site (SA_DEPLOY_SITE=test.verifiers.verdikta.org, SA_DEPLOY_UPSTREAM_PORT=5010), with both sites'
+// configs installed side by side as the host has them.
+const SITE = process.env.SA_DEPLOY_SITE || 'verifiers.verdikta.org';
+const UPSTREAM_PORT = Number(process.env.SA_DEPLOY_UPSTREAM_PORT || 5009);
 const HEADERS = parseHeaderInclude(fs.readFileSync(path.join(here, '..', '..', '..', 'deploy', 'nginx', `${SITE}-headers.conf`), 'utf8'));
 const opts = { skip: !LIVE && 'set SA_DEPLOY_NGINX_LIVE=1 with nginx running the kit (CI\'s deploy job)' };
 
@@ -35,7 +39,7 @@ before(async () => {
   });
   await new Promise((resolve, reject) => {
     stub.once('error', reject);
-    stub.listen(5009, '127.0.0.1', resolve);
+    stub.listen(UPSTREAM_PORT, '127.0.0.1', resolve);
   });
 });
 
@@ -109,7 +113,7 @@ test('/agents.txt and /llms.txt: 200, text/plain; charset=utf-8, the include fil
   }
 });
 
-test('/api is proxied to 127.0.0.1:5009 as it was asked, with the site\'s host; nothing else is', opts, async () => {
+test('/api is proxied to the site\'s server on loopback as it was asked, with the site\'s host; nothing else is', opts, async () => {
   seen.length = 0;
   const r = await ask({ method: 'POST', pathname: '/api/listings/deployment-message', body: '{"a":1}' });
   assert.equal(r.status, 200);

@@ -10,6 +10,8 @@
 // compare them with the deployed constants.
 import { AbiCoder, getAddress, keccak256 } from 'ethers';
 
+import { LISTING_CLASSES, listingOracleOf } from '@verdikta/stake-attestation-shared/class-presets';
+
 import { codeReview } from '../common.js';
 
 export const LIST_LIMITS = Object.freeze({
@@ -102,11 +104,28 @@ export function listIssues(spec) {
 }
 
 /**
+ * The oracle settings list() stores for a listing of class `juryClass` (owner decision, 2026-11-24: listings use
+ * the bounty program's class presets, shared/src/classPresets.js): the site's fees and fee floor, the class's
+ * jury, and its beacon flag (Jumbo's is on) or the site's when that is on. With SA_ORACLE_JURY set
+ * (config.oracleJuryFixed) every listing has that jury, and the class sets only the beacon flag.
+ * @param {{ oracle: object, oracleJuryFixed?: boolean }} config
+ * @param {string} juryClass - a listing class (LISTING_CLASSES)
+ */
+export function listingOracle(config, juryClass) {
+  const preset = listingOracleOf(juryClass);
+  return {
+    ...config.oracle,
+    withBeacons: Boolean(config.oracle.withBeacons || preset.withBeacons),
+    jury: { ...(config.oracleJuryFixed ? config.oracle.jury : preset.jury) },
+  };
+}
+
+/**
  * @param {object} o
  * @param {object} o.spec - the listing archive's code_review.json
  * @param {object[]|null} o.knownIssues - its known_issues.json, parsed
  * @param {string[]} o.allowlist - checksummed hunter addresses (empty: open)
- * @param {object} o.oracle - config.oracle
+ * @param {object} o.oracle - the listing's oracle settings (listingOracle), the jury with them
  * @param {string} o.listingCid
  * @param {string} o.disputeCid
  */
@@ -123,7 +142,7 @@ export function listArguments({ spec, knownIssues, allowlist, oracle, listingCid
       ...listWindows(spec),
       allowlist: [...allowlist],
       valueAtRiskUsd: String(spec.stake.valueAtRiskUsd ?? 0),
-      oracle: { ...oracle },
+      oracle: { ...oracle, ...(oracle.jury ? { jury: { ...oracle.jury } } : {}) },
     },
     listingCid,
     disputeCid,
@@ -168,4 +187,41 @@ export function termsDiffer(terms, onchain) {
     || Number(onchain.revealWindow) !== terms.revealWindow
     || String(onchain.valueAtRiskUsd) !== String(terms.valueAtRiskUsd)
     || !sameList([...list(onchain.knownIssueIds)].sort(), [...terms.knownIssueIds].sort());
+}
+
+const ORACLE_FIELDS = ['requestedClass', 'maxOracleFee', 'disputeMaxOracleFee', 'minOracleFee', 'alpha'];
+const JURY_FIELDS = ['K', 'M', 'N', 'P', 'timeout'];
+
+/**
+ * Whether a getListing answer's oracle settings are other than the ones this site's listing flow writes
+ * (listingOracle, for one of the listing classes). The archive does not hold them, so termsDiffer cannot
+ * compare them, and they decide who judges every claim: a maker who lists the signed archive with its own
+ * class, a fee ceiling only its own arbiters post under, or a price boost they alone get, picks the jury of
+ * its own claims and takes its hunters' bonds. Only what can favour nobody is accepted besides: a smaller
+ * price boost (with none, scaling 1, the base cost does nothing).
+ * The fee floor must be the site's own. A higher one was accepted until 2026-12-08, as paying every juror
+ * more and favouring nobody; but a claim's hunter prepays max(floor, ceiling) for every seat, the contract
+ * bounds the floor only at 2^96, and a maker who listed with a floor no hunter can pay kept a listing that
+ * counted and a badge that said no finding was upheld, on code nobody could afford to claim against.
+ * Excluded classes (StakeAttestation.excludeClasses, set by the maker before the opening fund) are
+ * the same power by another door: a maker that leaves out every class but its own arbiters' picks
+ * its juries, and one that leaves out all of them gets no jury at all. This site's flow never
+ * writes any, so any exclusion differs; so does an answer that does not say (it is read from the
+ * lens beside getListing, and a listing is not counted on half an answer).
+ * @param {{ oracle: object, oracleJuryFixed?: boolean }} config - loadConfig()
+ * @param {object} onchain - getListing (chain/codec.js's JSON)
+ */
+export function oracleDiffers(config, onchain) {
+  const o = onchain?.oracle;
+  const site = config.oracle;
+  if (!o || !o.jury) return true;
+  if (!/^[0-9]+$/.test(String(onchain.excludedClasses ?? '')) || BigInt(onchain.excludedClasses) !== 0n) return true;
+  if (ORACLE_FIELDS.some((f) => String(o[f]) !== String(site[f]))) return true;
+  const scaling = BigInt(o.maxFeeBasedScaling);
+  if (scaling > BigInt(site.maxFeeBasedScaling)) return true;
+  if (scaling !== 1n && String(o.estimatedBaseCost) !== String(site.estimatedBaseCost)) return true;
+  return !LISTING_CLASSES.some((cls) => {
+    const want = listingOracle(config, cls);
+    return Boolean(o.withBeacons) === want.withBeacons && JURY_FIELDS.every((f) => String(o.jury[f]) === String(want.jury[f]));
+  });
 }

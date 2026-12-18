@@ -12,18 +12,19 @@ const networks = {
     name: 'Base Sepolia',
     rpcUrl: 'https://sepolia.base.org',
     explorer: 'https://sepolia.basescan.org',
-    // ETH-funded ReputationAggregator (LINK rail retired)
-    verdiktaAggregatorAddress: '0xe8a385E473EA710c5a88Cc72681a16a26fe380e4',
-    verdiktaAggregatorDeployBlock: 42_598_251, // lower bound for event scans
+    // The v2 aggregator (one serves every jury size) is the escrow's, read with escrow.aggregator()
+    // at startup; VERDIKTA_AGGREGATOR_BASE_SEPOLIA overrides it.
+    verdiktaAggregatorEnv: 'VERDIKTA_AGGREGATOR_BASE_SEPOLIA',
+    // lower bound for analytics event scans: the v2 aggregator's deploy block
+    verdiktaAggregatorDeployBlockEnv: 'VERDIKTA_AGGREGATOR_DEPLOY_BLOCK_BASE_SEPOLIA',
   },
   'base': {
     chainId: 8453,
     name: 'Base',
     rpcUrl: 'https://mainnet.base.org',
     explorer: 'https://basescan.org',
-    // ETH-funded ReputationAggregator (LINK rail retired)
-    verdiktaAggregatorAddress: '0xd8F38bCBEE43bE3bd31655a563f20c9B3e67142a',
-    verdiktaAggregatorDeployBlock: 47_087_827, // lower bound for event scans
+    verdiktaAggregatorEnv: 'VERDIKTA_AGGREGATOR_BASE',
+    verdiktaAggregatorDeployBlockEnv: 'VERDIKTA_AGGREGATOR_DEPLOY_BLOCK_BASE',
   },
 };
 
@@ -80,9 +81,10 @@ const config = {
   // Contract addresses
   // BountyEscrow address selected based on NETWORK
   bountyEscrowAddress: bountyEscrowAddresses[networkKey] || '',
-  // Verdikta aggregator from network config (determined by NETWORK)
-  verdiktaAggregatorAddress: networkDefaults.verdiktaAggregatorAddress,
-  verdiktaAggregatorDeployBlock: networkDefaults.verdiktaAggregatorDeployBlock || 0,
+  // The v2 aggregator, when set for this network; otherwise server.js reads escrow.aggregator().
+  // Deploy block: the lower bound for analytics event scans.
+  verdiktaAggregator: String(process.env[networkDefaults.verdiktaAggregatorEnv] || '').trim(),
+  verdiktaAggregatorDeployBlock: parseInt(process.env[networkDefaults.verdiktaAggregatorDeployBlockEnv]) || 0,
   verdiktaRpcUrl: getVerdiktaRpcUrl(),
 
   // The bounty site's public URL. A mutual wager's terms name it on their "Site" line, and
@@ -93,12 +95,31 @@ const config = {
 
   // Server settings
   port: parseInt(process.env.PORT) || 5005,
-  host: process.env.HOST || '0.0.0.0',
+  // Loopback by default: nginx proxies to it. Set HOST=0.0.0.0 only to expose it without the proxy.
+  host: process.env.HOST || '127.0.0.1',
   nodeEnv: process.env.NODE_ENV || 'development',
 
   // Blockchain sync settings
   useBlockchainSync: process.env.USE_BLOCKCHAIN_SYNC === 'true',
   syncIntervalSeconds: parseInt(process.env.SYNC_INTERVAL_SECONDS) || 20,
+  // Blocks the event sync stays behind the head (utils/syncService.js syncHead): a reorg or a lagging
+  // RPC node within this depth loses no events. Round state (the hot poll, the keeper) reads the head.
+  syncConfirmations: process.env.SYNC_CONFIRMATIONS !== undefined && /^\d+$/.test(process.env.SYNC_CONFIRMATIONS)
+    ? parseInt(process.env.SYNC_CONFIRMATIONS, 10) : 3,
+
+  // Round keeper (utils/roundKeeper.js): a funded key that moves v2 rounds along (draw, close
+  // commits, promote, close failed rounds, expire re-runs). Optional: without it every step stays
+  // available to anyone through the calldata endpoints. Keep it in the secrets file, not .env.
+  keeperPrivateKey: process.env.KEEPER_PRIVATE_KEY || '',
+  // Seconds between the keeper's own passes over the rounds in flight (SyncService.keeperTick). It
+  // runs apart from the event sync: a round with an absent juror needs closeCommits and then promote
+  // within about 145 s of T+, which a slow or backed-off sync cycle used to miss.
+  keeperIntervalSeconds: /^\d+$/.test(process.env.KEEPER_INTERVAL_SECONDS || '') && parseInt(process.env.KEEPER_INTERVAL_SECONDS, 10) >= 1
+    ? parseInt(process.env.KEEPER_INTERVAL_SECONDS, 10) : 10,
+  // Seconds a result that does NOT pass is left to its hunter before the keeper finalizes it (a pass
+  // is never finalized by the keeper). An unfinalized result holds one of the bounty's 64 slots.
+  keeperFinalizeAfterSeconds: /^\d+$/.test(process.env.KEEPER_FINALIZE_AFTER_SECONDS || '')
+    ? parseInt(process.env.KEEPER_FINALIZE_AFTER_SECONDS, 10) : 300,
 
   // IPFS settings
   ipfsGateway: process.env.IPFS_GATEWAY || 'https://ipfs.io',
@@ -148,11 +169,15 @@ config.rpcProviderUrl = config.rpcUrl;
 
 // BOUNTY ORACLE DEFAULTS (the key is still `submissionDefaults` to minimise churn).
 //
-// Since the September 2026 BountyEscrow revision these four values are chosen by
-// the CREATOR at createBounty time (the `oracle` member of the CreateParams struct)
-// and used verbatim for every evaluation of that bounty. Hunters no longer pass
-// any of them to prepareSubmission — the contract reads bounty.oracle and sizes
-// ethMaxBudget = aggregator.maxTotalFee(bounty.oracle.maxOracleFee).
+// These values are chosen by the CREATOR at createBounty time (the `oracle` member
+// of the CreateParams struct, which also carries minOracleFee and withBeacons; those
+// two come from the size-class presets in shared/classPresets.js, not from here).
+// Hunters pass none of them to prepareSubmission. At start the escrow clamps the
+// fee ceiling to the aggregator's live maxOracleFee (effectiveOracleParams) and
+// sizes the prepay as aggregator.maxTotalFee(maxOracleFee, minOracleFee, withBeacons, K, P) for
+// the bounty's own jury: juror x (K + bonusMultiplier x P [+ the beacon quorum]) + eff x (drawRewardFees +
+// promoteRewardFees), where eff = min(maxOracleFee, the aggregator's ceiling) and
+// juror = max(eff, minOracleFee).
 //
 // They are the defaults for POST /api/jobs/create (oracleMaxOracleFee /
 // oracleAlpha / oracleEstimatedBaseCost / oracleMaxFeeBasedScaling), the create
@@ -173,7 +198,7 @@ config.submissionDefaults = {
 // These are the blocks at or just before the BountyEscrow deployment transactions.
 // Used as the starting point for bootstrap event replay.
 const deploymentBlocks = {
-  'base-sepolia': 46_734_719,  // ETH BountyEscrow v0.5.0 0x1B4F…e08f (lens + wallet clones), 2026-09-12
+  'base-sepolia': 70_208_672,  // v2 BountyEscrow 0xc5f1…651e (aggregator 0x6EC2…2033), testnet fielding 2026-12-11
   'base':         51_224_966,  // ETH BountyEscrow v0.5.0 0xA741…D3f6 (lens + wallet clones), 2026-09-12
 };
 

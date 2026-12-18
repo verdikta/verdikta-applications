@@ -15,6 +15,9 @@ process.on('unhandledRejection', (reason) => {
 
 const app = express();
 const PORT = parseInt(process.env.PORT, 10) || 5007;
+// Loopback by default (review 2026-12-09): the web server in front (nginx, or Vite's dev proxy) is the intended
+// client, and this API has no authentication of its own. Set HOST=0.0.0.0 only where it must be reached directly.
+const HOST = process.env.HOST || '127.0.0.1';
 
 app.use(cors());
 app.use(express.json({ limit: '1mb' }));
@@ -30,6 +33,6 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ success: false, error: 'Internal server error' });
 });
 
-app.listen(PORT, () => {
-  logger.info(`example-agents server listening on port ${PORT}`);
+app.listen(PORT, HOST, () => {
+  logger.info(`example-agents server listening on ${HOST}:${PORT}`);
 });

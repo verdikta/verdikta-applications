@@ -6,32 +6,21 @@ async function main() {
   const network = hre.network.name;
   const chainId = (await hre.ethers.provider.getNetwork()).chainId;
   
-  const {
-    VERDIKTA_AGGREGATOR_BASE,
-    VERDIKTA_AGGREGATOR_BASE_SEPOLIA
-  } = process.env;
-
-  // Pick the ETH-funded aggregator by network
-  let verdikta;
-
-  if (network === "base") {
-    verdikta = VERDIKTA_AGGREGATOR_BASE;
-  } else if (network === "base_sepolia") {
-    verdikta = VERDIKTA_AGGREGATOR_BASE_SEPOLIA;
-  } else {
-    throw new Error(`Unsupported network ${network}. Use base or base_sepolia.`);
-  }
-
-  if (!verdikta) throw new Error("Set VERDIKTA_AGGREGATOR address in .env for this network");
+  // The v2 aggregator (verdikta-dispatcher beacon branch): one deployment serves every jury size,
+  // since each bounty carries its own jury (K, M, N, P, timeout) and sends it with every request.
+  // Fixed for the escrow's life.
+  const suffix = network === "base" ? "BASE" : network === "base_sepolia" ? "BASE_SEPOLIA" : null;
+  if (suffix === null) throw new Error(`Unsupported network ${network}. Use base or base_sepolia.`);
+  const aggregator = parseAggregator(suffix);
 
   const [deployer] = await hre.ethers.getSigners();
   console.log(`Deployer: ${deployer.address}`);
   console.log(`Network : ${network} (${chainId})`);
-  console.log(`Verdikta Aggregator (ETH): ${verdikta}`);
+  console.log(`Aggregator: ${aggregator}`);
 
   // Deploy BountyEscrow
   const Escrow = await hre.ethers.getContractFactory("BountyEscrow");
-  const escrow = await Escrow.deploy(verdikta);
+  const escrow = await Escrow.deploy(aggregator);
   await escrow.waitForDeployment();
   const escrowAddr = await escrow.getAddress();
   const deployTx = escrow.deploymentTransaction();
@@ -69,7 +58,7 @@ async function main() {
       BountyEscrow: escrowAddr,
       BountyEscrowLens: lensAddr,
       EvaluationWalletImplementation: walletImplAddr,
-      VerdiktaAggregator: verdikta
+      VerdiktaAggregator: aggregator
     }
   });
 
@@ -87,16 +76,16 @@ if (process.env.BASESCAN_API_KEY) {
     try {
       await hre.run("verify:verify", {
         address: escrowAddr,
-        constructorArguments: [verdikta]
+        constructorArguments: [aggregator]
       });
       console.log("Verified successfully!");
-      // The lens has the same constructor argument. Verifying it separately lets the
+      // The lens takes no constructor argument. Verifying it separately lets the
       // explorer's read tab show the views the escrow's own source does not list.
       try {
         await hre.run("verify:verify", {
           address: lensAddr,
           contract: "contracts/BountyEscrowLens.sol:BountyEscrowLens",
-          constructorArguments: [verdikta]
+          constructorArguments: []
         });
         console.log("Lens verified successfully!");
       } catch (lensErr) {
@@ -110,7 +99,7 @@ if (process.env.BASESCAN_API_KEY) {
         await hre.run("verify:verify", {
           address: walletImplAddr,
           contract: "contracts/EvaluationWallet.sol:EvaluationWallet",
-          constructorArguments: [escrowAddr, verdikta]
+          constructorArguments: [escrowAddr, aggregator]
         });
         console.log("Wallet implementation verified successfully!");
       } catch (wErr) {
@@ -134,9 +123,7 @@ if (process.env.BASESCAN_API_KEY) {
         console.log(`Verify failed (attempt ${attempt}/${maxAttempts}):`, errorMsg);
         if (attempt === maxAttempts) {
           console.log("Try verifying manually later with:");
-          console.log(`  npx hardhat verify --network ${network} ${escrowAddr} "${verdikta}"`);
-          console.log(`  npx hardhat verify --network ${network} --contract contracts/BountyEscrowLens.sol:BountyEscrowLens ${lensAddr} "${verdikta}"`);
-          console.log(`  npx hardhat verify --network ${network} --contract contracts/EvaluationWallet.sol:EvaluationWallet ${walletImplAddr} "${escrowAddr}" "${verdikta}"`);
+          console.log(`  npx hardhat run deploy/verify.js --network ${network}   (reads the deployment file)`);
         } else {
           await new Promise(resolve => setTimeout(resolve, delayMs));
         }
@@ -146,6 +133,20 @@ if (process.env.BASESCAN_API_KEY) {
 }
 
 
+}
+
+/** VERDIKTA_AGGREGATOR_<NETWORK> -> one checksummed address. The old per-jury list
+ *  (VERDIKTA_AGGREGATORS_<NETWORK>) is still read when it holds exactly one address. */
+function parseAggregator(suffix) {
+  const one = String(process.env[`VERDIKTA_AGGREGATOR_${suffix}`] || "").trim();
+  const old = String(process.env[`VERDIKTA_AGGREGATORS_${suffix}`] || "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (one) return hre.ethers.getAddress(one);
+  if (old.length === 1) return hre.ethers.getAddress(old[0]);
+  if (old.length > 1) {
+    throw new Error(`VERDIKTA_AGGREGATORS_${suffix} lists ${old.length} aggregators: the escrow now takes ONE ` +
+      `(each bounty carries its jury). Set VERDIKTA_AGGREGATOR_${suffix} to the v2 aggregator.`);
+  }
+  throw new Error(`Set VERDIKTA_AGGREGATOR_${suffix} in .env: the v2 aggregator address`);
 }
 
 main().catch((e) => {

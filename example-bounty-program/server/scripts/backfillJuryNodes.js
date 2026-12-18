@@ -20,7 +20,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const AdmZip = require('adm-zip');
+const { openZip, readEntry, readBodyCapped } = require('../utils/safeZip');
 
 // ---- args ----
 const argv = process.argv.slice(2);
@@ -57,11 +57,11 @@ async function fetchJuryNodes(evaluationCid) {
         headers: { Accept: 'application/octet-stream, application/zip, */*' },
       });
       if (!res.ok) continue;
-      const buf = Buffer.from(await res.arrayBuffer());
-      const zip = new AdmZip(buf);
+      const buf = await readBodyCapped(res, 20 * 1024 * 1024);
+      const zip = openZip(buf);
       const entry = zip.getEntry('manifest.json');
       if (!entry) continue;
-      const manifest = JSON.parse(entry.getData().toString('utf8'));
+      const manifest = JSON.parse(readEntry(entry, 1024 * 1024).toString('utf8'));
       const aiNodes = manifest?.juryParameters?.AI_NODES;
       if (!Array.isArray(aiNodes)) return [];
       return aiNodes

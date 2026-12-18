@@ -1,0 +1,132 @@
+name: Stake attestation (Foundry)
+
+# The Foundry build of the stake-attestation contracts (issue #252; stake-attestation/README.md, "The Foundry
+# build"), which a stake listing of this repository runs from the repository's root. Hardhat stays the build that
+# deploys. This job holds the two builds to the same runtime code, the vendored files to their upstream, the
+# tests' interfaces to the contracts' ABIs, the tests to the rule that keeps a claim's build short, and the
+# listing draft to a commit that is still what a listing of the head would run. It calls no other workflow and
+# reads no secret.
+# claude/stake-attestation: the stake-attestation integration branch.
+
+on:
+  pull_request:
+    branches:
+      - main
+      - claude/stake-attestation
+    paths:
+      - 'foundry.toml'
+      - 'remappings.txt'
+      - '.env'
+      - '.gitattributes'
+      - 'stake-attestation/onchain/**'
+      - '.github/workflows/stake-attestation-foundry.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stake-attestation-foundry-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The forge stake listings run: the foundry base @verdikta/common pins (BASE_IMAGE_PINS.foundry) is v1.8.5.
+  # The SHA-256 is the one the release publishes for this file.
+  FOUNDRY_VERSION: v1.8.5
+  FOUNDRY_SHA256: 6c66ffcc55fa4249197721baa3098bc208014ea1d8aa04b2ed50ac6bccffb226
+  # The seed the arbiters' runner gives every forge test (@verdikta/common FORGE_FUZZ_SEED; a step holds it to that).
+  FORGE_FUZZ_SEED: '0x76657264696b7461'
+  DRAFT: stake-attestation/onchain/foundry/listing/code_review.json
+
+jobs:
+  foundry:
+    name: Foundry build, suite, vendored files, interfaces and bytecode
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0 # the listing draft's commit must be an ancestor of the head
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Install forge (pinned, checksum-verified)
+        run: |
+          set -euo pipefail
+          tarball="foundry_${FOUNDRY_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/foundry-rs/foundry/releases/download/${FOUNDRY_VERSION}/${tarball}"
+          echo "${FOUNDRY_SHA256}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/foundry"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/foundry" forge
+          echo "$RUNNER_TEMP/foundry" >> "$GITHUB_PATH"
+
+      # Before any npm install: the checkout holds the committed files and nothing else.
+      - name: forge build and forge test at the root (the build fetches solc 0.8.23, as a listing's setup does)
+        run: |
+          set -euo pipefail
+          forge --version
+          if [ -e stake-attestation/onchain/node_modules ]; then echo "::error::node_modules is there before the build"; exit 1; fi
+          forge build
+          forge test
+
+      - name: With no network, a scratch copy of the committed files, built in one folder and run in another (each build timed; no artifact written again after the move or after a proof's file is added; the suite three times)
+        run: |
+          set -euo pipefail
+          # A network namespace of its own, with no interface up, as this user.
+          sudo unshare --net -- sudo -u "$(id -un)" env "PATH=$PATH" "HOME=$HOME" bash -euo pipefail -c "
+            if curl -fsS --max-time 5 https://github.com >/dev/null 2>&1; then echo '::error::the namespace has a network'; exit 1; fi
+            node stake-attestation/onchain/foundry/ci/time-builds.js --fuzz-seed '$FORGE_FUZZ_SEED'
+          "
+
+      - name: Vendored files are the recorded bytes, and their sources' bytes
+        run: node stake-attestation/onchain/foundry/ci/check-vendored-sources.js --upstream
+
+      - name: Hardhat build, from the locked dependencies
+        working-directory: stake-attestation/onchain
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npx hardhat compile
+
+      - name: The vendored OpenZeppelin files are the files Hardhat reads
+        run: node stake-attestation/onchain/foundry/ci/check-vendored-sources.js --installed
+
+      - name: The same runtime code as Hardhat's
+        run: node stake-attestation/onchain/foundry/ci/compare-bytecode.js
+
+      - name: The interfaces are made from the ABIs and equal to them
+        run: node stake-attestation/onchain/foundry/ci/interfaces.js
+
+      - name: No test imports a contract's source or has a spelling the check refuses (a write, a mock, a cheatcode off its list)
+        run: node stake-attestation/onchain/foundry/ci/check-test-imports.js
+
+      - name: The suite ran with the runner's fuzz seed
+        working-directory: stake-attestation/onchain
+        run: |
+          set -euo pipefail
+          seed=$(node -p 'require("@verdikta/common").codeReview.FORGE_FUZZ_SEED')
+          if [ "$seed" != "$FORGE_FUZZ_SEED" ]; then echo "::error::@verdikta/common's FORGE_FUZZ_SEED is $seed; this workflow ran the suite with $FORGE_FUZZ_SEED"; exit 1; fi
+          echo "the runner's seed: $seed"
+
+      - name: The vendored-files, interface, import and bytecode checks each fail on their seeded differences
+        run: bash stake-attestation/onchain/foundry/ci/seeded-failures.sh --rebuild
+
+      - name: The listing draft names an ancestor of the head, with the head's foundry.toml and source, library, test and script folders
+        # The dry run builds the draft's baseCommit, not the head, so it says something about the head only while
+        # the two run the same files. A change to one of them needs a new baseCommit: push it, then name it.
+        run: |
+          set -euo pipefail
+          # The draft's own strings, read by jq as written (a shell would drop a trailing newline): this repository,
+          # and a full commit id as the builder requires, never a name git would resolve (HEAD, a branch).
+          if ! jq -e '.repo == "https://github.com/verdikta/verdikta-applications" and (.baseCommit | type == "string" and length == 40 and (test("[^0-9a-f]") | not))' "$DRAFT" > /dev/null; then echo "::error::the draft does not list this repository at a full lowercase commit id"; exit 1; fi
+          commit=$(jq -r .baseCommit "$DRAFT")
+          echo "baseCommit $commit; the head is $(git rev-parse HEAD)"
+          # A commit's own id, not another object's (an annotated tag's).
+          if [ "$(git cat-file -t "$commit")" != commit ]; then echo "::error::baseCommit $commit is not a commit"; exit 1; fi
+          if ! git merge-base --is-ancestor "$commit" HEAD; then echo "::error::baseCommit $commit is not an ancestor of the head"; exit 1; fi
+          # What is compared: foundry.toml; a root remappings.txt and .env, which forge reads besides it (neither
+          # exists); and foundry.toml's src, libs, test and script folders.
+          git diff --exit-code --stat "$commit" HEAD -- foundry.toml remappings.txt .env stake-attestation/onchain/contracts stake-attestation/onchain/foundry/lib stake-attestation/onchain/foundry/test stake-attestation/onchain/foundry/script

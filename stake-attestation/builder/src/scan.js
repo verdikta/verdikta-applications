@@ -187,7 +187,7 @@ export async function scanListing({ spec, config, deps = {}, workDir, agent = fa
     tmp = fs.mkdtempSync(path.join(workDir ?? config.workDir, 'vab-scan-'));
     const gitDir = path.join(tmp, 'fetched.git');
     await fetchListedCommit({ repo: spec.repo, baseCommit: spec.baseCommit, mirror: config.mirrorFor(spec.repo), dir: gitDir, timeoutMs: FETCH_TIMEOUT_MS });
-    const tree = await commitTree({ gitDir, repo: spec.repo, baseCommit: spec.baseCommit, mirrorFor: config.mirrorFor, workDir: tmp, submodules: false });
+    const tree = await commitTree({ gitDir, repo: spec.repo, baseCommit: spec.baseCommit, mirrorFor: config.mirrorFor, workDir: tmp, submodules: false, gitHosts: config.control.gitHosts });
     const { files, skipped } = inScopeFiles(tree.entries, spec.stake.scope, tree.skipped);
     doc.files = { inScope: files.map((f) => f.path), skipped };
 

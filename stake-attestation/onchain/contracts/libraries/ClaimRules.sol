@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.23;
 
+import {IVerdiktaAggregator} from "../interfaces/IVerdiktaAggregator.sol";
+
 /// @title ClaimRules
 /// @notice The time, fee and settlement rules of a claim, in one place. StakeAttestation
 ///         enforces them and StakeAttestationLens reports them; both compile this library in, so
@@ -17,6 +19,22 @@ library ClaimRules {
     ///         must hold before sending it.
     uint256 internal constant DISCLOSE_WINDOW = 1 hours;
     uint256 internal constant MAX_PRIOR_FINDINGS = 8;
+
+    /// @notice Review 2026-11-26 #9: the storage slot that holds the claimId of the listing's
+    ///         first valid (published) finding with this archive hash, or 0. A namespaced slot
+    ///         (ERC-7201 style) of StakeAttestation's storage, written only by ClaimLogic.settle
+    ///         and read by the lens (validFindingOf): no change to StakeAttestation's layout.
+    ///         Only MAX_PRIOR_FINDINGS priors reach the jury, so an exact copy of an older finding
+    ///         could otherwise be judged new and paid again.
+    function validArchiveSlot(uint256 listingId, bytes32 archiveHash) internal pure returns (bytes32) {
+        return keccak256(abi.encode(keccak256("verdikta.stakeAttestation.validArchive"), listingId, archiveHash));
+    }
+    /// @notice The storage slot that holds a listing's excluded classes (StakeAttestation
+    ///         .excludeClasses). A namespaced slot of StakeAttestation's storage, as
+    ///         validArchiveSlot is: no change to its layout, and no new field in every Listing copy.
+    function excludedClassesSlot(uint256 listingId) internal pure returns (bytes32) {
+        return keccak256(abi.encode(keccak256("verdikta.stakeAttestation.excludedClasses"), listingId));
+    }
     uint256 internal constant SUBMISSION_GAS = 10_000_000;
     /// @dev SUBMISSION_GAS reaches the callee only if the CALL has SUBMISSION_GAS * 64 / 63
     ///      available (EIP-150); the extra 100k pays for encoding the arguments, the CALL itself
@@ -24,19 +42,25 @@ library ClaimRules {
     uint256 internal constant SUBMISSION_GAS_NEEDED = SUBMISSION_GAS + SUBMISSION_GAS / 63 + 100_000;
 
     /// @notice Bounds on maker-chosen oracle settings, as BountyEscrow's createBounty checks
-    ///         (ClaimLogic.checkOracle applies them at list).
+    ///         (ClaimLogic.setOracle applies them at list).
     uint256 internal constant MAX_ALPHA = 1000;
     uint256 internal constant MAX_FEE_SCALING_FACTOR = 1000;
 
-    /// @notice Settlement (design §8.7): the jury's vector over [INVALID, DUPLICATE, LOW, MEDIUM,
-    ///         HIGH, CRITICAL] sums to SCORE_SCALE, less the aggregator's flooring loss (it
-    ///         averages the clustered reveals with integer division, losing under one unit on
-    ///         each of six components: at most 5, erratum E4), so MIN_SCORE_SUM..SCORE_SCALE is
-    ///         a verdict. THRESHOLD is a strict majority (T = 500,001). The same numbers as the
-    ///         common package's OUTCOME_MASS_TOTAL, OUTCOME_MASS_MIN_TOTAL and
-    ///         DEFAULT_SETTLEMENT_THRESHOLD; the tests hold them equal.
+    /// @notice Settlement (design §8.7): each juror's vector over [INVALID, DUPLICATE, LOW, MEDIUM,
+    ///         HIGH, CRITICAL] sums to SCORE_SCALE (the arbiter node refuses any other total), and
+    ///         the aggregator averages the clustered reveals. The average is a verdict when its
+    ///         sum is within 1% of SCORE_SCALE: MIN_SCORE_SUM..MAX_SCORE_SUM. The band was
+    ///         999,995..1,000,000 (the average's flooring loss alone, erratum E4) until
+    ///         2026-11-28: one clustered juror whose own vector was 16 units short (P = 3), far
+    ///         too little to leave the cluster, then made the round "no verdict" at no cost to
+    ///         itself. At 1% one juror must be off by 10,000 * P (3% of the scale at P = 3, 17% at
+    ///         P = 17) while still among the P closest. THRESHOLD is a strict majority of
+    ///         SCORE_SCALE (T = 500,001), whatever the sum. The same numbers as the common
+    ///         package's OUTCOME_MASS_TOTAL, OUTCOME_MASS_MIN_TOTAL, OUTCOME_MASS_MAX_TOTAL and
+    ///         DEFAULT_SETTLEMENT_THRESHOLD.
     uint256 internal constant SCORE_SCALE = 1_000_000;
-    uint256 internal constant MIN_SCORE_SUM = SCORE_SCALE - 5;
+    uint256 internal constant MIN_SCORE_SUM = 990_000;
+    uint256 internal constant MAX_SCORE_SUM = 1_010_000;
     uint256 internal constant THRESHOLD = 500_001;
     uint256 internal constant OUTCOMES = 6;
     uint8 internal constant INVALID = 0;
@@ -88,6 +112,15 @@ library ClaimRules {
     ///         once): a re-triggered round that fails again does not extend the window. §12 puts
     ///         the re-trigger "inside the reveal window"; measured from the failure, because a
     ///         round can fail after the reveal deadline it was sent before.
+    /// @notice Review 2026-11-27, item 2: the storage slot that holds 1 once the claim's one
+    ///         re-trigger after a round that ran has been used (ClaimLogic.retrigger), else 0. A
+    ///         namespaced slot of StakeAttestation's storage, as validArchiveSlot: no change to
+    ///         the Claim struct, its ABI or StakeAttestation's size. Read by the lens
+    ///         (claimRetriggered).
+    function claimRetriggeredSlot(uint256 claimId) internal pure returns (bytes32) {
+        return keccak256(abi.encode(keccak256("verdikta.stakeAttestation.claimRetriggered"), claimId));
+    }
+
     function retriggerDeadline(uint64 failedAt, uint32 revealWindow) internal pure returns (uint256) {
         return uint256(failedAt) + revealWindow;
     }
@@ -99,6 +132,35 @@ library ClaimRules {
         return listingFee > ceiling ? ceiling : listingFee;
     }
 
+    /// @notice What each juror (and beacon) of a round is paid at most, the v2 aggregator's rule:
+    ///         the clamped fee, raised to the listing's fee floor (item 8; the floor may exceed
+    ///         the ceiling). The request still sends the clamped fee as its maxFee: the
+    ///         aggregator applies the floor itself, and the draw and promote rewards are on the
+    ///         clamped fee, never the floor.
+    function jurorFee(uint256 listingFee, uint256 ceiling, uint256 minFee) internal pure returns (uint256) {
+        uint256 eff = effectiveFee(listingFee, ceiling);
+        return minFee > eff ? minFee : eff;
+    }
+
+    /// @notice A round's live escrow, the prepay its request needs: the aggregator's
+    ///         maxTotalFee(fee clamped to its live ceiling, the floor, the beacon flag, the listing
+    ///         jury's K and P), that is jurorFee x (K + B x P [+ beacon quorum]) + clamped fee x (draw +
+    ///         promote rewards).
+    ///         StakeAttestation (commit, reveal, retrigger, the dispute-panel rounds) and the lens
+    ///         (commitPrice, revealTopUp, disputeFee, retriggerTopUp) both quote it here.
+    function roundFee(IVerdiktaAggregator verdikta, uint256 fee, uint256 minFee, bool withBeacons, uint8 K, uint8 P)
+        internal view returns (uint256)
+    {
+        return verdikta.maxTotalFee(effectiveFee(fee, verdikta.maxOracleFee()), minFee, withBeacons, K, P);
+    }
+
+    /// @notice The v2 aggregator's round phases a requester acts on (getRoundInfo): 1 draw,
+    ///         2 beacons, 3 commit, 4 closing, 5 reveal, 6 final (the result is valid), 7 settled
+    ///         (from 6), 8 failed, 9 cancelled (never drawn).
+    uint8 internal constant PHASE_FINAL = 6;
+    uint8 internal constant PHASE_FAILED = 8;
+    uint8 internal constant PHASE_CANCELLED = 9;
+
     /// @notice The outcome of a jury vector (design §8.7, decisions 10 and 11), as the common
     ///         package's settleBugOutcome decides it (the differential test holds them equal).
     ///         1. Valid when the mass on LOW..CRITICAL together is at least THRESHOLD; the class
@@ -108,7 +170,7 @@ library ClaimRules {
     ///            running mass never reaches it the valid mass is below T.
     ///         2. Otherwise DUPLICATE when its mass is at least INVALID's, else INVALID.
     /// @return wellFormed false for a vector that is no verdict: a length other than OUTCOMES, a
-    ///         component above SCORE_SCALE, or a sum outside MIN_SCORE_SUM..SCORE_SCALE (a failed
+    ///         component above SCORE_SCALE, or a sum outside MIN_SCORE_SUM..MAX_SCORE_SUM (a failed
     ///         round, never a revert; the component check comes first so the sum cannot wrap)
     /// @return outcome    the index into the outcome order (0 when not wellFormed)
     function judge(uint256[] memory v) internal pure returns (bool wellFormed, uint8 outcome) {
@@ -120,7 +182,7 @@ library ClaimRules {
             sum += x; // at most 6 * SCORE_SCALE
             unchecked { ++i; }
         }
-        if (sum < MIN_SCORE_SUM || sum > SCORE_SCALE) return (false, 0);
+        if (sum < MIN_SCORE_SUM || sum > MAX_SCORE_SUM) return (false, 0);
         uint256 mass; // at or above class i
         for (uint256 i = OUTCOMES; i > LOW; ) {
             unchecked { --i; }

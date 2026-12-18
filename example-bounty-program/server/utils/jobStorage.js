@@ -108,13 +108,25 @@ async function initStorage() {
  */
 async function readStorage() {
   try {
-    await initStorage();
-    const content = await fs.readFile(STORAGE_FILE, 'utf-8');
-    return JSON.parse(content);
+    return await readStorageStrict();
   } catch (error) {
     logger.error('Error reading storage:', error);
     return { jobs: [], nextId: 0 };
   }
+}
+
+/**
+ * Read all jobs, throwing on any error. Every write path reads through this: an empty view
+ * stands in for an unreadable file only where nothing is written back, or one transient read
+ * failure (EMFILE under load, a file torn by a second process) would be written over the real
+ * store, erasing every record and resetting nextId.
+ */
+async function readStorageStrict() {
+  await initStorage();
+  const content = await fs.readFile(STORAGE_FILE, 'utf-8');
+  const data = JSON.parse(content);
+  if (!data || !Array.isArray(data.jobs)) throw new Error('jobs.json has no jobs array');
+  return data;
 }
 
 /**
@@ -148,14 +160,20 @@ async function writeSyncState(syncState) {
 /**
  * Write jobs to storage
  */
+let _tmpSeq = 0;
 async function writeStorage(data) {
+  // Atomic write: write to temp file then rename, so concurrent readers
+  // never see a truncated/empty file (fs.writeFile truncates before writing).
+  // A temp file per write: with one fixed name, two writers (a second process on the same data
+  // dir, say) write into the same inode and the rename publishes their interleaved bytes.
+  const tmpFile = `${STORAGE_FILE}.${process.pid}.${Date.now()}.${(++_tmpSeq).toString(36)}.tmp`;
   try {
-    // Atomic write: write to temp file then rename, so concurrent readers
-    // never see a truncated/empty file (fs.writeFile truncates before writing).
-    const tmpFile = STORAGE_FILE + '.tmp';
     await fs.writeFile(tmpFile, JSON.stringify(data, null, 2));
     await fs.rename(tmpFile, STORAGE_FILE);
   } catch (error) {
+    // A name per write means a failed one (ENOSPC) must remove its own partial copy, or a full
+    // disk keeps one more of them, each the size of the whole store, at every retry.
+    await fs.unlink(tmpFile).catch(() => {});
     logger.error('Error writing storage:', error);
     throw error;
   }
@@ -196,7 +214,7 @@ let _storageLock = Promise.resolve();
 
 async function withStorage(mutator) {
   const run = _storageLock.then(async () => {
-    const storage = await readStorage();
+    const storage = await readStorageStrict();
     const ctx = { skipWrite: false };
     const result = await mutator(storage, ctx);
     if (!ctx.skipWrite) {
@@ -213,10 +231,31 @@ async function withStorage(mutator) {
 /**
  * Create a new job
  */
+// A job created through the API that never went on chain (no PATCH /bountyId, never seen by the
+// sync) is hidden from every listing after an hour, but it used to stay in jobs.json for good. Any
+// caller with a free key could add 40 per 10 minutes per address, up to 29 KB each, and every read
+// parses the whole file: 5,000 of them (a day from one address) made each request block the event
+// loop for ~0.7 s and the process hold ~700 MB (sec4-outside). createJob drops these after
+// GHOST_JOB_TTL_HOURS (default 2). A creator who sends the transaction later loses nothing: the sync
+// builds the job from the BountyCreated event and its evaluation package.
+const GHOST_JOB_TTL_SECONDS = Math.round((Number(process.env.GHOST_JOB_TTL_HOURS) > 0 ? Number(process.env.GHOST_JOB_TTL_HOURS) : 2) * 3600);
+function pruneStaleGhosts(storage, nowSec = Math.floor(Date.now() / 1000), ttl = GHOST_JOB_TTL_SECONDS) {
+  const current = getCurrentContractAddress();
+  const before = storage.jobs.length;
+  // Only this contract's API jobs of known age: legacy records (no createdAt, another contract) stay.
+  const stale = (j) => !j.onChain && !j.syncedFromBlockchain && j.bountyId == null && j.status === 'OPEN' &&
+    !(j.submissions && j.submissions.length) && Number.isFinite(j.createdAt) && nowSec - j.createdAt > ttl &&
+    !!current && String(j.contractAddress || '').toLowerCase() === current;
+  storage.jobs = storage.jobs.filter((j) => !stale(j));
+  return before - storage.jobs.length;
+}
+
 async function createJob(jobData) {
   try {
     const contractAddress = getCurrentContractAddress();
     return await withStorage((storage) => {
+      const pruned = pruneStaleGhosts(storage);
+      if (pruned) logger.info('Pruned never-linked API jobs', { pruned, ttlSeconds: GHOST_JOB_TTL_SECONDS });
       const job = {
         jobId: storage.nextId,
         ...jobData,
@@ -258,8 +297,11 @@ async function getJob(jobId) {
     }
     const id = parseInt(jobId);
     const currentContract = getCurrentContractAddress();
-    // Prefer the job on the current contract when there are duplicates
-    const job = storage.jobs.find(j => j.jobId === id && (j.contractAddress || '').toLowerCase() === currentContract)
+    // Prefer the chain-linked job on the current contract when there are duplicates: an unlinked
+    // API job sitting on the same id must never be served as the on-chain bounty.
+    const onCurrent = (j) => j.jobId === id && (j.contractAddress || '').toLowerCase() === currentContract;
+    const job = storage.jobs.find(j => onCurrent(j) && (j.syncedFromBlockchain || j.onChain))
+             || storage.jobs.find(onCurrent)
              || storage.jobs.find(j => j.jobId === id);
 
     if (!job) {
@@ -375,6 +417,10 @@ async function listJobs(filters = {}) {
         return true;
       });
     }
+
+    // Public, unauthenticated surfaces (jobs.txt, feed.xml, sitemap, market summary) list only jobs
+    // the chain confirms: a pending API job carries whatever title, amount and creator its caller sent.
+    if (filters.confirmedOnly) jobs = jobs.filter((j) => j.syncedFromBlockchain || j.onChain);
 
     // Apply filters
     if (filters.status) {
@@ -814,6 +860,7 @@ async function getDiagnostics() {
 module.exports = {
   initStorage,
   readStorage,
+  readStorageStrict,
   writeStorage,
   withStorage,
   readSyncState,
@@ -833,6 +880,8 @@ module.exports = {
   deleteOrphanedJobs,
   migrateLegacyJobs,
   getDiagnostics,
-  getCurrentContractAddress
+  getCurrentContractAddress,
+  pruneStaleGhosts,
+  GHOST_JOB_TTL_SECONDS
 };
 

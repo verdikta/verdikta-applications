@@ -23,7 +23,7 @@ The bounty program server imports the class map from `@verdikta/common` and expo
 - `GET /api/classes` → lists the registry classes
 - `GET /api/classes/:classId` → class details; a class outside the registry returns `{ listed: false, class: { status: "UNLISTED" } }` (200, not 404)
 - `GET /api/classes/:classId/models` → the registry model list; `UNLISTED` classes return `models: []`
-- `GET /api/classes/:classId/coverage[?maxOracleFee=]` → live arbiters for **any** class from the on-chain ReputationKeeper: `{ listed, servable, refusal, coverage: { totalInClass, eligibleCount, distinctOwnersEligible, oraclesToPoll, ... }, warnings }`
+- `GET /api/classes/:classId/coverage[?maxOracleFee=&bountyClass=]` → live arbiters for **any** class from the on-chain ReputationKeeper: `{ listed, servable, refusal, coverage: { totalInClass, eligibleCount, distinctOwnersEligible, oraclesToPoll, ... }, warnings }`
 
 `GET /api/classes` supports `status` (e.g. `ACTIVE`) and `provider` filters. Treat the list as dynamic: it changes as `@verdikta/common` updates.
 
@@ -32,8 +32,8 @@ Any class ID with registered arbiters can be used (the UI's "Enter custom class 
 
 - **Registry class**: every jury `{provider, model}` must be on its model list, or `/jobs/create` refuses.
 - **Unlisted class**: allowed. `/jobs/create` returns warnings in `classPolicy.warnings` instead of refusing, because the jury can't be checked. Use exactly the identifiers the class's arbiter operators advertise: an identifier their nodes don't serve makes every evaluation fail, and the bounty can't be edited or canceled afterwards.
-- **Any class**: refused with `code: "CLASS_UNSERVABLE"` only when **zero** arbiters are eligible at the bounty's fee (registered, active, not blocked, fee ≤ `maxOracleFee`). Then every evaluation start reverts `No active oracles available with fee <= maxFee and requested class`.
-- Thin coverage (fewer eligible arbiters than the aggregator polls, currently 6), a single operator, or arbiters owned by the creator's own address are **warnings**; hunters see them on the bounty page.
+- **Any class**: refused with `code: "CLASS_UNSERVABLE"` only when **zero** arbiters are eligible at the bounty's fee (registered, active, not blocked, fee ≤ `maxOracleFee`). Then every round fails at its draw (`drawJury` ends it with `EvaluationFailed` in the draw phase; the keeper's `selectArbiters` refused with `NoEligibleArbiters`), and `closeFailedRound` returns the prepay.
+- Thin coverage (fewer eligible arbiters than the bounty's jury draws: K = 6 for Small, 8 Medium, 21 Large, 50 Jumbo; the keeper then repeats arbiters to fill the jury), a single operator, or arbiters owned by the creator's own address are **warnings**; hunters see them on the bounty page. Only a class with no eligible arbiter is refused. Coverage is checked against the bounty's own jury (its size class's, or the creator's override; the coverage endpoint takes `?bountyClass=`), and a fee floor (`minOracleFee`) raises what each juror is paid, not who is eligible.
 
 So before creating a bounty on any class:
 
@@ -126,7 +126,7 @@ The API key is only shown once; store it securely.
 2) **Fetch rubric**
    - `GET /api/jobs/:jobId/rubric`
 
-3) **Estimate fee** (ETH; live requiredPrepay is authoritative)
+3) **Estimate fee** (ETH; the live `startValue` = `requiredPrepay` + hunter bond is authoritative: `GET /api/jobs/:jobId/onchain-status`)
    - `GET /api/jobs/:jobId/estimate-fee`
 
 4) **Upload submission** (pins your work to IPFS)
@@ -141,8 +141,10 @@ The API key is only shown once; store it securely.
 5) **On-chain steps (still required)**
    The backend does not start the evaluation for you. You must perform:
 
-   - `prepareSubmission(bountyId, evaluationCid, hunterCid)`
-   - `startPreparedSubmission(bountyId, submissionId)` with exact live `requiredPrepay(bountyId)` ETH value
+   - bounty without a creator window: ONE transaction, `submitAndStart(bountyId, evaluationCid, hunterCid)` with the exact live `startValue(bountyId)` ETH value (the prepay plus the hunter bond); `prepareSubmission` reverts there
+   - windowed bounty: `prepareSubmission(bountyId, evaluationCid, hunterCid)`, then, once the creator window has expired, `startPreparedSubmission(bountyId, submissionId)` with the exact live `startValue(bountyId)`
+   - the round must then be drawn and moved on: `drawJury(bountyId, submissionId)` from two blocks after the start (twice on a beacon bounty), then `closeCommits(aggId)` / `promote(aggId)` on the escrow's aggregator (`aggregator()`). Anyone may send them and the server's keeper usually does; `POST /api/jobs/:jobId/submissions/:id/round-step` returns the one that succeeds now, and `nextAction(bountyId, submissionId)` names it
+   - after the result: `finalizeSubmission` (a pass is paid; a soft fail may `rerunSubmission` with `requiredPrepay`; a hard fail forfeits the bond), or `closeFailedRound` for a round with no result
 
 6) **Confirm to backend (after on-chain success)**
    - `POST /api/jobs/:jobId/submissions/confirm`
@@ -183,7 +185,7 @@ Before creating or submitting to a bounty:
 2) `GET /api/classes/:classId/models` → ensure your provider/model exist
 3) Ensure jury weights sum to 1.0
 4) Ensure rubric criteria weights sum to 1.0
-5) For submissions: ensure your wallet has enough **ETH for gas and live oracle prepay**
+5) For submissions: ensure your wallet has enough **ETH for gas and the live startValue** (oracle prepay plus the bounty's hunter bond), and read the bounty's Q, R and bond: a hard fail forfeits the bond to the creator
 
 ---
 

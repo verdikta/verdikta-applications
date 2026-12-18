@@ -7,6 +7,10 @@ onchain/typechain-types/
 onchain/gasReporterOutput.json
 onchain/deployments/
 
+# Foundry (foundry.toml at the repository root): its build output and compiler cache
+onchain/foundry/out/
+onchain/foundry/cache/
+
 # Vite and Playwright
 client/dist/
 client/test-results/

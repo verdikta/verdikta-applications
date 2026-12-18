@@ -15,13 +15,17 @@
  */
 
 const logger = require('./logger');
+const { readEntry, readBodyCapped, openZip, InvalidZipError, knownBadZip } = require('./safeZip');
+const { packageReads } = require('./packageReads');
+const { isBareCid } = require('./boundedIpfsFetch');
+const { presetByKey } = require('../../shared/classPresets');
 const { bountyAmountFields } = require('./bountyAmounts');
 const { extractTaskDescription } = require('./taskDescription');
 const jobStorage = require('./jobStorage');
 const { getContractService } = require('./contractService');
+const { createRoundKeeper } = require('./roundKeeper');
 const { config } = require('../config');
 const { ethers } = require('ethers');
-const AdmZip = require('adm-zip');
 
 // Bootstrap chunk size (Infura limit is typically 10K blocks per getLogs call)
 const BOOTSTRAP_CHUNK_SIZE = 10_000;
@@ -42,6 +46,9 @@ const METADATA_HEAL_MAX_DELAY_SEC = 6 * 60 * 60;
 // Per-request timeout for evaluation package / rubric fetches. Node's built-in
 // fetch ignores a `timeout` option, so this goes through AbortSignal.timeout.
 const IPFS_FETCH_TIMEOUT_MS = 15000;
+// An evaluation package or rubric is a few KB; anyone can name any CID on chain.
+const IPFS_PACKAGE_MAX_BYTES = 20 * 1024 * 1024;
+const PACKAGE_JSON_ENTRY_MAX_BYTES = 1024 * 1024; // manifest.json / primary_query.json are a few KB
 
 // Defaults addJobFromBlockchain writes when the evaluation package can't be read.
 const DEFAULT_SYNCED_DESCRIPTION = 'Fetched from blockchain';
@@ -54,14 +61,60 @@ const DEFAULT_WORK_PRODUCT_TYPE = 'Work Product';
 // decide whether a record needs correcting, or PassedPaid/PassedUnpaid drift
 // compares equal and is silently kept.
 const ON_CHAIN_STATUS_BY_INDEX = [
-  'Prepared', 'PendingVerdikta', 'Failed', 'PassedPaid', 'PassedUnpaid', 'PendingCreatorApproval'
+  'Prepared', 'PendingVerdikta', 'Failed', 'PassedPaid', 'PassedUnpaid', 'PendingCreatorApproval', 'AwaitingRerun'
 ];
 const LOCAL_STATUS_BY_INDEX = [
-  'Prepared', 'PENDING_EVALUATION', 'REJECTED', 'APPROVED', 'APPROVED', 'PendingCreatorApproval'
+  'Prepared', 'PENDING_EVALUATION', 'REJECTED', 'APPROVED', 'APPROVED', 'PendingCreatorApproval', 'AWAITING_RERUN'
 ];
+
+// Local statuses of a submission whose round is in flight, as the hot poll reads it from the
+// escrow's lens (v2, item 12's Q-of-N rule):
+//   PENDING_EVALUATION              the round has no result yet
+//   ACCEPTED_PENDING_CLAIM          passes (Q of N at the threshold): finalize pays
+//   REJECTED_PENDING_FINALIZATION   hard fail (fewer than R): finalize fails it, the bond goes to the creator
+//   SOFT_FAIL_PENDING_FINALIZATION  soft fail, or a result of the wrong shape: finalize lets it re-run
+//   NO_RESULT_PENDING_CLOSE         the round ended (or must end) with no result: closeFailedRound lets it re-run
+// and, on-chain AwaitingRerun:
+//   AWAITING_RERUN                  may re-run until rerunDeadline, keeping its place and bond
+const IN_FLIGHT_LOCAL_STATUSES = new Set([
+  'PENDING_EVALUATION', 'ACCEPTED_PENDING_CLAIM', 'REJECTED_PENDING_FINALIZATION',
+  'SOFT_FAIL_PENDING_FINALIZATION', 'NO_RESULT_PENDING_CLOSE'
+]);
+
+/** The local status for a round's state (contractService.getRoundState). */
+function localStatusForRound(state) {
+  if (!state || state.error) return null;
+  if (state.hasResult) {
+    if (state.outcome === 'pass') return 'ACCEPTED_PENDING_CLAIM';
+    if (state.outcome === 'hard_fail') return 'REJECTED_PENDING_FINALIZATION';
+    return 'SOFT_FAIL_PENDING_FINALIZATION';
+  }
+  if (state.outcome === 'no_result') return 'NO_RESULT_PENDING_CLOSE';
+  return 'PENDING_EVALUATION';
+}
+
+/** `ids` plus `aggId` (lowercased, once). A submission's round ids, oldest first. */
+function appendAggId(ids, aggId) {
+  const list = Array.isArray(ids) ? [...ids] : [];
+  const v = String(aggId || '').toLowerCase();
+  if (/^0x[0-9a-f]{64}$/.test(v) && !/^0x0{64}$/.test(v) && !list.includes(v)) list.push(v);
+  return list;
+}
+
+/** Does this submission still need the hot poll (a round in flight, or a re-run to watch)? */
+function needsHotPoll(s) {
+  return IN_FLIGHT_LOCAL_STATUSES.has(s.status) || s.status === 'AWAITING_RERUN' ||
+    s.onChainStatus === 'PendingVerdikta' || s.onChainStatus === 'AwaitingRerun';
+}
 
 /** GET a CID from one gateway; returns a Buffer, or null on any HTTP/network failure. */
 async function fetchFromGateway(gateway, cid) {
+  // The CID comes from the chain or from a package's manifest (the rubric's hash): only a bare
+  // CID becomes part of a gateway URL.
+  if (!isBareCid(cid)) {
+    logger.debug('Not a bare CID, not fetched', { cid: String(cid).slice(0, 80) });
+    return null;
+  }
   try {
     const response = await fetch(`${gateway}/ipfs/${cid}`, {
       signal: AbortSignal.timeout(IPFS_FETCH_TIMEOUT_MS),
@@ -71,7 +124,8 @@ async function fetchFromGateway(gateway, cid) {
       logger.debug('IPFS gateway returned an error', { gateway, cid, status: response.status });
       return null;
     }
-    return Buffer.from(await response.arrayBuffer());
+    // Capped: an evaluationCid is whatever the bounty creator put on chain.
+    return await readBodyCapped(response, IPFS_PACKAGE_MAX_BYTES);
   } catch (error) {
     logger.debug('IPFS gateway request failed', { gateway, cid, error: error.message });
     return null;
@@ -89,20 +143,32 @@ async function fetchFromGateway(gateway, cid) {
  * title could only have come from a rubric that failed to fetch, so a retry
  * may still find it.
  */
-async function fetchEvaluationMetadata(evaluationCid) {
+async function fetchEvaluationMetadata(evaluationCid, { reads = packageReads, fetchGateway = fetchFromGateway } = {}) {
   if (!evaluationCid || evaluationCid.startsWith('dev-')) {
     return null; // Skip dev/fake CIDs
   }
+  const refusedPackage = (reason) => ({ title: null, description: null, workProductType: null, juryNodes: [], invalidPackage: reason });
+  // Refused a short while ago (by this or by an API route): the same bytes, do not fetch them again.
+  const known = knownBadZip(evaluationCid);
+  if (known && known.reason !== 'not-a-zip') return refusedPackage(known.reason);
 
   const gateways = config.ipfsReadGateways;
 
   for (const gateway of gateways) {
+    let reading = false;
     try {
-      const buffer = await fetchFromGateway(gateway, evaluationCid);
+      const buffer = await fetchGateway(gateway, evaluationCid);
       if (!buffer) continue;
-      // A gateway error page is not a ZIP: AdmZip throws and we try the next gateway.
-      const zip = new AdmZip(buffer);
-      zip.getEntries();
+      // utils/packageReads.js: the CID is on disk while its bytes are being read, so a read that
+      // kills the process is not repeated by every restart.
+      if (!reads.begin(evaluationCid)) {
+        logger.error('Evaluation package not opened: reading it was left unfinished before (the process died while reading it)', { cid: evaluationCid });
+        return refusedPackage('read-unfinished');
+      }
+      reading = true;
+      // A gateway error page is not a ZIP: openZip throws and we try the next gateway. A package
+      // that declares more entries than this server opens (safeZip.js) is refused for good.
+      const zip = openZip(buffer, { cid: evaluationCid });
 
       let title = null;
       let description = null;
@@ -115,7 +181,7 @@ async function fetchEvaluationMetadata(evaluationCid) {
       const manifestEntry = zip.getEntry('manifest.json');
       if (manifestEntry) {
         try {
-          const manifest = JSON.parse(manifestEntry.getData().toString('utf8'));
+          const manifest = JSON.parse(readEntry(manifestEntry, PACKAGE_JSON_ENTRY_MAX_BYTES).toString('utf8'));
           if (manifest.name) {
             title = manifest.name.replace(/ - Evaluation(?: for Payment Release)?$/, '');
           }
@@ -146,7 +212,7 @@ async function fetchEvaluationMetadata(evaluationCid) {
       const queryEntry = zip.getEntry('primary_query.json');
       if (queryEntry) {
         try {
-          const query = JSON.parse(queryEntry.getData().toString('utf8'));
+          const query = JSON.parse(readEntry(queryEntry, PACKAGE_JSON_ENTRY_MAX_BYTES).toString('utf8'));
 
           if (query.description && !description) {
             description = query.description;
@@ -180,13 +246,19 @@ async function fetchEvaluationMetadata(evaluationCid) {
         }
       }
 
+      // The archive is parsed: everything above ran synchronously, so a process that died there
+      // left the mark. What follows waits on the network (the rubric), and a restart or deploy
+      // during that wait must not count as "died reading this package".
+      reads.end(evaluationCid);
+      reading = false;
+
       // Packages built outside the API often carry neither a manifest name nor a
       // "Task Description:" line; the linked grading rubric has both. A failed
       // rubric fetch only matters for a retry when it was the title source.
       if ((!title || !description) && rubricHash) {
         let rubricBuffer = null;
         for (const g of gateways) {
-          rubricBuffer = await fetchFromGateway(g, rubricHash);
+          rubricBuffer = await fetchGateway(g, rubricHash);
           if (rubricBuffer) break;
         }
         if (!rubricBuffer) {
@@ -208,8 +280,18 @@ async function fetchEvaluationMetadata(evaluationCid) {
       return { title, description, workProductType, juryNodes, ...(incomplete ? { incomplete: true } : {}) };
 
     } catch (error) {
+      if (error instanceof InvalidZipError && error.reason !== 'not-a-zip') {
+        // The bytes are a ZIP this server will not open (entry count, directory size, counts that
+        // do not match the bytes). Another gateway serves the same bytes and a retry reads them
+        // again, so say "read, nothing in it": the job is recorded with the placeholder title and
+        // no heal fetches the package a second time.
+        logger.warn('Evaluation package refused', { cid: evaluationCid, reason: error.reason, error: error.message });
+        return refusedPackage(error.reason);
+      }
       logger.debug('Evaluation package from gateway is unreadable', { gateway, cid: evaluationCid, error: error.message });
       continue;
+    } finally {
+      if (reading) reads.end(evaluationCid);
     }
   }
 
@@ -235,21 +317,94 @@ async function fetchEvaluationMetadata(evaluationCid) {
 /**
  * Pick the API-created (not yet synced) job that a BountyCreated event belongs to.
  * evaluationCid is authoritative and is checked FIRST across all candidates; the
- * creator+deadline heuristic is only a fallback when no CID matches (older clients that
- * never stored the CID). A single mixed pass used to let a creator+deadline match on an
+ * creator+deadline heuristic is only a fallback for a record that stored no CID (older clients),
+ * never for one whose CID differs from the chain's. A single mixed pass used to let a creator+deadline match on an
  * EARLIER job win over the exact-CID match further down the array — with several bounties
  * created in parallel by one creator with near-identical deadlines that paired them wrong.
  */
+/**
+ * After the sync links (or adds) the record for on-chain `bountyId`, move any UNLINKED API job that
+ * still sits on the same id (nextId ran ahead of bountyCount: abandoned creates, or someone spamming
+ * POST /jobs/create) off it, so it cannot shadow the real bounty (_findJob / getJob take the first
+ * match) or lend it its off-chain fields in the merge. The squatter keeps its data: it moves to the id
+ * the linked job vacated when that is free, else to the next free id. Returns the moves made.
+ */
+const MANUAL_SYNC_MIN_MS = 30_000;
+// See needsChainFieldHeal / applyChainBountyFields: bump to have every linked record re-read once.
+const CHAIN_TERMS_VERSION = 2;
+const CHAIN_TERMS_MAX_ATTEMPTS = 5;
+
+function evictUnlinkedSquatters(storage, bountyId, currentContract, vacatedId = null) {
+  const sameContract = (j) => !j.contractAddress || (j.contractAddress || '').toLowerCase() === currentContract;
+  const linked = storage.jobs.find((j) => j.jobId === bountyId && j.syncedFromBlockchain && sameContract(j));
+  if (!linked) return [];
+  const moves = [];
+  for (const j of storage.jobs) {
+    if (j === linked || j.jobId !== bountyId || !sameContract(j) || j.syncedFromBlockchain || j.onChain) continue;
+    let target;
+    if (vacatedId != null && vacatedId !== bountyId && !storage.jobs.some((o) => o.jobId === vacatedId)) {
+      target = vacatedId;
+      vacatedId = null;
+    } else {
+      target = Math.max(storage.nextId || 0, bountyId + 1);
+      while (storage.jobs.some((o) => o.jobId === target)) target++;
+    }
+    j.jobId = target;
+    storage.nextId = Math.max(storage.nextId || 0, target + 1);
+    moves.push({ from: bountyId, to: target, evaluationCid: j.evaluationCid });
+  }
+  return moves;
+}
+
+/**
+ * Whether an API job may be linked to a bounty created on chain by `creator`. A pending job's
+ * evaluationCid is public (GET /api/jobs/:id), so anyone could create an on-chain bounty with it
+ * first, from their own wallet and for a dust amount, and the sync used to hand them the job: its
+ * title, description and settings went to their bounty and the real creator's link was refused
+ * (sec4-outside). The job's creator is the address its create named; a job that names none matches.
+ */
+function creatorMatches(job, creator) {
+  const want = String(job?.creator || '').toLowerCase();
+  if (!want || !creator) return true;
+  return want === String(creator).toLowerCase();
+}
+
 function findPendingJobForBountyCreated(jobs, { evaluationCid, creator, deadline }) {
   const candidates = (jobs || []).filter((j) => !j.syncedFromBlockchain && j.status !== 'ORPHANED');
   if (evaluationCid) {
-    const byCid = candidates.find((j) => j.evaluationCid === evaluationCid);
+    const byCid = candidates.find((j) => j.evaluationCid === evaluationCid && creatorMatches(j, creator));
     if (byCid) return byCid;
   }
+  // Fallback, for the one case it was written for: a record that never stored its package's CID
+  // (older clients). A record that HAS one is some other package: linking it by creator and
+  // deadline showed the API job's title, description and type over a bounty whose arbiters read
+  // a different package (review 2026-12-09, second pass).
   return candidates.find((j) =>
-    j.creator?.toLowerCase() === creator?.toLowerCase() &&
+    !j.evaluationCid &&
+    !!creator && j.creator?.toLowerCase() === creator.toLowerCase() &&
     Math.abs((j.submissionCloseTime || 0) - deadline) < 60
   ) || null;
+}
+
+/**
+ * A pending record linked by creator + deadline alone (it stored no evaluationCid): what it says
+ * about the task was told to the API and was never tied to the package on chain. Take the chain's
+ * CID, put the title, description, type and jury back to the sync's placeholders so the metadata
+ * heal fills them from THAT package, and flag the record (hunterNotices: LINKED_WITHOUT_PACKAGE_CID).
+ */
+function adoptChainPackage(job, bountyId, evaluationCid) {
+  job.linkedWithoutCid = true;
+  if (evaluationCid) job.evaluationCid = evaluationCid;
+  job.title = `Bounty #${bountyId}`;
+  job.description = DEFAULT_SYNCED_DESCRIPTION;
+  job.workProductType = DEFAULT_WORK_PRODUCT_TYPE;
+  job.juryNodes = [];
+  delete job.rubricContent;   // the API's rubric: healJobMetadata would take the title from it
+  delete job.rubricCid;
+  delete job._metadataHealDone;
+  delete job._metadataHealAttempts;
+  delete job._metadataHealNextAt;
+  return job;
 }
 
 /**
@@ -267,6 +422,11 @@ function needsChainFieldHeal(job, currentContract, bountyCount) {
   if (job.syncedFromBlockchain !== true) return false;
   if (job.status === 'ORPHANED') return false;
   if (typeof job.jobId !== 'number' || !(job.jobId < bountyCount)) return false;
+
+  // The bounty's TERMS (jury, Q, R, bond, outcomes, the whole oracle struct, the target, the
+  // excluded classes) have not been taken from the chain since that became the rule
+  // (CHAIN_TERMS_VERSION): whatever the record holds may be what its creator told POST /jobs/create.
+  if (job._chainTerms !== CHAIN_TERMS_VERSION && (job._chainTermsAttempts || 0) < CHAIN_TERMS_MAX_ATTEMPTS) return true;
 
   const missingChainFields = job.creatorDeterminationPayment == null ||
     job.targetHunter === null || job.oracleSettings == null;
@@ -360,9 +520,63 @@ async function healJobMetadata(job, nowSec = Math.floor(Date.now() / 1000), fetc
   }
 
   const changed = applyEvaluationMetadata(job, metadata);
+  if (metadata.invalidPackage && job.packageInvalid !== metadata.invalidPackage) job.packageInvalid = metadata.invalidPackage;
   // The package was read; whatever it lacks, refetching won't add.
   job._metadataHealDone = true;
   return changed ? 'healed' : 'no-title';
+}
+
+/**
+ * The decision settings a job record stores, from getBounty()'s (contractService
+ * normalizeDecisionSettings: { jury, quota, forfeitLine, bondWei, outcomes }). The record's
+ * `bountyClass` label (what the creator picked at POST /jobs/create) survives only while the chain's
+ * jury, Q, R and outcomes are that preset's and the bond is zero exactly when the preset's is.
+ */
+function chainDecisionSettings(chain, currentLabel = null) {
+  if (!chain || !chain.jury || !(Number(chain.jury.K) > 0)) return null;
+  const j = chain.jury;
+  const out = {
+    jury: { K: Number(j.K), M: Number(j.M), N: Number(j.N), P: Number(j.P), timeout: Number(j.timeout) },
+    quota: Number(chain.quota),
+    forfeitLine: Number(chain.forfeitLine),
+    bond: String(chain.bondWei ?? chain.bond ?? '0'),
+    outcomes: Number(chain.outcomes) === 1 ? 1 : 2,
+  };
+  const preset = currentLabel ? presetByKey(currentLabel) : null;
+  if (preset && ['K', 'M', 'N', 'P', 'timeout'].every((k) => preset.jury[k] === out.jury[k]) &&
+      preset.quota === out.quota && preset.forfeitLine === out.forfeitLine && preset.outcomes === out.outcomes &&
+      (preset.bondUsd > 0) === (out.bond !== '0')) {
+    return { bountyClass: currentLabel, ...out };
+  }
+  return out;
+}
+
+function sameDecisionSettings(a, b) {
+  if (!a || !b) return false;
+  const ja = a.jury || {};
+  const jb = b.jury || {};
+  return ['K', 'M', 'N', 'P', 'timeout'].every((k) => Number(ja[k]) === Number(jb[k])) &&
+    Number(a.quota) === Number(b.quota) && Number(a.forfeitLine) === Number(b.forfeitLine) &&
+    String(a.bond ?? '0') === String(b.bond ?? '0') && Number(a.outcomes ?? 2) === Number(b.outcomes ?? 2) &&
+    (a.bountyClass || null) === (b.bountyClass || null);
+}
+
+/**
+ * getBounty(bountyId) plus the bounty's excluded classes (the escrow's excludedClasses view; set once
+ * by createBountyExcluding), as `excludedClasses: number[]`. Every path that links a record to a
+ * bounty, and every heal, reads the chain through this. The exclusion read is separate and may fail
+ * (the field is then absent and the terms heal retries).
+ */
+async function readChainBounty(contractService, bountyId) {
+  const bounty = await contractService.getBounty(bountyId);
+  if (bounty && bounty.excludedClasses === undefined && typeof contractService.getExcludedClasses === 'function') {
+    try {
+      bounty.excludedClasses = await contractService.getExcludedClasses(bountyId);
+    } catch (error) {
+      logger.warn('[sync] excludedClasses read failed; the terms heal will retry', { bountyId, error: error.message });
+    }
+  }
+  return bounty;
 }
 
 function applyChainBountyFields(localJob, chainBounty) {
@@ -388,18 +602,56 @@ function applyChainBountyFields(localJob, chainBounty) {
   if (chainBounty.oracleSettings) {
     const o = chainBounty.oracleSettings;
     const cur = localJob.oracleSettings || {};
-    if (String(cur.maxOracleFee) !== String(o.maxOracleFee) ||
-        Number(cur.alpha) !== Number(o.alpha) ||
-        String(cur.estimatedBaseCost) !== String(o.estimatedBaseCost) ||
-        Number(cur.maxFeeBasedScaling) !== Number(o.maxFeeBasedScaling)) {
-      localJob.oracleSettings = {
-        maxOracleFee: String(o.maxOracleFee),
-        alpha: Number(o.alpha),
-        estimatedBaseCost: String(o.estimatedBaseCost),
-        maxFeeBasedScaling: Number(o.maxFeeBasedScaling)
-      };
+    // The whole struct, minOracleFee and withBeacons included: this used to write four of the six
+    // fields, so a heal DROPPED the fee floor and the beacon flag of a record that had them.
+    const next = {
+      maxOracleFee: String(o.maxOracleFee),
+      alpha: Number(o.alpha),
+      estimatedBaseCost: String(o.estimatedBaseCost),
+      maxFeeBasedScaling: Number(o.maxFeeBasedScaling),
+      minOracleFee: String(o.minOracleFee ?? '0'),
+      withBeacons: Boolean(o.withBeacons)
+    };
+    if (String(cur.maxOracleFee) !== next.maxOracleFee ||
+        Number(cur.alpha) !== next.alpha ||
+        String(cur.estimatedBaseCost) !== next.estimatedBaseCost ||
+        Number(cur.maxFeeBasedScaling) !== next.maxFeeBasedScaling ||
+        String(cur.minOracleFee) !== next.minOracleFee ||
+        cur.withBeacons !== next.withBeacons) {
+      localJob.oracleSettings = next;
       changed = true;
     }
+  }
+
+  // The decision settings (jury, Q, R, bond, outcomes) are the chain's, never what the creator told
+  // POST /jobs/create (review 2026-12-09, M14: a creator posted bond 0 to the API, sent createBounty
+  // with a 1 ETH bond or a K = 1 jury, and the site showed the API's values with no bond notice).
+  const chainDecision = chainDecisionSettings(chainBounty.decisionSettings, localJob.decisionSettings?.bountyClass || null);
+  if (chainDecision) {
+    if (!sameDecisionSettings(localJob.decisionSettings, chainDecision)) {
+      if (localJob.decisionSettings) {
+        logger.warn('[sync] decision settings replaced by the chain\'s', {
+          jobId: localJob.jobId, stored: localJob.decisionSettings, chain: chainDecision
+        });
+      }
+      localJob.decisionSettings = chainDecision;
+      changed = true;
+    }
+  }
+
+  // The classes the bounty's juries leave out (createBountyExcluding), when the caller read them.
+  if (Array.isArray(chainBounty.excludedClasses)) {
+    const next = [...chainBounty.excludedClasses];
+    const cur = localJob.excludedClasses;
+    if (!Array.isArray(cur) || cur.length !== next.length || cur.some((c, i) => String(c) !== String(next[i]))) {
+      localJob.excludedClasses = next;
+      changed = true;
+    }
+  }
+
+  // Everything a hunter is shown as the bounty's terms now comes from one chain read.
+  if (chainDecision && chainBounty.oracleSettings && Array.isArray(chainBounty.excludedClasses)) {
+    set('_chainTerms', CHAIN_TERMS_VERSION);
   }
 
   // Other authoritative chain fields — only overwrite if the chain has them.
@@ -447,6 +699,42 @@ function applyChainBountyFields(localJob, chainBounty) {
   return changed;
 }
 
+/**
+ * The last block the event sync reads to: `head` less config.syncConfirmations, never below the
+ * cursor already reached. Reading to the head itself lost events for good: a block reorged out
+ * after it was read (its events applied, the replacement block's never read), or a getLogs answered
+ * by a node behind the one that gave the head (a load-balanced RPC) returning nothing for the newest
+ * blocks; either way the cursor had moved past them. And a head from a lagging node moved the cursor
+ * back, replaying events already applied.
+ */
+function syncHead(head, cursor) {
+  const conf = Number.isInteger(config.syncConfirmations) && config.syncConfirmations >= 0 ? config.syncConfirmations : 3;
+  return Math.max(Number(head) - conf, Number(cursor) || 0);
+}
+
+// How long a keeper pass waits for its closeCommits to be mined before sending promote in the same pass.
+const KEEPER_FOLLOW_UP_MS = 15_000;
+
+/**
+ * ethers decodes a log's arguments lazily: a string whose bytes are not valid UTF-8 parses, and then
+ * throws when it is read. The aggregator now refuses such a CID at the reveal, and this is the second
+ * layer: nothing a log holds may stop the sync.
+ */
+function isUndecodableLogError(error) {
+  return /deferred error during ABI decoding/.test(String(error && error.message));
+}
+
+/** A string argument of a decoded log; '' when it is absent or its bytes cannot be decoded. */
+function logString(args, key) {
+  try {
+    const value = args[key];
+    return typeof value === 'string' ? value : '';
+  } catch (error) {
+    if (isUndecodableLogError(error)) return '';
+    throw error;
+  }
+}
+
 class SyncService {
   constructor(intervalMinutes = 2) {
     this.intervalMs = intervalMinutes * 60 * 1000;
@@ -459,8 +747,18 @@ class SyncService {
     // transient RPC failures by exponential backoff up to this cap.
     this.maxBackoffMs = 10 * 60 * 1000;
 
-    // Set of bountyIds with PendingVerdikta submissions — polled each cycle
+    // Set of bountyIds with rounds in flight or re-runs pending — polled each cycle
     this.hotBountyIds = new Set();
+    // Moves rounds along (draw, close, promote, close failed, expire re-run) when a keeper key is
+    // configured; undefined until first use, null without a key (see utils/roundKeeper.js).
+    this.roundKeeper = undefined;
+    // The keeper's own loop (keeperTick): the rounds it tends, as the last sync cycle left them
+    // (`${bountyId}:${submissionId}` -> { bountyId, submissionId, aggId }), its timer and its guard.
+    this.keeperTargets = new Map();
+    this._keeperTargetsLoaded = false;
+    this.keeperTimer = null;
+    this._keeperBusy = false;
+    this.keeperIntervalMs = (config.keeperIntervalSeconds || 10) * 1000;
     this._staleCheckDone = false;
     // Note: chain-fields heal (Phase D.6) and submission-level heal (D.7) both
     // run every sync cycle and gate on per-record sentinels rather than a
@@ -495,10 +793,23 @@ class SyncService {
     };
     // First run fires immediately; subsequent runs are scheduled by tick().
     this.syncTimer = setTimeout(tick, 0);
+
+    // The round keeper has its own, shorter, steadier loop: see keeperTick.
+    const keeperLoop = async () => {
+      if (this._stopped) return;
+      try { await this.keeperTick(); } catch (err) { logger.warn('[keeper] pass failed', { error: err.message }); }
+      if (this._stopped) return;
+      this.keeperTimer = setTimeout(keeperLoop, this.keeperIntervalMs);
+    };
+    this.keeperTimer = setTimeout(keeperLoop, this.keeperIntervalMs);
   }
 
   stop() {
     this._stopped = true;
+    if (this.keeperTimer) {
+      clearTimeout(this.keeperTimer);
+      this.keeperTimer = null;
+    }
     if (this.syncTimer) {
       clearTimeout(this.syncTimer);
       this.syncTimer = null;
@@ -514,8 +825,99 @@ class SyncService {
       intervalMinutes: this.intervalMs / 60000,
       consecutiveErrors: this.syncErrors,
       nextDelayMs: this._computeNextDelay(),
-      hotBountyCount: this.hotBountyIds.size
+      hotBountyCount: this.hotBountyIds.size,
+      keeper: this.keeperStatus()
     };
+  }
+
+  /** What a monitor needs to know about the round keeper: is it on, when did it last pass, what failed. */
+  keeperStatus() {
+    const k = this.roundKeeper;
+    if (!k) return { enabled: false, configured: Boolean(config.keeperPrivateKey) };
+    return {
+      enabled: true,
+      roundsWatched: this.keeperTargets.size,
+      lastPassAt: k.lastPassAt ? new Date(k.lastPassAt).toISOString() : null,
+      secondsSinceLastPass: k.lastPassAt ? Math.round((Date.now() - k.lastPassAt) / 1000) : null,
+      sent: k.sent,
+      lastSendError: k.lastSendError ? { ...k.lastSendError, at: new Date(k.lastSendError.at).toISOString() } : null
+    };
+  }
+
+  /** The round keeper, made on first use: null without a key. */
+  async _ensureKeeper(contractService) {
+    if (this.roundKeeper === undefined) {
+      this.roundKeeper = createRoundKeeper(contractService, config.keeperPrivateKey, { finalizeAfterMs: config.keeperFinalizeAfterSeconds * 1000 });
+      if (this.roundKeeper) logger.info('[keeper] round keeper enabled', { address: await this.roundKeeper.address() });
+    }
+    return this.roundKeeper;
+  }
+
+  /** The rounds the keeper's loop tends, from the records: every submission with a round in flight. */
+  _setKeeperTargets(storage, currentContract) {
+    const targets = new Map();
+    for (const job of storage.jobs || []) {
+      if ((job.contractAddress || '').toLowerCase() !== currentContract) continue;
+      for (const sub of job.submissions || []) {
+        if (!needsHotPoll(sub)) continue;
+        const aggId = sub.verdiktaAggId;
+        if (!aggId || aggId === ethers.ZeroHash) continue;
+        targets.set(`${job.jobId}:${sub.submissionId}`, { bountyId: job.jobId, submissionId: sub.submissionId, aggId });
+      }
+    }
+    this.keeperTargets = targets;
+    this._keeperTargetsLoaded = true;
+  }
+
+  /**
+   * One pass of the round keeper over the rounds in flight, on its own timer (keeperIntervalMs).
+   *
+   * Until 2026-12-01 the keeper ran only inside the sync cycle's hot poll, after the event handlers.
+   * Anything slow there delayed it: IPFS reads for a new bounty (60 s measured with unresponsive
+   * gateways), per-cycle work that grows with history, and above all the cycle's backoff after any
+   * error (up to 10 minutes). A round with an absent juror needs closeCommits after T+ and then
+   * promote before its deadline, about 145 s on a Small jury, so those rounds ended with no result.
+   * This pass reads only the escrow's lens (and the chain's round id for aggregator steps): no
+   * events, no IPFS, no storage write. The sync cycle still tends too; RoundKeeper.tend sends a
+   * step once whichever loop reaches it first.
+   *
+   * closeCommits is followed by promote in the same pass when its transaction is mined within a few
+   * seconds, instead of a whole interval later.
+   */
+  async keeperTick() {
+    if (this._keeperBusy) return;
+    this._keeperBusy = true;
+    try {
+      const contractService = getContractService();
+      const keeper = await this._ensureKeeper(contractService);
+      if (!keeper) return;
+      if (!this._keeperTargetsLoaded) {
+        // before the first sync cycle of this process has finished (or while it keeps failing)
+        this._setKeeperTargets(await jobStorage.readStorageStrict(), jobStorage.getCurrentContractAddress());
+      }
+      keeper.prune();
+      for (const t of [...this.keeperTargets.values()]) {
+        if (this._stopped) return;
+        try {
+          for (let step = 0; step < 2; step++) {
+            const state = await contractService.getRoundState(t.bountyId, t.submissionId);
+            if (state.error) break;
+            const aggId = await this._roundAggId(contractService, t.bountyId, { submissionId: t.submissionId, verdiktaAggId: t.aggId }, state);
+            const r = await keeper.tend(t.bountyId, t.submissionId, { ...state, aggId });
+            if (!r.sent || r.action !== 'CLOSE_COMMITS') break;
+            // promote is due as soon as closeCommits is mined (Base: a second or two)
+            const receipt = await contractService.provider.waitForTransaction(r.hash, 1, KEEPER_FOLLOW_UP_MS).catch(() => null);
+            if (!receipt) break;
+          }
+        } catch (err) {
+          logger.debug('[keeper] round check failed', { bountyId: t.bountyId, submissionId: t.submissionId, error: err.message });
+        }
+      }
+      await keeper.housekeeping();
+      keeper.lastPassAt = Date.now();
+    } finally {
+      this._keeperBusy = false;
+    }
   }
 
   /**
@@ -533,6 +935,19 @@ class SyncService {
   // ==========================================================================
   // Main sync loop
   // ==========================================================================
+
+  /**
+   * A sync asked for by an API caller (POST /jobs/sync/now, /analytics/refresh). Keys are free, so
+   * these are throttled: at most one manual sync per MANUAL_SYNC_MIN_MS, or a caller could keep the
+   * sync (and its RPC budget) running back to back. Returns false when skipped.
+   */
+  async requestSync() {
+    const now = Date.now();
+    if (this._lastManualSyncAt && now - this._lastManualSyncAt < MANUAL_SYNC_MIN_MS) return false;
+    this._lastManualSyncAt = now;
+    await this.syncNow();
+    return true;
+  }
 
   async syncNow() {
     if (this.isSyncing) {
@@ -601,7 +1016,7 @@ class SyncService {
   async _bootstrap(contractService) {
     logger.info('[bootstrap] Starting event replay from deployment block...');
 
-    const currentBlock = await contractService.getBlockNumber();
+    const currentBlock = syncHead(await contractService.getBlockNumber(), 0);
     const deploymentBlock = config.deploymentBlock || 0;
 
     // Replay events in chunks
@@ -613,22 +1028,26 @@ class SyncService {
         allEvents = allEvents.concat(chunk);
         logger.debug(`[bootstrap] Fetched events for blocks ${from}-${to}`, { count: chunk.length });
       } catch (error) {
+        // A chunk skipped here would be skipped for good: the cursor is set past it below, and the
+        // gap fill only restores bounties, not their submissions or results. Fail the bootstrap; the
+        // next cycle (with backoff) starts it again.
         logger.warn(`[bootstrap] Failed chunk ${from}-${to}`, { error: error.message });
+        throw new Error(`bootstrap: event chunk ${from}-${to} failed: ${error.message}`);
       }
     }
 
     logger.info(`[bootstrap] Replayed ${allEvents.length} events from ${deploymentBlock} to ${currentBlock}`);
 
     // Process all events to build/update job state
-    const storage = await jobStorage.readStorage();
+    const storage = await jobStorage.readStorageStrict();
     const currentContract = jobStorage.getCurrentContractAddress();
 
     for (const event of allEvents) {
-      await this._processEvent(event, storage, currentContract, contractService);
+      await this._processEventSafely(event, storage, currentContract, contractService);
     }
 
     // Belt-and-suspenders: verify bounty count
-    const bountyCount = await contractService.getBountyCount();
+    const bountyCount = await contractService.getBountyCount(currentBlock);
     const knownBountyIds = new Set();
     for (const job of storage.jobs) {
       const jc = (job.contractAddress || '').toLowerCase();
@@ -642,7 +1061,7 @@ class SyncService {
     for (let id = 0; id < bountyCount; id++) {
       if (!knownBountyIds.has(id)) {
         try {
-          const bounty = await contractService.getBounty(id);
+          const bounty = await readChainBounty(contractService, id);
           await this.addJobFromBlockchain(bounty, storage, currentContract);
           gapFilled++;
           logger.info('[bootstrap] Filled gap for bounty', { id });
@@ -687,11 +1106,12 @@ class SyncService {
   // ==========================================================================
 
   async _eventSync(contractService, syncState) {
-    const storage = await jobStorage.readStorage();
+    const storage = await jobStorage.readStorageStrict();
     const currentContract = jobStorage.getCurrentContractAddress();
 
-    // Phase A: Event fetch (2 RPC calls)
-    const currentBlock = await contractService.getBlockNumber();
+    // Phase A: Event fetch (2 RPC calls). The cursor stays SYNC_CONFIRMATIONS behind the head and
+    // never moves back (see syncHead).
+    const currentBlock = syncHead(await contractService.getBlockNumber(), syncState.lastSyncedBlock);
     const fromBlock = syncState.lastSyncedBlock + 1;
 
     let events = [];
@@ -702,7 +1122,7 @@ class SyncService {
     // Phase B: Event processing
     let eventsProcessed = 0;
     for (const event of events) {
-      await this._processEvent(event, storage, currentContract, contractService);
+      await this._processEventSafely(event, storage, currentContract, contractService);
       eventsProcessed++;
     }
 
@@ -710,11 +1130,27 @@ class SyncService {
       logger.info('[sync] Processed events', { count: eventsProcessed, fromBlock, toBlock: currentBlock });
     }
 
-    // Phase C: Hot polling — check oracle results for pending submissions
+    // Phase C: Hot polling — check oracle results for pending submissions. The hot set lives in
+    // memory and is otherwise filled only by events: a restarted process (a crash, a deploy) would
+    // neither poll nor keep any round already in flight until another event for its bounty arrived,
+    // so an undrawn round could reach cancelUnsealed (its prepay to the arbiter pool) and a closed
+    // one go unpromoted. So every cycle adds, from the records, each bounty with a round in flight
+    // (a pass over memory, no chain read). Loading it only on a process's first cycle left two holes
+    // until the next restart (review 2026-12-01): a bounty recorded by the gap fill below after its
+    // BountyCreated read failed never entered the set, and PayoutSent / BountyClosed drop the whole
+    // bounty while other submissions' rounds on it are still in flight (their hunters need them
+    // finished to get the bond and the unspent prepay back).
+    for (const job of storage.jobs) {
+      if ((job.contractAddress || '').toLowerCase() !== currentContract) continue;
+      if ((job.submissions || []).some(needsHotPoll)) this.hotBountyIds.add(job.jobId);
+    }
     await this._pollHotBounties(storage, currentContract, contractService);
+    this._setKeeperTargets(storage, currentContract);   // what the keeper's own loop tends until the next cycle
 
-    // Phase D: bountyCount check — fill any gaps from 0 to bountyCount
-    const bountyCount = await contractService.getBountyCount();
+    // Phase D: bountyCount check — fill any gaps from 0 to bountyCount. Read at the cursor's block:
+    // a count from a node behind it (a load-balanced RPC) would make the stale check below orphan
+    // bounties the events just recorded; a node that lacks the block errors instead, and the cycle retries.
+    const bountyCount = await contractService.getBountyCount(currentBlock);
     const knownIds = new Set(
       storage.jobs
         .filter(j => (j.contractAddress || '').toLowerCase() === currentContract && j.syncedFromBlockchain)
@@ -724,7 +1160,7 @@ class SyncService {
     for (let id = 0; id < bountyCount; id++) {
       if (!knownIds.has(id)) {
         try {
-          const bounty = await contractService.getBounty(id);
+          const bounty = await readChainBounty(contractService, id);
           await this.addJobFromBlockchain(bounty, storage, currentContract);
           gapFilled++;
         } catch (err) {
@@ -778,7 +1214,7 @@ class SyncService {
           // discarded its result and only flipped syncedFromBlockchain, which
           // was the root cause of bounty #45 being stuck without targetHunter
           // / creatorAssessmentWindowSize / payment fields.
-          const chainBounty = await contractService.getBounty(job.jobId);
+          const chainBounty = await readChainBounty(contractService, job.jobId);
           const changed = applyChainBountyFields(job, chainBounty);
           job.syncedFromBlockchain = true;
           job.lastSyncedAt = Math.floor(Date.now() / 1000);
@@ -881,10 +1317,13 @@ class SyncService {
       let healed = 0;
       for (const job of healCandidates) {
         try {
-          const chainBounty = await contractService.getBounty(job.jobId);
+          const chainBounty = await readChainBounty(contractService, job.jobId);
           const changed = applyChainBountyFields(job, chainBounty);
           job.lastSyncedAt = Math.floor(Date.now() / 1000);
           job._chainFieldsHealed = true;
+          // A read that still leaves the terms unverified (the exclusion view failed, or an escrow
+          // without it) is retried a few times, not every cycle for good.
+          if (job._chainTerms !== CHAIN_TERMS_VERSION) job._chainTermsAttempts = (job._chainTermsAttempts || 0) + 1;
           // The chain read succeeded but produced no exact amount (should not
           // happen — getBounty always maps payoutWei). Mark it so this record
           // does not cost one RPC call every cycle forever.
@@ -1141,7 +1580,7 @@ class SyncService {
 
   async _backfillAwardTxHashes(contractService) {
     try {
-      const storage = await jobStorage.readStorage();
+      const storage = await jobStorage.readStorageStrict();
       const currentContract = jobStorage.getCurrentContractAddress();
 
       const needsBackfill = storage.jobs.filter(j =>
@@ -1219,6 +1658,23 @@ class SyncService {
   // Event processing
   // ==========================================================================
 
+  /**
+   * _processEvent, except that a log whose arguments cannot be decoded is skipped (logged as an
+   * error) instead of thrown. Such a log is the same on every read, so throwing stopped the sync on
+   * it for good: the cursor never passed it, across restarts and resets (review 2026-12-02). Every
+   * other failure still throws, and the cycle is tried again.
+   */
+  async _processEventSafely(event, storage, currentContract, contractService) {
+    try {
+      await this._processEvent(event, storage, currentContract, contractService);
+    } catch (error) {
+      if (!isUndecodableLogError(error)) throw error;
+      logger.error('[event] skipped: an argument of this log cannot be decoded', {
+        name: event && event.name, blockNumber: event && event.blockNumber, transactionHash: event && event.transactionHash
+      });
+    }
+  }
+
   async _processEvent(event, storage, currentContract, contractService) {
     const { name, args, blockNumber, transactionHash } = event;
 
@@ -1269,9 +1725,12 @@ class SyncService {
             // null locally even though the contract has it set. Bug seen on
             // bounties #151-153 (Base) where /onchain-status returned the
             // target but /jobs/:id and the UI showed them as untargeted.
-            if (existing.targetHunter == null || existing.creatorDeterminationPayment == null) {
+            // Also whenever the record's terms were never taken from the chain: a record the creator
+            // made through /jobs/create may hold a target, a bond or a jury the bounty does not have.
+            if (existing.targetHunter == null || existing.creatorDeterminationPayment == null ||
+                existing._chainTerms !== CHAIN_TERMS_VERSION) {
               try {
-                const bounty = await contractService.getBounty(bountyId);
+                const bounty = await readChainBounty(contractService, bountyId);
                 applyChainBountyFields(existing, bounty);
               } catch (err) {
                 logger.warn('[event] BountyCreated: failed to backfill chain fields on existing job', {
@@ -1284,6 +1743,7 @@ class SyncService {
         }
 
         const pendingJob = findPendingJobForBountyCreated(storage.jobs, { evaluationCid, creator, deadline });
+        let vacatedId = null;
 
         if (pendingJob) {
           // Link pending job (API-created, not yet on-chain)
@@ -1292,6 +1752,8 @@ class SyncService {
             bountyId,
             matchedBy: pendingJob.evaluationCid === evaluationCid ? 'evaluationCid' : 'creator+deadline'
           });
+          vacatedId = pendingJob.jobId;
+          if (pendingJob.evaluationCid !== evaluationCid) adoptChainPackage(pendingJob, bountyId, evaluationCid);
           pendingJob.jobId = bountyId;
           pendingJob.syncedFromBlockchain = true;
           pendingJob.contractAddress = currentContract;
@@ -1306,7 +1768,7 @@ class SyncService {
           // the pending job may not have if the API caller didn't pass them.
           // The contract is the source of truth for these.
           try {
-            const bounty = await contractService.getBounty(bountyId);
+            const bounty = await readChainBounty(contractService, bountyId);
             applyChainBountyFields(pendingJob, bounty);
           } catch (err) {
             logger.warn('[event] Failed to pull chain-only fields for linked pending job', {
@@ -1316,11 +1778,15 @@ class SyncService {
         } else {
           // New bounty from chain — fetch full struct and metadata
           try {
-            const bounty = await contractService.getBounty(bountyId);
+            const bounty = await readChainBounty(contractService, bountyId);
             await this.addJobFromBlockchain(bounty, storage, currentContract, { txHash: transactionHash, blockNumber });
           } catch (err) {
             logger.warn('[event] Failed to fetch BountyCreated bounty', { bountyId, error: err.message });
           }
+        }
+        {
+          const moves = evictUnlinkedSquatters(storage, bountyId, currentContract, vacatedId);
+          if (moves.length) logger.warn('[event] BountyCreated: moved unlinked job(s) off the on-chain id', { bountyId, moves });
         }
         break;
       }
@@ -1354,6 +1820,7 @@ class SyncService {
               3: 'APPROVED',
               4: 'APPROVED',
               5: 'PendingCreatorApproval',
+              6: 'AWAITING_RERUN',
             };
             chainStatusString = statusMap[Number(chainSub.status)] || 'Prepared';
             creatorWindowEnd = Number(chainSub.creatorWindowEnd) || null;
@@ -1398,12 +1865,20 @@ class SyncService {
           sub.status = 'PENDING_EVALUATION';
           sub.onChainStatus = 'PendingVerdikta';
           sub.verdiktaAggId = verdiktaAggId;
+          // Every round's id, oldest first: a re-run replaces verdiktaAggId, and analytics (score
+          // spread, re-run counts) reads the earlier rounds from here.
+          sub.aggIds = appendAggId(sub.aggIds, verdiktaAggId);
+          // A re-run (item 12) starts a fresh round: forget the previous round's outcome.
+          delete sub.rerunDeadline;
+          delete sub.roundOutcome;
+          delete sub.failureReason;
         } else {
           // Submission not tracked locally — add it
           if (!job.submissions) job.submissions = [];
           job.submissions.push({
             submissionId,
             verdiktaAggId,
+            aggIds: appendAggId(null, verdiktaAggId),
             status: 'PENDING_EVALUATION',
             onChainStatus: 'PendingVerdikta',
             submittedAt: Math.floor(Date.now() / 1000)
@@ -1416,6 +1891,9 @@ class SyncService {
           const chainSub = await contractService.contract.getSubmission(bountyId, submissionId);
           const target = sub || job.submissions[job.submissions.length - 1];
           if (chainSub.funder && !/^0x0{40}$/i.test(chainSub.funder)) target.funder = chainSub.funder;
+          target.rounds = Number(chainSub.rounds ?? 1);
+          target.bondHeldWei = (chainSub.bondHeld ?? 0n).toString();
+          if (chainSub.bondFunder && !/^0x0{40}$/i.test(chainSub.bondFunder)) target.bondFunder = chainSub.bondFunder;
         } catch (e) {
           logger.debug('[event] WorkSubmitted: funder read failed (will heal)', { bountyId, submissionId, msg: e.message });
         }
@@ -1438,7 +1916,10 @@ class SyncService {
         const paid = Boolean(args.paid);
         const acceptance = Number(args.acceptance);
         const rejection = Number(args.rejection);
-        const justificationCids = args.justificationCids || '';
+        // The one string in these events that the escrow does not check itself: it is the
+        // aggregator's joined list of the jurors' CIDs. Read so that bytes that are not UTF-8 give
+        // an empty list and the result is still recorded.
+        const justificationCids = logString(args, 'justificationCids');
         const job = this._findJob(storage, bountyId, currentContract);
         if (!job) break;
 
@@ -1466,16 +1947,19 @@ class SyncService {
             sub.justificationCids = justificationCids;
           }
 
-          // Detect timeout: failed with zero scores = oracle timed out (failTimedOutSubmission was called)
-          if (!passed && acceptance === 0 && rejection === 0) {
-            sub.failureReason = 'ORACLE_TIMEOUT';
+          // Why it failed, when the escrow says so in place of justification CIDs (v2): a round with
+          // no result that could not re-run, or a re-run that was not taken in its window.
+          // WORK_UNAVAILABLE: half of the jury declined, all blaming the hunter's work alike (final).
+          if (!passed && ['NO_RESULT', 'RERUN_EXPIRED', 'WORK_UNAVAILABLE'].includes(justificationCids)) {
+            sub.failureReason = justificationCids;
+            delete sub.justificationCids;
           }
+          delete sub.rerunDeadline;
         }
 
         // Check if bounty still has pending submissions — if not, remove from hot set
         const stillHot = (job.submissions || []).some(
-          s => s.status === 'PENDING_EVALUATION' || s.onChainStatus === 'PendingVerdikta' ||
-               s.status === 'PendingCreatorApproval'
+          s => needsHotPoll(s) || s.status === 'PendingCreatorApproval'
         );
         if (!stillHot) {
           this.hotBountyIds.delete(bountyId);
@@ -1504,7 +1988,10 @@ class SyncService {
           // rather than "passed the evaluation threshold". A creator-approved
           // submission never ran the oracle, so it has no verdiktaAggId.
           sub.creatorApproved = true;
+          // What was actually paid (analytics' ETH won), wei string
+          if (amountPaid != null) sub.payoutWei = amountPaid;
         }
+        if (amountPaid != null) job.payoutAmountWei = amountPaid;
 
         logger.info('[event] CreatorApproved', { bountyId, submissionId, hunter, amountPaid });
         break;
@@ -1528,12 +2015,15 @@ class SyncService {
         job.winner = winner;
         job.settledAt = Math.floor(Date.now() / 1000);
         job.awardTxHash = transactionHash;
+        // The amount actually paid (wei string): analytics' ETH won reads this, not the configured payments
+        if (args.amountWei != null) job.payoutAmountWei = args.amountWei.toString();
         this.hotBountyIds.delete(bountyId);
 
         // Mark the winning submission
         const winningSub = (job.submissions || []).find(s => s.hunter?.toLowerCase() === winner?.toLowerCase());
         if (winningSub) {
           winningSub.paidWinner = true;
+          if (args.amountWei != null) winningSub.payoutWei = args.amountWei.toString();
         }
 
         logger.info('[event] PayoutSent', { bountyId, winner });
@@ -1580,6 +2070,41 @@ class SyncService {
         break;
       }
 
+      case 'RerunAwaited': {
+        // v2 (item 12): a soft fail or a round with no result; the submission keeps its place and
+        // bond and may re-run until rerunDeadline (rerunSubmission), or anyone expires it after.
+        const bountyId = Number(args.bountyId);
+        const submissionId = Number(args.submissionId);
+        const job = this._findJob(storage, bountyId, currentContract);
+        const sub = job && (job.submissions || []).find(s => s.submissionId === submissionId);
+        if (sub) {
+          sub.status = 'AWAITING_RERUN';
+          sub.onChainStatus = 'AwaitingRerun';
+          sub.rounds = Number(args.round);
+          sub.passCount = Number(args.passCount);
+          sub.roundOutcome = args.noResult ? 'no_result' : 'soft_fail';
+          sub.rerunDeadline = Number(args.rerunDeadline);
+          this.hotBountyIds.add(bountyId);
+        }
+        logger.info('[event] RerunAwaited', { bountyId, submissionId, round: Number(args.round), noResult: Boolean(args.noResult) });
+        break;
+      }
+
+      case 'BondReturned':
+      case 'BondForfeited': {
+        const bountyId = Number(args.bountyId);
+        const submissionId = Number(args.submissionId);
+        const job = this._findJob(storage, bountyId, currentContract);
+        const sub = job && (job.submissions || []).find(s => s.submissionId === submissionId);
+        if (sub) {
+          sub.bondHeldWei = '0';
+          if (name === 'BondReturned') sub.bondReturnedWei = args.amount?.toString();
+          else sub.bondForfeitedWei = args.amount?.toString();
+        }
+        logger.info(`[event] ${name}`, { bountyId, submissionId, amount: args.amount?.toString() });
+        break;
+      }
+
       default:
         logger.debug('[event] Unknown event', { name });
     }
@@ -1590,10 +2115,12 @@ class SyncService {
   // ==========================================================================
 
   async _pollHotBounties(storage, currentContract, contractService) {
+    await this._ensureKeeper(contractService);
     if (this.hotBountyIds.size === 0) return;
 
     const zeroHash = ethers.ZeroHash;
     let checksPerformed = 0;
+    if (this.roundKeeper) this.roundKeeper.prune();
 
     for (const bountyId of [...this.hotBountyIds]) {
       const job = this._findJob(storage, bountyId, currentContract);
@@ -1602,50 +2129,50 @@ class SyncService {
         continue;
       }
 
-      const pendingSubs = (job.submissions || []).filter(
-        s => s.status === 'PENDING_EVALUATION' ||
-             s.status === 'ACCEPTED_PENDING_CLAIM' ||
-             s.status === 'REJECTED_PENDING_FINALIZATION' ||
-             s.onChainStatus === 'PendingVerdikta'
-      );
-
-      if (pendingSubs.length === 0) {
+      const watched = (job.submissions || []).filter(needsHotPoll);
+      if (watched.length === 0) {
         this.hotBountyIds.delete(bountyId);
         continue;
       }
 
-      for (const sub of pendingSubs) {
-        // Skip submissions already in a terminal-ish state (waiting for finalize tx)
-        if (sub.status === 'ACCEPTED_PENDING_CLAIM' || sub.status === 'REJECTED_PENDING_FINALIZATION') {
-          continue;
-        }
-
+      for (const sub of watched) {
         const aggId = sub.verdiktaAggId;
         if (!aggId || aggId === zeroHash) continue;
 
         try {
-          const evalResult = await contractService.getEvaluationByAggId(aggId);
+          // One read of the escrow's lens: the round's phase, its result judged by the contract's
+          // Q-of-N rule, and the call that moves it on (nextAction).
+          const state = await contractService.getRoundState(bountyId, sub.submissionId);
           checksPerformed++;
+          if (state.error) continue;
 
-          if (evalResult.ready) {
-            const threshold = job.threshold || 50;
-            sub.status = evalResult.scores.acceptance >= threshold
-              ? 'ACCEPTED_PENDING_CLAIM'
-              : 'REJECTED_PENDING_FINALIZATION';
-            sub.acceptance = evalResult.scores.acceptance;
-            sub.rejection = evalResult.scores.rejection;
-            sub.justificationCids = evalResult.justificationCids;
-            sub.score = evalResult.scores.acceptance > 0 ? evalResult.scores.acceptance : null;
+          if (sub.status !== 'AWAITING_RERUN') {
+            const next = localStatusForRound(state);
+            if (next && next !== sub.status) {
+              sub.status = next;
+              sub.roundPhase = state.phaseName;
+              if (state.hasResult) {
+                sub.acceptance = state.scores ? state.scores.acceptance : 0;
+                sub.rejection = state.scores ? state.scores.rejection : 0;
+                sub.passCount = state.passCount;
+                sub.roundOutcome = state.outcome;
+                sub.justificationCids = state.justificationCids;
+                sub.score = sub.acceptance > 0 ? sub.acceptance : null;
+              }
+              logger.info('[hot-poll] Round state changed', {
+                bountyId, submissionId: sub.submissionId, status: sub.status, phase: state.phaseName,
+                outcome: state.outcome, passCount: state.passCount
+              });
+            } else {
+              sub.roundPhase = state.phaseName;
+            }
+          }
 
-            logger.info('[hot-poll] Oracle evaluation complete', {
-              bountyId,
-              submissionId: sub.submissionId,
-              status: sub.status,
-              acceptance: evalResult.scores.acceptance
-            });
+          if (this.roundKeeper) {
+            await this.roundKeeper.tend(bountyId, sub.submissionId, { ...state, aggId: await this._roundAggId(contractService, bountyId, sub, state) });
           }
         } catch (err) {
-          logger.debug('[hot-poll] Error checking evaluation', {
+          logger.debug('[hot-poll] Error checking round', {
             bountyId,
             submissionId: sub.submissionId,
             error: err.message
@@ -1654,8 +2181,34 @@ class SyncService {
       }
     }
 
+    if (this.roundKeeper) await this.roundKeeper.housekeeping();
     if (checksPerformed > 0) {
-      logger.info('[hot-poll] Evaluation checks completed', { checks: checksPerformed });
+      logger.info('[hot-poll] Round checks completed', { checks: checksPerformed });
+    }
+  }
+
+  /**
+   * The aggId an aggregator step (CLOSE_COMMITS, PROMOTE) is sent for: the submission's current round
+   * on chain, not the local record's. The record's is the last WorkSubmitted the event sync applied;
+   * a re-run's event missed (a reorg, a lagging node) leaves it naming the previous round, whose
+   * steps never simulate, so the keeper sat out the live round. One chain read, only for those steps;
+   * the record is healed to it. Null (no send) when the read fails.
+   */
+  async _roundAggId(contractService, bountyId, sub, state) {
+    if (state.nextAction !== 'CLOSE_COMMITS' && state.nextAction !== 'PROMOTE') return sub.verdiktaAggId;
+    try {
+      const chainSub = await contractService.contract.getSubmission(bountyId, sub.submissionId);
+      const aggId = chainSub.verdiktaAggId;
+      if (!aggId || aggId === ethers.ZeroHash) return null;
+      if (aggId !== sub.verdiktaAggId) {
+        logger.warn('[hot-poll] local round id was stale; using the chain\'s', { bountyId, submissionId: sub.submissionId, local: sub.verdiktaAggId, chain: aggId });
+        sub.verdiktaAggId = aggId;
+        sub.aggIds = appendAggId(sub.aggIds, aggId);
+      }
+      return aggId;
+    } catch (err) {
+      logger.debug('[hot-poll] round id read failed', { bountyId, submissionId: sub.submissionId, error: err.message });
+      return null;
     }
   }
 
@@ -1686,7 +2239,8 @@ class SyncService {
       const pendingJob = storage.jobs.find(j =>
         !j.syncedFromBlockchain &&
         j.status !== 'ORPHANED' &&
-        j.evaluationCid === bounty.evaluationCid
+        j.evaluationCid === bounty.evaluationCid &&
+        creatorMatches(j, bounty.creator)
       );
 
       if (pendingJob) {
@@ -1705,6 +2259,8 @@ class SyncService {
         if (!pendingJob.blockNumber && eventMeta?.blockNumber) pendingJob.blockNumber = eventMeta.blockNumber;
         if (pendingJob.onChainId != null) delete pendingJob.onChainId;
         if (pendingJob.legacyJobId != null) delete pendingJob.legacyJobId;
+        // `bounty` is the chain's getBounty: the record's terms become the chain's here too.
+        applyChainBountyFields(pendingJob, bounty);
         storage.nextId = Math.max(storage.nextId, bounty.jobId + 1);
         return;
       }
@@ -1731,6 +2287,7 @@ class SyncService {
     let description = bounty.description || DEFAULT_SYNCED_DESCRIPTION;
     let workProductType = bounty.workProductType || DEFAULT_WORK_PRODUCT_TYPE;
     let juryNodes = [];
+    let packageInvalid = null;
 
     try {
       const metadata = await fetchEvaluationMetadata(bounty.evaluationCid);
@@ -1739,6 +2296,7 @@ class SyncService {
         if (metadata.description) description = metadata.description;
         if (metadata.workProductType) workProductType = metadata.workProductType;
         if (Array.isArray(metadata.juryNodes)) juryNodes = metadata.juryNodes;
+        if (metadata.invalidPackage) packageInvalid = metadata.invalidPackage;
       } else if (bounty.evaluationCid && !bounty.evaluationCid.startsWith('dev-')) {
         logger.warn('Evaluation package unavailable; using default title until the metadata heal succeeds', {
           jobId: bounty.jobId, evaluationCid: bounty.evaluationCid
@@ -1776,12 +2334,25 @@ class SyncService {
       creatorAssessmentWindowSize: bounty.creatorAssessmentWindowSize || 0,
       // Creator-chosen oracle request settings from getBounty().oracle
       oracleSettings: bounty.oracleSettings || null,
+      // v2: jury { K, M, N, P, timeout } (getBounty's juryK..juryTimeout), quota Q, forfeit line R and bond (analytics' Q-of-N rule)
+      decisionSettings: bounty.decisionSettings
+        ? { jury: bounty.decisionSettings.jury, quota: bounty.decisionSettings.quota,
+            forfeitLine: bounty.decisionSettings.forfeitLine, bond: bounty.decisionSettings.bondWei,
+            outcomes: bounty.decisionSettings.outcomes }
+        : null,
+      // classes the bounty's juries leave out (createBountyExcluding); absent until read
+      ...(Array.isArray(bounty.excludedClasses) ? { excludedClasses: [...bounty.excludedClasses] } : {}),
+      ...(bounty.decisionSettings?.jury && bounty.oracleSettings && Array.isArray(bounty.excludedClasses)
+        ? { _chainTerms: CHAIN_TERMS_VERSION } : {}),
       onChain: true,
       syncedFromBlockchain: true,
       lastSyncedAt: Math.floor(Date.now() / 1000),
       contractAddress: currentContract,
       txHash: eventMeta?.txHash || null,
-      blockNumber: eventMeta?.blockNumber || null
+      blockNumber: eventMeta?.blockNumber || null,
+      // The package is not one this server opens (safeZip.js): recorded so the metadata heal does
+      // not fetch it again, and shown so a hunter knows there is nothing to work from.
+      ...(packageInvalid ? { packageInvalid, _metadataHealDone: true } : {})
     };
 
     // If the bounty already has submissions, sync them from chain
@@ -1827,7 +2398,8 @@ class SyncService {
                          sub.status === 'Failed' ? 2 :
                          sub.status === 'PassedPaid' ? 3 :
                          sub.status === 'PassedUnpaid' ? 4 :
-                         sub.status === 'PendingCreatorApproval' ? 5 : -1;
+                         sub.status === 'PendingCreatorApproval' ? 5 :
+                         sub.status === 'AwaitingRerun' ? 6 : -1;
 
         switch (statusNum) {
           case 0:
@@ -1836,20 +2408,14 @@ class SyncService {
           case 1: {
             const zeroHash = '0x' + '0'.repeat(64);
             if (sub.verdiktaAggId && sub.verdiktaAggId !== zeroHash) {
-              try {
-                const evalResult = await contractService.getEvaluationByAggId(sub.verdiktaAggId);
-                if (evalResult.ready) {
-                  backendStatus = evalResult.scores.acceptance >= threshold
-                    ? 'ACCEPTED_PENDING_CLAIM'
-                    : 'REJECTED_PENDING_FINALIZATION';
-                  sub.acceptance = evalResult.scores.acceptance;
-                  sub.rejection = evalResult.scores.rejection;
-                  sub.justificationCids = evalResult.justificationCids;
-                } else {
-                  backendStatus = 'PENDING_EVALUATION';
-                }
-              } catch (error) {
-                backendStatus = 'PENDING_EVALUATION';
+              const state = await contractService.getRoundState(bountyId, sub.submissionId);
+              backendStatus = localStatusForRound(state) || 'PENDING_EVALUATION';
+              if (state && state.hasResult) {
+                sub.acceptance = state.scores ? state.scores.acceptance : 0;
+                sub.rejection = state.scores ? state.scores.rejection : 0;
+                sub.passCount = state.passCount;
+                sub.roundOutcome = state.outcome;
+                sub.justificationCids = state.justificationCids;
               }
             } else {
               backendStatus = 'PENDING_EVALUATION';
@@ -1868,6 +2434,9 @@ class SyncService {
           case 5:
             backendStatus = 'PendingCreatorApproval';
             break;
+          case 6:
+            backendStatus = 'AWAITING_RERUN';
+            break;
           default:
             backendStatus = 'UNKNOWN';
         }
@@ -1881,6 +2450,7 @@ class SyncService {
           hunterCid: sub.hunterCid,
           evalWallet: sub.evalWallet,
           verdiktaAggId: sub.verdiktaAggId,
+          aggIds: appendAggId(existing?.aggIds, sub.verdiktaAggId),
           status: backendStatus,
           onChainStatus: sub.status,
           acceptance: sub.acceptance,
@@ -1891,6 +2461,13 @@ class SyncService {
           score: sub.acceptance > 0 ? sub.acceptance : null,
           creatorWindowEnd: sub.creatorWindowEnd || 0,
           funder: sub.funder || null,
+          // v2 (item 12)
+          bondFunder: sub.bondFunder || null,
+          bondHeldWei: sub.bondHeldWei || '0',
+          rounds: sub.rounds || 0,
+          passCount: sub.passCount ?? existing?.passCount ?? 0,
+          rerunDeadline: sub.rerunDeadline || null,
+          ...(sub.roundOutcome ? { roundOutcome: sub.roundOutcome } : {}),
         });
       }
 
@@ -1907,10 +2484,9 @@ class SyncService {
   // ==========================================================================
 
   _findJob(storage, bountyId, currentContract) {
-    return storage.jobs.find(j =>
-      j.jobId === bountyId &&
-      (j.contractAddress || '').toLowerCase() === currentContract
-    );
+    const matches = (j) => j.jobId === bountyId && (j.contractAddress || '').toLowerCase() === currentContract;
+    // Prefer the chain-linked record: an unlinked API job on the same id must never take its events.
+    return storage.jobs.find((j) => matches(j) && j.syncedFromBlockchain) || storage.jobs.find(matches);
   }
 
   /**
@@ -1920,12 +2496,7 @@ class SyncService {
     this.hotBountyIds.clear();
     for (const job of storage.jobs) {
       if ((job.contractAddress || '').toLowerCase() !== currentContract) continue;
-      const hasPending = (job.submissions || []).some(
-        s => s.status === 'PENDING_EVALUATION' ||
-             s.status === 'ACCEPTED_PENDING_CLAIM' ||
-             s.status === 'REJECTED_PENDING_FINALIZATION' ||
-             s.onChainStatus === 'PendingVerdikta'
-      );
+      const hasPending = (job.submissions || []).some(needsHotPoll);
       if (hasPending) {
         this.hotBountyIds.add(job.jobId);
       }
@@ -1946,12 +2517,29 @@ class SyncService {
       'publicSubmissions', 'publicSubmissionsUpdatedAt'
     ];
 
+    // Two records with different evaluationCids are different jobs even when they share a jobId
+    // (the sync just moved one onto the id the other held): never merge one into the other, or the
+    // linked bounty inherits a squatter's off-chain fields. Each fresh record is matched once.
+    const cidsDiffer = (a, b) => a.evaluationCid && b.evaluationCid && a.evaluationCid !== b.evaluationCid;
+    const matched = new Set();
     for (const modifiedJob of modifiedStorage.jobs) {
       const modifiedContract = (modifiedJob.contractAddress || '').toLowerCase();
       let freshJob = freshStorage.jobs.find(j =>
+        !matched.has(j) &&
         j.jobId === modifiedJob.jobId &&
-        (j.contractAddress || '').toLowerCase() === modifiedContract
+        (j.contractAddress || '').toLowerCase() === modifiedContract &&
+        !cidsDiffer(j, modifiedJob)
       );
+      // The sync renumbered a job (linked a pending one, or moved a squatter off an on-chain id):
+      // find its fresh copy, still unlinked and at the old id, by evaluationCid.
+      if (!freshJob && modifiedJob.evaluationCid) {
+        freshJob = freshStorage.jobs.find(j =>
+          !matched.has(j) &&
+          !j.syncedFromBlockchain &&
+          j.evaluationCid === modifiedJob.evaluationCid &&
+          (j.contractAddress || '').toLowerCase() === modifiedContract
+        );
+      }
 
       // If no match by jobId+contract, try matching by evaluationCid — covers the case where
       // sync linked a pending job (changed its jobId from null to the on-chain ID)
@@ -1962,6 +2550,7 @@ class SyncService {
       // would cause them to overwrite each other and oscillate every sync cycle.
       if (!freshJob && modifiedJob.evaluationCid) {
         freshJob = freshStorage.jobs.find(j =>
+          !matched.has(j) &&
           j.evaluationCid === modifiedJob.evaluationCid &&
           (j.contractAddress || '').toLowerCase() === modifiedContract &&
           (j.jobId == null || modifiedJob.jobId == null)
@@ -1969,6 +2558,7 @@ class SyncService {
       }
 
       if (freshJob) {
+        matched.add(freshJob);
         // Save PATCH fields from fresh storage
         const preservedValues = {};
         for (const field of patchPreserveFields) {
@@ -2206,6 +2796,6 @@ function getSyncService() {
 module.exports = {
   initializeSyncService,
   getSyncService,
-  SyncService,
-  applyChainBountyFields, findPendingJobForBountyCreated, needsChainFieldHeal,
-  needsMetadataHeal, applyEvaluationMetadata, healJobMetadata, fetchEvaluationMetadata };
+  SyncService, syncHead,
+  applyChainBountyFields, readChainBounty, chainDecisionSettings, CHAIN_TERMS_VERSION, findPendingJobForBountyCreated, adoptChainPackage, creatorMatches, evictUnlinkedSquatters, needsChainFieldHeal,
+  needsMetadataHeal, applyEvaluationMetadata, healJobMetadata, fetchEvaluationMetadata, isUndecodableLogError, logString };

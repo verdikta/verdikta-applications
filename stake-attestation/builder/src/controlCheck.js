@@ -25,7 +25,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { BuilderError } from './errors.js';
-import { gitEnv, hardening } from './git.js';
+import { dirBytes, fetchSource, gitEnv, hardening } from './git.js';
 import { run, tail } from './proc.js';
 
 export const CONTROL_FILE = '.verdikta/stake-control.json';
@@ -40,29 +40,7 @@ const FILE_MODES = new Set(['100644', '100755']);
 
 const NO_LAZY_FETCH = Object.freeze({ GIT_NO_LAZY_FETCH: '1' });
 
-function dirBytes(dir) {
-  let total = 0;
-  let entries;
-  try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return 0;
-  }
-  for (const e of entries) {
-    const p = path.join(dir, e.name);
-    try {
-      if (e.isDirectory()) total += dirBytes(p);
-      else total += fs.lstatSync(p).size;
-    } catch { /* a temporary file git just renamed */ }
-  }
-  return total;
-}
-
-/**
- * Where a repository is read from: its mirror, or its URL in the .git form, which the hosts serve
- * directly (gitlab.com redirects the other form, and redirects are off).
- */
-export const fetchSource = (repo, mirror = null) => mirror || (repo.endsWith('.git') ? repo : `${repo}.git`);
+export { fetchSource };
 
 /**
  * @param {object} o

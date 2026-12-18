@@ -3,6 +3,18 @@
  * Provides structured logging with different levels
  */
 
+const { redact } = require('./redact');
+
+/** A copy of `v` with every string passed through redact() (RPC keys in error messages). */
+function redactDeep(v, depth = 0) {
+  if (typeof v === 'string') return redact(v);
+  if (!v || typeof v !== 'object' || depth > 4) return v;
+  if (Array.isArray(v)) return v.map((x) => redactDeep(x, depth + 1));
+  const out = {};
+  for (const [k, x] of Object.entries(v)) out[k] = redactDeep(x, depth + 1);
+  return out;
+}
+
 const LOG_LEVELS = {
   ERROR: 'ERROR',
   WARN: 'WARN',
@@ -20,7 +32,9 @@ const colors = {
 
 class Logger {
   constructor(config = {}) {
-    this.level = config.level || process.env.LOG_LEVEL || 'INFO';
+    // Upper-cased: the env templates say LOG_LEVEL=info, and an unknown level used to log DEBUG too.
+    this.level = String(config.level || process.env.LOG_LEVEL || 'INFO').toUpperCase();
+    if (!Object.values(LOG_LEVELS).includes(this.level)) this.level = 'INFO';
     this.enableColors = config.enableColors !== false;
   }
 
@@ -30,7 +44,7 @@ class Logger {
     const reset = this.enableColors ? colors.RESET : '';
 
     if (this.shouldLog(level)) {
-      console.log(`${color}[${timestamp}] [${level}] ${message}${reset}`, meta);
+      console.log(`${color}[${timestamp}] [${level}] ${redact(String(message))}${reset}`, redactDeep(meta));
     }
   }
 
@@ -46,3 +60,4 @@ class Logger {
 }
 
 module.exports = new Logger();
+module.exports.Logger = Logger;

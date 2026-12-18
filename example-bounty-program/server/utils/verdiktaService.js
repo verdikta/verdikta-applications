@@ -1,111 +1,149 @@
 /**
  * Verdikta Service
- * Interacts with ReputationAggregator and ReputationKeeper contracts
- * for analytics data about arbiters/oracles
+ * Reads the v2 ReputationAggregator and its ReputationKeeper (verdikta-dispatcher `beacon` branch)
+ * for analytics: the arbiter registry, class eligibility for a bounty's settings and jury, the
+ * aggregator's configuration, and one round's history. One aggregator serves every jury size: the
+ * jury (K, M, N, P, timeout) is each request's, read back per round with getJury(aggId).
+ *
+ * v2 differences that shape this file:
+ *  - The keeper has no index-able registry: arbiters are found from ArbiterRegistered logs and read
+ *    by key (getArbiter, arbiterClasses, jobIdOf). Status comes from the arbiter's flags, its block
+ *    and its health-call freeze (callCount, recent scores and the mild/severe thresholds are gone).
+ *  - Round ids are sequential PER AGGREGATOR, so a round is named by (aggregator, aggId); this
+ *    service reads the escrow's one aggregator.
+ *  - A round's state is getRoundInfo's phase; each juror is a slot (getSlot). The v1 reveal
+ *    diagnostics are replaced by each counted reveal's quality code.
  */
 
 const { ethers } = require('ethers');
 const logger = require('./logger');
+const { AGGREGATOR_ABI, PHASES } = require('./aggregatorAbi');
+const { presetByKey } = require('../../shared/classPresets');
 
-// Event-scan tuning. Public RPCs (e.g. mainnet.base.org) reject eth_getLogs over
-// a >10,000-block range, so every scan is chunked and bounded to a window around
-// the aggregation instead of running to the chain head.
+/** A bounty jury's draw size K ({K, ...}); the Small preset's when the jury is unknown. */
+function juryK(jury) {
+  const k = Number(jury && typeof jury === 'object' ? jury.K : NaN);
+  return Number.isInteger(k) && k > 0 ? k : presetByKey('small').jury.K;
+}
+
+// Event-scan tuning. Public RPCs (e.g. mainnet.base.org) reject eth_getLogs over a >10,000-block
+// range, so every scan is chunked and bounded to a window after the round's request block.
 const MAX_LOG_RANGE = 9000;          // < 10k RPC cap, per getLogs chunk
-const REQ_SEARCH_MARGIN = 7500;      // ± window (blocks) around the estimated request block
-const EVENT_WINDOW = 8000;           // blocks after the request to collect lifecycle events (one getLogs chunk; an agg's full commit→reveal→fulfill/timeout lifecycle is well under this)
-const RECENT_FALLBACK_BLOCKS = 250000; // bounded look-back when the timestamp anchor is unavailable
+// A round's events land within a day of its request (DRAW_GRACE) plus its own deadline (at most a day,
+// AggregatorLib.MAX_TIMEOUT) and the reveal window; at Base's 0.2 s blocks a day is 432,000 blocks
+// (measured 2026-11-25: 10,000 blocks in 2,000 s on mainnet and Sepolia), so two days plus a margin.
+// Scanned in MAX_LOG_RANGE chunks, and never past the chain head.
+const EVENT_WINDOW = 900000;
 
-// Outcome label for a settled round with zero commits from any polled slot.
-// Mirrors example-arbiters' getAggHistory/getOracleHealth rule (same repo, a
-// separate npm package with no shared module to import from): a request that
-// no arbiter ever committed to is most likely a malformed evaluation package,
-// not a node failure. Exported so callers (e.g. the /diagnose route) can
-// detect this outcome without re-deriving or hardcoding the label string.
+// Outcome label for a drawn round that failed with zero commits from any juror: a request that no
+// arbiter ever committed to is most likely a malformed evaluation package, not a node failure.
+// Mirrors example-arbiters' rule. Exported so callers (e.g. the /diagnose route) can detect it.
 const LIKELY_MALFORMED_OUTCOME = 'LIKELY MALFORMED EVALUATION PACKAGE (no arbiter committed)';
 
-// ReputationAggregator ABI (functions needed for analytics + agg history)
-const AGGREGATOR_ABI = [
-  "function reputationKeeper() view returns (address)",
-  "function commitOraclesToPoll() view returns (uint256)",
-  "function oraclesToPoll() view returns (uint256)",
-  "function requiredResponses() view returns (uint256)",
-  "function clusterSize() view returns (uint256)",
-  "function bonusMultiplier() view returns (uint256)",
-  "function responseTimeoutSeconds() view returns (uint256)",
-  "function maxOracleFee() view returns (uint256)",
-  // Agg history view functions
-  "function maxLikelihoodLength() view returns (uint256)",
-  // NOTE: Solidity's auto-getter for this struct omits its mappings and dynamic
-  // arrays, returning the remaining members (incl. one embedded string) in
-  // declaration order. The first six fields below are CONFIRMED by triangulating
-  // the raw getter return against on-chain commit/reveal events for known
-  // aggregations; the trailing flags (isComplete/failed) are decoded for
-  // completeness but are NOT relied upon (the aggregator leaves `failed` unset and
-  // times out silently — outcome is derived from events + elapsed time instead).
-  // The ETH-funded ReputationAggregator exposes a dedicated, named status view
-  // (the old contract's auto-getter `aggregatedEvaluations(bytes32)` does NOT
-  // exist on the new contract — calling it reverts with "missing revert data").
-  "function getAggregationStatus(bytes32 aggId) view returns (bool isComplete, bool failed, bool commitPhaseComplete, uint256 commitExpected, uint256 commitReceived, uint256 responseCount, uint256 requiredN, uint256 clusterP, address requester, uint256 startTimestamp)",
-  "function requestIdToAggregatorId(bytes32) view returns (bytes32)",
-  // Agg history events — signatures must match the actual contract exactly
-  "event RequestAIEvaluation(bytes32 indexed aggRequestId, string[] cids)",
-  "event OracleSelected(bytes32 indexed aggRequestId, uint256 indexed pollIndex, address oracle, bytes32 jobId)",
-  "event CommitReceived(bytes32 indexed aggRequestId, uint256 pollIndex, address operator, bytes16 commitHash)",
-  "event RevealRequestDispatched(bytes32 indexed aggRequestId, uint256 pollIndex, bytes16 commitHash)",
-  "event NewOracleResponseRecorded(bytes32 requestId, uint256 pollIndex, bytes32 indexed aggRequestId, address operator)",
-  "event RevealHashMismatch(bytes32 indexed aggRequestId, uint256 indexed pollIndex, address operator, bytes16 expectedHash, bytes16 gotHash)",
-  "event InvalidRevealFormat(bytes32 indexed aggRequestId, uint256 indexed pollIndex, address operator, string badCid)",
-  "event RevealTooManyScores(bytes32 indexed aggRequestId, uint256 indexed pollIndex, address operator, uint256 responseLength, uint256 maxAllowed)",
-  "event RevealWrongScoreCount(bytes32 indexed aggRequestId, uint256 indexed pollIndex, address operator, uint256 responseLength, uint256 expectedLength)",
-  "event RevealTooFewScores(bytes32 indexed aggRequestId, uint256 indexed pollIndex, address operator, uint256 responseLength)",
-  "event EvaluationFailed(bytes32 indexed aggRequestId, string phase)",
-  "event FulfillAIEvaluation(bytes32 indexed aggRequestId, uint256[] likelihoods, string justificationCID)"
-];
-
-// ReputationKeeper ABI (functions needed for oracle data)
-// Note: registeredOracles auto-getter doesn't return classes array - must use getOracleClasses separately
+// ReputationKeeper (v2) ABI: the parts analytics reads.
 const KEEPER_ABI = [
-  "function getRegisteredOraclesCount() view returns (uint256)",
-  "function registeredOracles(uint256 index) view returns (address oracle, bytes32 jobId)",
-  "function getOracleInfo(address _oracle, bytes32 _jobId) view returns (bool isActive, int256 qualityScore, int256 timelinessScore, uint256 callCount, bytes32 jobId, uint256 fee, uint256 stakeAmount, uint256 lockedUntil, bool blocked)",
-  "function getOracleClasses(uint256 index) view returns (uint64[])",
-  "function getRecentScores(address _oracle, bytes32 _jobId) view returns (tuple(int256 qualityScore, int256 timelinessScore)[])",
-  "function mildThreshold() view returns (int256)",
-  "function severeThreshold() view returns (int256)",
-  "function verdiktaToken() view returns (address)"
+  'event ArbiterRegistered(bytes32 indexed key, address indexed oracle, bytes32 jobId, uint256 fee)',
+  'event ArbiterRemoved(bytes32 indexed key, uint256 refunded)',
+  'function getArbiter(bytes32 key) view returns (tuple(address oracle, uint256 quality, uint256 timeliness, uint256 offenses, uint256 flags, uint256 blockedUntil, uint256 fee, uint256 callSentAt, uint256 callAnsweredAt, uint256 stake, uint256 checkpoints, uint256 exitAt))',
+  'function arbiterClasses(bytes32 key) view returns (uint64[])',
+  'function jobIdOf(bytes32 key) view returns (bytes32)',
+  'function isFrozen(bytes32 key) view returns (bool)',
+  'function classSize(uint64 cls) view returns (uint256)',
+  'function scansAll(uint64 cls) view returns (bool)',
+  'function classStats(uint64 cls) view returns (uint256 slots, uint256 listed, uint256 ghosts)',
+  'function maxScan() view returns (uint16)',
+  'function points() view returns (uint16 gain, uint16 minor, uint16 major, uint16 fail, uint16 nocommit, uint16 start, uint16 cap, uint16 idle)',
+  'function stakeRequirement() view returns (uint256)',
+  'function callDeadline() view returns (uint40)',
+  'function verdiktaToken() view returns (address)'
 ];
 
-// ArbiterOperator (Chainlink Operator) ABI — one operator contract serves one
-// owner and may back several jobIds. Same pattern as the arbiters app: ownership
-// is the operator's own `owner()` (ConfirmedOwner).
+// The keeper's arbiter flags.
+const F_REGISTERED = 1, F_PAUSED = 2, F_BANNED = 4, F_EXITING = 8, F_UNDERSTAKED = 32, F_RESYNC = 64;
+// getSlot flags.
+const S_DISPATCHED = 1, S_COMMITTED = 2, S_PROMOTED = 4, S_REVEALED = 8, S_COUNTED = 16;
+const QCODES = { 0: null, 1: 'close', 2: 'off', 3: 'far' };
+// SlotSkipped reasons (ReputationAggregator._pollSlot / _promote / _settle).
+const SKIP_REASONS = Object.freeze({
+  1: 'operator owner() failed (no payee): not dispatched, not paid',
+  2: 'commit request dispatch reverted: not paid',
+  3: 'reveal request dispatch reverted (promoted, but never asked to reveal)',
+  4: 'keeper outcome call reverted at settlement (scores not applied)'
+});
+// The draw may not run later than this after the request (ReputationAggregator.DRAW_GRACE).
+const DRAW_GRACE_SECONDS = 86400;
+// What happens to the unspent prepay of a round that failed in each phase (EvaluationFailed.phase).
+const FAIL_MONEY = Object.freeze({
+  1: 'draw failed: refunded (a pool shortage or too few eligible), but to the arbiter pool after a beacon stage when the selection walk does not cover the whole class',
+  2: 'beacon quorum missed: the beacons that answered are paid, the rest goes to the arbiter pool',
+  3: 'commit phase: shared equally by the committers if M commits arrived (never closed; the indivisible rest to the arbiter pool), otherwise refunded',
+  4: 'closed but never promoted: shared equally by the committers (the indivisible rest to the arbiter pool)',
+  5: 'reveal phase: refunded'
+});
+
+// JuryBeacons: a beacon stage needs `quorum` values; it polls max(polled, quorum) beacons.
+const BEACONS_ABI = [
+  'function quorum() view returns (uint8)',
+  'function polled() view returns (uint8)'
+];
+
+// ArbiterOperator (Chainlink Operator) ABI — ownership is the operator's own `owner()`.
 const OPERATOR_ABI = [
-  "function owner() view returns (address)"
+  'function owner() view returns (address)'
 ];
 
-// Aggregator jury-size protocol params (K oracles polled per round). Used only to
-// phrase the "fewer than K eligible arbiters" warning when the on-chain read of
-// commitOraclesToPoll fails.
-const DEFAULT_ORACLES_TO_POLL = 6;
+/**
+ * An arbiter's status for analytics, from its keeper state (v2). The client shows the same names
+ * (Analytics.jsx ARBITER_STATUS):
+ *   inactive  not registered, paused, exiting or under-staked: never selected
+ *   blocked   banned, or locked until blockedUntil (the keeper's Table 2 lock after a score reached 0)
+ *   frozen    a health call went unanswered (or its chain is re-syncing): not selected until it answers
+ *   new       both scores still at points().start
+ *   active    selectable
+ */
+function arbiterStatus(a, { now = Math.floor(Date.now() / 1000), start = 500 } = {}) {
+  const f = Number(a.flags);
+  if (!(f & F_REGISTERED) || (f & (F_PAUSED | F_EXITING | F_UNDERSTAKED))) return 'inactive';
+  if ((f & F_BANNED) || Number(a.blockedUntil) > now) return 'blocked';
+  if (a.frozen || (f & F_RESYNC)) return 'frozen';
+  if (Number(a.qualityScore) === start && Number(a.timelinessScore) === start) return 'new';
+  return 'active';
+}
 
 class VerdiktaService {
-  constructor(providerUrl, aggregatorAddress, aggregatorDeployBlock = 0) {
+  /**
+   * @param {string} providerUrl
+   * @param {string} aggregator  the escrow's aggregator (BountyEscrow.aggregator(); serves every jury)
+   * @param {number} deployBlock  lower bound for event scans (the aggregator's deploy block)
+   */
+  constructor(providerUrl, aggregator, deployBlock = 0) {
     this.provider = new ethers.JsonRpcProvider(providerUrl);
-    this.aggregatorAddress = aggregatorAddress;
-    // Lower bound for event scans — never scan below the aggregator's deploy block.
-    this.aggregatorDeployBlock = Number(aggregatorDeployBlock) || 0;
-    this.aggregator = new ethers.Contract(aggregatorAddress, AGGREGATOR_ABI, this.provider);
-    this.reputationKeeper = null;
+    this.aggregatorAddress = aggregator;
+    this.aggregatorDeployBlock = Number(deployBlock) || 0;
+    this.aggregator = new ethers.Contract(aggregator, AGGREGATOR_ABI, this.provider);
+    this.keeper = null;
     this.keeperAddress = null;
-    // Registry walk (all oracles + info) and operator owner() reads are the
-    // expensive part of the oracle-check; memoize them per instance.
     this._oraclesCache = null;          // { data, ts }
     this._ownerMap = {};                // { operatorLower: { owner, ts } }
+    this._jobIds = {};                  // key -> jobId (static)
   }
 
-  // Retry a read against transient RPC errors (the public/load-balanced Base
-  // endpoints intermittently return "missing revert data" / "could not coalesce
-  // error" on otherwise-valid calls). Short linear backoff; re-throws the last
-  // error if all attempts fail.
+  /**
+   * A round's jury as the aggregator stores it (getJury): { K, M, N, P, timeout }, or null for an
+   * unknown round (getJury returns zeros). Fixed at the request, so cached.
+   */
+  async getRoundJury(aggId) {
+    if (!this._juries) this._juries = new Map();
+    const id = String(aggId).toLowerCase();
+    if (this._juries.has(id)) return this._juries.get(id);
+    const [K, M, N, P, timeout] = (await this._withRetry(() => this.aggregator.getJury(aggId), 'getJury')).map(Number);
+    const jury = K > 0 ? { K, M, N, P, timeout } : null;
+    if (jury) this._juries.set(id, jury);
+    return jury;
+  }
+
+  // Retry a read against transient RPC errors (public/load-balanced endpoints intermittently fail
+  // otherwise-valid calls). Short linear backoff; re-throws the last error.
   async _withRetry(fn, label, tries = 3) {
     let lastErr;
     for (let attempt = 1; attempt <= tries; attempt++) {
@@ -122,22 +160,14 @@ class VerdiktaService {
     throw lastErr;
   }
 
-  // Public RPCs cap eth_getLogs at a 10,000-block range. Split a scan into
-  // windows under that cap and concatenate (ascending block order preserved).
-  // Each chunk is retried independently so one transient failure doesn't abort
-  // the whole scan.
-  async _getLogsChunked(topics, fromBlock, toBlock, chunkSize = MAX_LOG_RANGE) {
+  // Public RPCs cap eth_getLogs at a 10,000-block range: scan in chunks, ascending.
+  async _getLogsChunked(address, topics, fromBlock, toBlock, chunkSize = MAX_LOG_RANGE) {
     const out = [];
     if (toBlock < fromBlock) return out;
     for (let start = fromBlock; start <= toBlock; start += chunkSize) {
       const end = Math.min(start + chunkSize - 1, toBlock);
       const chunk = await this._withRetry(
-        () => this.provider.getLogs({
-          address: this.aggregatorAddress,
-          topics,
-          fromBlock: start,
-          toBlock: end,
-        }),
+        () => this.provider.getLogs({ address, topics, fromBlock: start, toBlock: end }),
         `getLogs[${start}-${end}]`
       );
       out.push(...chunk);
@@ -145,9 +175,6 @@ class VerdiktaService {
     return out;
   }
 
-  // Resolve unix timestamps (seconds) for a set of block numbers. Duplicates and
-  // null/undefined entries are ignored; a block whose header can't be fetched is
-  // left out of the result (callers treat a missing entry as "unknown").
   async _getBlockTimestamps(blockNumbers) {
     const unique = [...new Set(blockNumbers.filter(b => Number.isInteger(b)))];
     const out = {};
@@ -162,166 +189,71 @@ class VerdiktaService {
     return out;
   }
 
-  /**
-   * Get ReputationKeeper contract instance (lazy-loaded)
-   */
+  /** The aggregator's ReputationKeeper (lazy-loaded). */
   async getReputationKeeper() {
-    if (!this.reputationKeeper) {
-      try {
-        this.keeperAddress = await this.aggregator.reputationKeeper();
-        this.reputationKeeper = new ethers.Contract(this.keeperAddress, KEEPER_ABI, this.provider);
-        logger.info('ReputationKeeper loaded', { address: this.keeperAddress });
-      } catch (error) {
-        logger.error('Failed to get ReputationKeeper address', { msg: error.message });
-        throw error;
-      }
+    if (!this.keeper) {
+      this.keeperAddress = await this.aggregator.keeper();
+      this.keeper = new ethers.Contract(this.keeperAddress, KEEPER_ABI, this.provider);
+      logger.info('ReputationKeeper loaded', { address: this.keeperAddress });
     }
-    return this.reputationKeeper;
+    return this.keeper;
   }
 
   /**
-   * Get aggregator configuration
+   * The aggregator's configuration. The jury (K, M, N, P, timeout) is not here: it is each
+   * request's (the bounty's), read per round with getRoundJury. The owner bounds it: K <= maxJury
+   * (and the keeper's shortlist), T+ < timeout (at least 900 s) <= maxTimeout and <= 1 day. A round's commit window closes at M+
+   * commits, or after T+ (from the draw) with at least M; the round deadline (its timeout) runs
+   * from the draw.
    */
   async getAggregatorConfig() {
-    try {
-      const [
-        commitOraclesToPoll,
-        oraclesToPoll,
-        requiredResponses,
-        clusterSize,
-        bonusMultiplier,
-        responseTimeoutSeconds,
-        maxOracleFee
-      ] = await Promise.all([
-        this.aggregator.commitOraclesToPoll(),
-        this.aggregator.oraclesToPoll(),
-        this.aggregator.requiredResponses(),
-        this.aggregator.clusterSize(),
-        this.aggregator.bonusMultiplier(),
-        this.aggregator.responseTimeoutSeconds(),
-        this.aggregator.maxOracleFee()
-      ]);
-
-      return {
-        commitOraclesToPoll: Number(commitOraclesToPoll),
-        oraclesToPoll: Number(oraclesToPoll),
-        requiredResponses: Number(requiredResponses),
-        clusterSize: Number(clusterSize),
-        bonusMultiplier: Number(bonusMultiplier),
-        responseTimeoutSeconds: Number(responseTimeoutSeconds),
-        maxOracleFee: ethers.formatEther(maxOracleFee)
-      };
-    } catch (error) {
-      logger.error('Failed to get aggregator config', { msg: error.message });
-      throw error;
+    const agg = this.aggregator;
+    const [bonusMultiplier, maxOracleFee, tPlus, revealWindow, maxJury, maxTimeout] =
+      await this._withRetry(() => Promise.all([
+        agg.bonusMultiplier(), agg.maxOracleFee(), agg.tPlus(), agg.revealWindow(), agg.maxJury(), agg.maxTimeout()
+      ]), 'aggregator-config');
+    // Newer reads: optional, so an older deployment still answers the core config.
+    const opt = async (fn) => { try { return await this._withRetry(fn, 'aggregator-config-opt', 2); } catch { return null; } };
+    // the arbiter pool is the ledger entry ethOwed(address(0)): forfeits in, an eighth out per draw
+    const [drawRewardFees, promoteRewardFees, spreadFloor, beaconsAddr, poolWei] = await Promise.all([
+      opt(() => agg.drawRewardFees()), opt(() => agg.promoteRewardFees()), opt(() => agg.spreadFloor()),
+      opt(() => agg.beacons()), opt(() => agg.ethOwed(ethers.ZeroAddress))
+    ]);
+    let beaconQuorum = null;
+    let beaconPolled = null;
+    if (beaconsAddr && beaconsAddr !== ethers.ZeroAddress) {
+      const jb = new ethers.Contract(beaconsAddr, BEACONS_ABI, this.provider);
+      [beaconQuorum, beaconPolled] = await Promise.all([opt(() => jb.quorum()), opt(() => jb.polled())]);
     }
+    return {
+      aggregator: this.aggregatorAddress,
+      bonusMultiplier: Number(bonusMultiplier),
+      maxJury: Number(maxJury),
+      maxTimeout: Number(maxTimeout),
+      tPlus: Number(tPlus),
+      revealWindow: Number(revealWindow),
+      maxOracleFee: ethers.formatEther(maxOracleFee),
+      drawRewardFees: drawRewardFees == null ? null : Number(drawRewardFees),
+      promoteRewardFees: promoteRewardFees == null ? null : Number(promoteRewardFees),
+      // on the arbiters' 0..1,000,000 scale; / 10,000 = points of 100
+      spreadFloor: spreadFloor == null ? null : Number(spreadFloor),
+      beacons: beaconsAddr && beaconsAddr !== ethers.ZeroAddress ? beaconsAddr : null,
+      beaconQuorum: beaconQuorum == null ? null : Number(beaconQuorum),
+      beaconPolled: beaconPolled == null ? null : Number(beaconPolled),
+      arbiterPool: poolWei == null ? null : ethers.formatEther(poolWei)
+    };
   }
 
-  /**
-   * Get total registered oracle count
-   */
+  /** Registered arbiters (excludes exited ones). */
   async getOracleCount() {
-    try {
-      const keeper = await this.getReputationKeeper();
-      const count = await keeper.getRegisteredOraclesCount();
-      return Number(count);
-    } catch (error) {
-      logger.error('Failed to get oracle count', { msg: error.message });
-      throw error;
-    }
+    const all = await this.getAllOracles();
+    return all.filter(o => !o.error).length;
   }
 
   /**
-   * Get oracle identity at index
-   */
-  async getOracleAtIndex(index) {
-    try {
-      const keeper = await this.getReputationKeeper();
-      // Get oracle address and jobId (auto-getter doesn't return classes array)
-      const [oracle, jobId] = await keeper.registeredOracles(index);
-      // Get classes separately
-      const classes = await keeper.getOracleClasses(index);
-      return {
-        oracle,
-        jobId,
-        classes: classes.map(c => Number(c))
-      };
-    } catch (error) {
-      logger.error('Failed to get oracle at index', { index, msg: error.message });
-      throw error;
-    }
-  }
-
-  /**
-   * Get detailed oracle info
-   */
-  async getOracleInfo(oracleAddress, jobId) {
-    try {
-      const keeper = await this.getReputationKeeper();
-      const info = await keeper.getOracleInfo(oracleAddress, jobId);
-
-      return {
-        isActive: info.isActive,
-        qualityScore: Number(info.qualityScore),
-        timelinessScore: Number(info.timelinessScore),
-        callCount: Number(info.callCount),
-        jobId: info.jobId,
-        fee: ethers.formatEther(info.fee),
-        stakeAmount: ethers.formatEther(info.stakeAmount),
-        lockedUntil: Number(info.lockedUntil),
-        blocked: info.blocked
-      };
-    } catch (error) {
-      logger.error('Failed to get oracle info', { oracle: oracleAddress, msg: error.message });
-      throw error;
-    }
-  }
-
-  /**
-   * Get recent score history for an oracle
-   */
-  async getRecentScores(oracleAddress, jobId) {
-    try {
-      const keeper = await this.getReputationKeeper();
-      const scores = await keeper.getRecentScores(oracleAddress, jobId);
-      return scores.map(s => ({
-        qualityScore: Number(s.qualityScore),
-        timelinessScore: Number(s.timelinessScore)
-      }));
-    } catch (error) {
-      logger.warn('Failed to get recent scores', { oracle: oracleAddress, msg: error.message });
-      return [];
-    }
-  }
-
-  /**
-   * Get reputation thresholds from the keeper contract
-   */
-  async getThresholds() {
-    try {
-      const keeper = await this.getReputationKeeper();
-      const [mildThreshold, severeThreshold] = await Promise.all([
-        keeper.mildThreshold(),
-        keeper.severeThreshold()
-      ]);
-      return {
-        mildThreshold: Number(mildThreshold),
-        severeThreshold: Number(severeThreshold)
-      };
-    } catch (error) {
-      logger.warn('Failed to get thresholds, using defaults', { msg: error.message });
-      return { mildThreshold: -300, severeThreshold: -900 };
-    }
-  }
-
-  /**
-   * Walk the ReputationKeeper registry once: identity (address, jobId, classes)
-   * + getOracleInfo + getRecentScores for every index. Memoized for `maxAgeMs`
-   * so repeated oracle-checks / analytics loads don't re-walk the registry, and
-   * concurrent callers share one in-flight walk. Each read is retried against
-   * transient RPC errors (Infura 429s). A single unreadable index yields an
-   * error sentinel rather than failing the whole dataset; a walk with any such
-   * sentinel is returned but not memoized, so the next call retries it.
+   * The keeper's registry, rebuilt from ArbiterRegistered logs and read by key. Memoized for
+   * `maxAgeMs`; concurrent callers share one walk. A key that can't be read yields an error sentinel
+   * (and the walk is then not memoized, so the next call retries).
    */
   async getAllOracles({ maxAgeMs = 60000 } = {}) {
     if (this._oraclesCache && Date.now() - this._oraclesCache.ts < maxAgeMs) {
@@ -334,40 +266,94 @@ class VerdiktaService {
     return this._oraclesInFlight;
   }
 
-  async _walkOracles() {
-    const count = await this._withRetry(() => this.getOracleCount(), 'getOracleCount');
-    const oracles = [];
-    const batchSize = 4;
-    for (let i = 0; i < count; i += batchSize) {
-      const batchEnd = Math.min(i + batchSize, count);
-      const batch = [];
-      for (let j = i; j < batchEnd; j++) {
-        const index = j;
-        batch.push((async () => {
-          try {
-            const o = await this._withRetry(() => this.getOracleAtIndex(index), `oracleAtIndex ${index}`);
-            const [info, recentScores] = await Promise.all([
-              this._withRetry(() => this.getOracleInfo(o.oracle, o.jobId), `oracleInfo ${index}`),
-              this.getRecentScores(o.oracle, o.jobId) // already non-throwing ([] on failure)
-            ]);
-            return { index, ...o, ...info, recentScores };
-          } catch (err) {
-            logger.warn('[verdikta] Failed to read oracle, skipping', { index, msg: err.message });
-            return { index, error: err.message };
-          }
-        })());
+  /**
+   * The keys registered now, from the keeper's ArbiterRegistered / ArbiterRemoved logs, scanned
+   * incrementally: only blocks after the last scan. It used to rescan from the deploy block on every
+   * walk (each cache expiry, a minute), and read every key that had ever registered: ~1,750 getLogs
+   * chunks per walk after a year of Base blocks, growing with churn too (sec4-outside).
+   */
+  async _registeredKeys(keeper, head) {
+    const scan = this._registryScan || { toBlock: this.aggregatorDeployBlock - 1, byKey: new Map() };
+    const from = scan.toBlock + 1;
+    if (from <= head) {
+      const reg = keeper.interface.getEvent('ArbiterRegistered').topicHash;
+      const rem = keeper.interface.getEvent('ArbiterRemoved').topicHash;
+      const logs = await this._getLogsChunked(this.keeperAddress, [[reg, rem]], from, head);
+      const byKey = new Map(scan.byKey);
+      for (const log of logs) {
+        const p = keeper.interface.parseLog(log);
+        const key = String(p.args.key);
+        if (p.name === 'ArbiterRegistered') {
+          if (byKey.has(key)) byKey.delete(key);    // re-registration: keep first-seen order by re-inserting
+          byKey.set(key, { key, jobId: p.args.jobId });
+        } else byKey.delete(key);
       }
+      this._registryScan = { toBlock: head, byKey };   // only after every chunk succeeded
+    }
+    return [...this._registryScan.byKey.values()];
+  }
+
+  async _walkOracles() {
+    const keeper = await this.getReputationKeeper();
+    const head = await this.provider.getBlockNumber();
+    const keys = await this._registeredKeys(keeper, head);
+    const oracles = [];
+    const batchSize = 6;
+    for (let i = 0; i < keys.length; i += batchSize) {
+      const batch = keys.slice(i, i + batchSize).map(async ({ key, jobId }, j) => {
+        try {
+          const [a, classes, frozen] = await this._withRetry(() => Promise.all([
+            keeper.getArbiter(key), keeper.arbiterClasses(key), keeper.isFrozen(key)
+          ]), `arbiter ${key.slice(0, 10)}`);
+          return {
+            index: i + j,
+            key,
+            oracle: a.oracle,
+            jobId,
+            classes: classes.map(c => Number(c)),
+            flags: Number(a.flags),
+            isActive: (Number(a.flags) & F_REGISTERED) !== 0 &&
+              (Number(a.flags) & (F_PAUSED | F_BANNED | F_EXITING | F_UNDERSTAKED)) === 0,
+            registered: (Number(a.flags) & F_REGISTERED) !== 0,
+            qualityScore: Number(a.quality),
+            timelinessScore: Number(a.timeliness),
+            offenses: Number(a.offenses),
+            fee: ethers.formatEther(a.fee),
+            stakeAmount: ethers.formatEther(a.stake),
+            lockedUntil: Number(a.blockedUntil),
+            blocked: Number(a.blockedUntil) > Math.floor(Date.now() / 1000),
+            frozen: Boolean(frozen),
+            resyncing: (Number(a.flags) & F_RESYNC) !== 0,
+            exitAt: Number(a.exitAt),
+            callSentAt: Number(a.callSentAt),
+            callAnsweredAt: Number(a.callAnsweredAt)
+          };
+        } catch (err) {
+          logger.warn('[verdikta] Failed to read arbiter, skipping', { key, msg: err.message });
+          return { index: i + j, key, error: err.message };
+        }
+      });
       oracles.push(...(await Promise.all(batch)));
     }
-    if (!oracles.some(o => o.error)) {
-      this._oraclesCache = { data: oracles, ts: Date.now() };
+    // Exited arbiters (completeExit) are no longer registered; keep only registered ones.
+    const out = oracles.filter(o => o.error || o.registered);
+    if (!out.some(o => o.error)) this._oraclesCache = { data: out, ts: Date.now() };
+    return out;
+  }
+
+  /** The keeper's starting score (a "new" arbiter still has it for both scores). */
+  async _startScore() {
+    try {
+      const keeper = await this.getReputationKeeper();
+      const p = await keeper.points();
+      return Number(p.start);
+    } catch {
+      return 500;
     }
-    return oracles;
   }
 
   /**
-   * operator (lowercased) -> owner address (or null if unreadable). owner() is
-   * effectively static, so results are cached per instance.
+   * operator (lowercased) -> owner address (or null if unreadable), cached per instance.
    */
   async getOwnerMap(operatorAddrs, { maxAgeMs = 600000 } = {}) {
     const now = Date.now();
@@ -391,47 +377,91 @@ class VerdiktaService {
   }
 
   /**
-   * Oracle-check for a bounty: how many registered arbiters in `classId` could
-   * actually be selected under the bounty's creator-chosen oracle settings.
+   * Oracle-check for a bounty: how many registered arbiters in `classId` the bounty's jury could
+   * draw under its settings. Eligible (the keeper's own rule, _eligibleAt): registered, not paused,
+   * banned, exiting or under-staked, not blocked, not frozen, and posting a fee at or below the
+   * bounty's fee ceiling. A fee below the bounty's floor is paid the floor (it doesn't exclude).
+   * The draw fills the jury's K slots from the eligible arbiters: with fewer than K, the keeper
+   * repeats arbiters (slot k holds pick k mod m), and it fails (refunded) only when none is eligible.
    *
-   * An arbiter is "eligible" when it is registered for the class, active, not
-   * currently blocked, and its per-call fee is <= the bounty's maxOracleFee (the
-   * keeper drops arbiters priced above the fee ceiling from selection).
+   * A beacon bounty also needs the JuryBeacons quorum from the same class, checked separately:
+   * beacons have no fee cap (ReputationKeeper.pickBeacons: registered and selectable only).
    *
    * @param {number} classId
-   * @param {{maxOracleFee:string|bigint, alpha:number, estimatedBaseCost:string|bigint, maxFeeBasedScaling:number}} oracleSettings (wei strings)
-   * @returns {Promise<object>} see route GET /api/jobs/:id/oracle-check
+   * @param {{maxOracleFee, alpha, estimatedBaseCost, maxFeeBasedScaling, minOracleFee?, withBeacons?}} oracleSettings (wei strings)
+   * @param {{jury?: {K, M, N, P, timeout}}} [opts]  the bounty's jury (its K is the draw size; the
+   *   Small preset's K when not given)
    */
-  async getClassOracleEligibility(classId, oracleSettings) {
+  async getClassOracleEligibility(classId, oracleSettings, { jury = null, excludedClasses = null, creator = null } = {}) {
     const cls = Number(classId);
+    // The classes the bounty's juries leave out (createBountyExcluding): an arbiter registered in any
+    // of them is never drawn (the keeper's _excluded), so everything below is counted over what is left.
+    const excluded = (Array.isArray(excludedClasses) ? excludedClasses : []).map(String).filter((c) => c && c !== '0');
+    const pool = excluded.length ? `class ${cls} less the arbiters also in class ${excluded.join(', ')}` : `class ${cls}`;
     const maxFeeWei = BigInt(String(oracleSettings?.maxOracleFee ?? '0'));
+    const minFeeWei = BigInt(String(oracleSettings?.minOracleFee ?? '0'));
     const alpha = Number(oracleSettings?.alpha ?? 0);
     const baseCostWei = BigInt(String(oracleSettings?.estimatedBaseCost ?? '0'));
     const scaling = Number(oracleSettings?.maxFeeBasedScaling ?? 1);
+    const withBeacons = Boolean(oracleSettings?.withBeacons);
 
-    const [oracles, thresholds] = await Promise.all([
-      this.getAllOracles(),
-      this.getThresholds()
-    ]);
-    let oraclesToPoll = DEFAULT_ORACLES_TO_POLL;
+    const [oracles, start] = await Promise.all([this.getAllOracles(), this._startScore()]);
+    const K = juryK(jury);
+    // Beacon quorum (JuryBeacons.quorum) and whether a draw walks the whole class list.
+    let beaconQuorum = null;
+    let scansAll = null;
+    if (withBeacons) {
+      try {
+        const addr = await this._withRetry(() => this.aggregator.beacons(), 'beacons');
+        if (addr && addr !== ethers.ZeroAddress) {
+          beaconQuorum = Number(await this._withRetry(() => new ethers.Contract(addr, BEACONS_ABI, this.provider).quorum(), 'quorum'));
+        }
+      } catch (_) { /* unknown */ }
+      try {
+        const keeper = await this.getReputationKeeper();
+        scansAll = Boolean(await this._withRetry(() => keeper.scansAll(cls), 'scansAll'));
+      } catch (_) { /* unknown */ }
+    }
+    // The class list's health (review 2026-11-27, item 1): a draw visits at most maxScan slots of the
+    // list, holes and idle arbiters included, so a list longer than that, or one with many slots that
+    // hold no arbiter, finds fewer arbiters than the class has. Unknown when it cannot be read.
+    let classSlots = null;
+    let classListed = null;
+    let maxScan = null;
     try {
-      oraclesToPoll = Number(await this._withRetry(() => this.aggregator.commitOraclesToPoll(), 'commitOraclesToPoll')) || DEFAULT_ORACLES_TO_POLL;
-    } catch (_) { /* keep default */ }
+      const keeper = await this.getReputationKeeper();
+      const [st, ms] = await Promise.all([
+        this._withRetry(() => keeper.classStats(cls), 'classStats'),
+        this._withRetry(() => keeper.maxScan(), 'maxScan'),
+      ]);
+      classSlots = Number(st.slots);
+      classListed = Number(st.listed);
+      maxScan = Number(ms);
+    } catch (_) { /* unknown (an older keeper, or the chain could not be read) */ }
+    const drawSize = K;
 
     const now = Math.floor(Date.now() / 1000);
-    const inClass = oracles.filter(o => !o.error && Array.isArray(o.classes) && o.classes.includes(cls));
-
+    const classMembers = oracles.filter(o => !o.error && Array.isArray(o.classes) && o.classes.includes(cls));
+    const inClass = excluded.length
+      ? classMembers.filter(o => !o.classes.some(c => excluded.includes(String(c))))
+      : classMembers;
+    // Beacons are drawn from the whole class: the exclusion is a juror-selection parameter only.
+    const beaconSelectable = classMembers.filter(o => ['active', 'new'].includes(arbiterStatus(o, { now, start })));
     const feeWei = (o) => {
       try { return ethers.parseEther(String(o.fee)); } catch { return null; }
     };
-    const isBlocked = (o) => o.blocked && Number(o.lockedUntil) > now;
-
-    const activeInClass = inClass.filter(o => o.isActive && !isBlocked(o));
-    const eligible = activeInClass.filter(o => {
+    const selectable = inClass.filter(o => ['active', 'new'].includes(arbiterStatus(o, { now, start })));
+    const eligible = selectable.filter(o => {
       const f = feeWei(o);
       return f != null && f <= maxFeeWei;
     });
-    const pricedOut = activeInClass.length - eligible.length;
+    const pricedOut = selectable.length - eligible.length;
+    const frozen = inClass.filter(o => arbiterStatus(o, { now, start }) === 'frozen').length;
+    // distinct keys: with fewer than K the keeper repeats arbiters, so only none is unservable
+    const eligibleCount = new Set(eligible.map(o => o.key)).size;
+    const juryServable = eligibleCount > 0;
+    const juryDistinct = eligibleCount >= K;
+    const beaconsServable = !withBeacons || (beaconQuorum != null ? beaconSelectable.length >= beaconQuorum : null);
 
     // Owner concentration among the eligible pool.
     const ownerMap = await this.getOwnerMap(eligible.map(o => o.oracle));
@@ -450,16 +480,51 @@ class VerdiktaService {
     const priceBoostEnabled = baseCostWei > 0n || scaling > 1;
     const alphaExtreme = alpha <= 100 || alpha >= 900;
 
+    const creatorLc = creator ? String(creator).toLowerCase() : null;
+    const creatorOperatedCount = creatorLc
+      ? eligible.filter(o => String(ownerMap[String(o.oracle).toLowerCase()] || '').toLowerCase() === creatorLc ||
+          String(o.oracle).toLowerCase() === creatorLc).length
+      : null;
+
     const warnings = [];
+    if (excluded.length) {
+      warnings.push(`This bounty's creator excluded class${excluded.length === 1 ? '' : 'es'} ${excluded.join(', ')}: ` +
+        `${classMembers.length - inClass.length} of the ${classMembers.length} arbiter(s) registered in class ${cls} are also in ` +
+        `${excluded.length === 1 ? 'it' : 'one of them'} and are never drawn. The counts below are over the ${inClass.length} left.`);
+      if (creatorOperatedCount > 0) {
+        warnings.push(`The bounty's creator operates ${creatorOperatedCount} of the ${eligible.length} arbiter(s) that can be drawn after the exclusion.`);
+      }
+    }
     if (inClass.length === 0) {
-      warnings.push(`No arbiters are registered for class ${cls}. Evaluations for this bounty cannot start until at least one joins the class (the aggregator polls ${oraclesToPoll} per round, so fewer means less redundancy).`);
-    } else if (eligible.length === 0) {
-      warnings.push(`None of the ${inClass.length} arbiter(s) registered for class ${cls} is both active and priced at or below this bounty's max oracle fee (${ethers.formatEther(maxFeeWei)} ETH). Evaluations would stall — raise the fee or pick another class.`);
-    } else if (eligible.length < oraclesToPoll) {
-      warnings.push(`Only ${eligible.length} eligible arbiter(s) in class ${cls} (the aggregator polls ${oraclesToPoll} per round). Evaluations may time out or be served by the same few nodes.`);
+      warnings.push(excluded.length && classMembers.length > 0
+        ? `Every arbiter registered for class ${cls} is also in an excluded class, so no jury can be drawn for this bounty.`
+        : `No arbiters are registered for class ${cls}. Evaluations for this bounty cannot be drawn until at least ${K} join the class.`);
+    } else if (!juryServable) {
+      warnings.push(`No arbiter in ${pool} is selectable and priced at or below this bounty's fee ceiling (${ethers.formatEther(maxFeeWei)} ETH). Every draw would fail (EvaluationFailed in the draw phase; the prepay is refunded) until one joins, unfreezes, or the ceiling is raised.`);
+    } else if (!juryDistinct) {
+      warnings.push(`Only ${eligibleCount} distinct arbiter(s) in ${pool} are selectable and priced at or below this bounty's fee ceiling (${ethers.formatEther(maxFeeWei)} ETH), but this jury draws ${K}. The draw repeats arbiters to fill its ${K} slots, so the jury holds only ${eligibleCount} independent arbiter(s).`);
+    }
+    if (withBeacons) {
+      if (beaconQuorum == null) {
+        warnings.push(`This bounty uses beacons, but the beacon quorum could not be read; the beacon stage needs that many selectable arbiters in class ${cls} (any fee).`);
+      } else if (!beaconsServable) {
+        warnings.push(`This bounty uses beacons: the beacon stage needs ${beaconQuorum} selectable arbiter(s) in class ${cls} (beacons have no fee cap), but only ${beaconSelectable.length} are. The draw would fail at the beacon stage (pool shortage; the prepay is refunded).`);
+      }
+      if (scansAll === false) {
+        warnings.push(`Class ${cls} is longer than one selection walk covers, so how many eligible arbiters a draw finds depends on the seed. After a beacon stage a draw that finds none sends the unspent prepay to the arbiter pool, not back to the requester.`);
+      }
+    }
+    if (classSlots != null && maxScan != null && classSlots > maxScan) {
+      const share = Math.round((maxScan / classSlots) * 100);
+      warnings.push(`Class ${cls}'s list has ${classSlots} slots (${classListed} arbiters listed) and a draw visits at most ${maxScan} of them, about ${share}%: ` +
+        `it will find only about that share of the class's eligible arbiters, and a jury larger than what it finds repeats arbiters. ` +
+        (classSlots - classListed > 0 ? `${classSlots - classListed} of the slots hold no arbiter (anyone can close them: the keeper's compact).` : `Idle arbiters can be evicted from the list (the keeper's evict).`));
     }
     if (pricedOut > 0) {
-      warnings.push(`${pricedOut} active arbiter(s) in class ${cls} charge more than this bounty's max oracle fee (${ethers.formatEther(maxFeeWei)} ETH) and will not be selected.`);
+      warnings.push(`${pricedOut} selectable arbiter(s) in ${pool} charge more than this bounty's fee ceiling (${ethers.formatEther(maxFeeWei)} ETH) and will not be drawn.`);
+    }
+    if (frozen > 0) {
+      warnings.push(`${frozen} arbiter(s) in ${pool} are frozen (an unanswered health call) and are not drawn until they answer.`);
     }
     if (eligible.length > 0 && dominantOwnerCount * 2 >= eligible.length) {
       const label = dominantOwner && !dominantOwner.startsWith('unknown:')
@@ -468,42 +533,64 @@ class VerdiktaService {
       warnings.push(`${label} controls ${dominantOwnerCount} of the ${eligible.length} eligible arbiter(s) — at least half the pool. A single party could dominate the jury.`);
     }
     if (priceBoostEnabled) {
-      warnings.push(`Price boost is enabled (estimatedBaseCost ${ethers.formatEther(baseCostWei)} ETH, up to ${scaling}x). Cheaper arbiters are favoured in selection, which trades reputation for cost.`);
+      warnings.push(`Price boost is enabled (estimatedBaseCost ${ethers.formatEther(baseCostWei)} ETH, up to ${scaling}x). Cheaper arbiters are favoured in selection, which trades reputation for cost${minFeeWei > 0n ? ' (fees below the floor score as the floor)' : ''}.`);
     }
     if (alphaExtreme) {
       warnings.push(alpha <= 100
-        ? `alpha is ${alpha}: selection is weighted almost entirely on quality score, ignoring timeliness. Slow-but-accurate arbiters may be chosen and rounds can take longer.`
-        : `alpha is ${alpha}: selection is weighted almost entirely on timeliness, ignoring quality score. Fast-but-inaccurate arbiters may be chosen.`);
+        ? `alpha is ${alpha}: selection is weighted almost entirely on quality score, ignoring timeliness.`
+        : `alpha is ${alpha}: selection is weighted almost entirely on timeliness, ignoring quality score.`);
     }
 
     return {
       available: true,
       classId: cls,
+      jury: jury && typeof jury === 'object' ? jury : null,
       oracleSettings: {
         maxOracleFee: maxFeeWei.toString(),
         maxOracleFeeEth: ethers.formatEther(maxFeeWei),
+        minOracleFee: minFeeWei.toString(),
+        minOracleFeeEth: ethers.formatEther(minFeeWei),
         alpha,
         estimatedBaseCost: baseCostWei.toString(),
-        maxFeeBasedScaling: scaling
+        maxFeeBasedScaling: scaling,
+        withBeacons
       },
+      // the bounty's excluded classes and what they remove; every count below is over the pool
+      // that is LEFT (equal to the class when nothing is excluded)
+      excludedClasses: excluded.map((c) => (Number.isSafeInteger(Number(c)) ? Number(c) : c)),
+      juryNarrowed: excluded.length > 0,
+      classMemberCount: classMembers.length,
+      excludedArbiterCount: classMembers.length - inClass.length,
+      ...(creatorOperatedCount != null ? { creatorOperatedCount } : {}),
+      beaconSelectableCount: beaconSelectable.length,
       totalInClass: inClass.length,
-      activeInClass: activeInClass.length,
-      eligibleCount: eligible.length,
+      activeInClass: selectable.length,
+      frozenInClass: frozen,
+      eligibleCount,
+      juryServable,
+      juryDistinct,
+      beaconQuorum,
+      beaconsServable,
+      scansAll,
+      classSlots,
+      classListed,
+      maxScan,
       pricedOutCount: pricedOut,
       distinctOwnersEligible,
       dominantOwner: dominantOwner && !dominantOwner.startsWith('unknown:') ? dominantOwner : null,
       dominantOwnerCount,
-      oraclesToPoll,
+      oraclesToPoll: K,
+      drawSize,
       priceBoostEnabled,
       alphaExtreme,
-      thresholds,
       eligibleArbiters: eligible.map(o => ({
         oracle: o.oracle,
+        key: o.key,
         owner: ownerMap[String(o.oracle).toLowerCase()] || null,
         fee: o.fee,
         qualityScore: o.qualityScore,
         timelinessScore: o.timelinessScore,
-        callCount: o.callCount
+        offenses: o.offenses
       })),
       warnings,
       checkedAt: new Date().toISOString()
@@ -511,537 +598,399 @@ class VerdiktaService {
   }
 
   /**
-   * Analyze recent scores to determine if an oracle is unresponsive
-   * An oracle is considered unresponsive if:
-   * 1. Current timeliness score is significantly negative
-   * 2. Recent timeliness scores show declining trend
-   * 3. Most recent scores show rapid decline (missing responses)
-   */
-  analyzeResponsiveness(recentScores, currentTimelinessScore, thresholds) {
-    // Check 1: Current timeliness is significantly negative (below -60, i.e. 3+ missed responses)
-    // Each missed response gives -20, so -60 means at least 3 failures
-    if (currentTimelinessScore <= -60) {
-      return {
-        isUnresponsive: true,
-        reason: 'low_timeliness'
-      };
-    }
-
-    // If we have recent scores, analyze the trend
-    if (recentScores && recentScores.length >= 2) {
-      // Check 2: Count total declines in recent history (not just consecutive)
-      let declineCount = 0;
-      for (let i = 1; i < recentScores.length; i++) {
-        if (recentScores[i].timelinessScore < recentScores[i - 1].timelinessScore) {
-          declineCount++;
-        }
-      }
-
-      // If more than half of recent changes are declines, likely unresponsive
-      const declineRatio = declineCount / (recentScores.length - 1);
-      if (declineRatio >= 0.6 && currentTimelinessScore < 0) {
-        return {
-          isUnresponsive: true,
-          reason: 'declining_timeliness'
-        };
-      }
-
-      // Check 3: Sustained recent decline - look at last 8 scores.
-      // Max single-step drop is 20, so a 140-point net drop over 7 increments
-      // is equivalent to 7 consecutive declines (no zigzag possible).
-      if (recentScores.length >= 8) {
-        const last8 = recentScores.slice(-8);
-        const recentDrop = last8[0].timelinessScore - last8[last8.length - 1].timelinessScore;
-        if (recentDrop >= 140) {
-          return {
-            isUnresponsive: true,
-            reason: 'rapid_decline'
-          };
-        }
-      }
-    }
-
-    return { isUnresponsive: false, reason: null };
-  }
-
-  /**
-   * Get arbiter availability statistics per class
+   * Arbiter availability per class (status counts, average scores, operators).
    */
   async getArbiterAvailabilityByClass() {
-    try {
-      const [oracles, thresholds] = await Promise.all([
-        this.getAllOracles(),
-        this.getThresholds()
-      ]);
-      const byClass = {};
-      const now = Math.floor(Date.now() / 1000);
+    const [oracles, start] = await Promise.all([this.getAllOracles(), this._startScore()]);
+    const byClass = {};
+    const now = Math.floor(Date.now() / 1000);
 
-      for (const oracle of oracles) {
-        if (oracle.error) continue;
+    for (const oracle of oracles) {
+      if (oracle.error) continue;
+      const status = arbiterStatus(oracle, { now, start });
 
-        // Determine if oracle is currently blocked
-        const isBlocked = oracle.blocked && oracle.lockedUntil > now;
-
-        // Analyze responsiveness based on recent scores
-        const responsiveness = this.analyzeResponsiveness(
-          oracle.recentScores,
-          oracle.timelinessScore,
-          thresholds
-        );
-
-        // Determine arbiter status - "new" if called fewer than 3 times
-        const isNew = oracle.callCount < 3;
-        let status;
-        if (!oracle.isActive) status = 'inactive';
-        else if (isBlocked) status = 'blocked';
-        else if (responsiveness.isUnresponsive) status = 'unresponsive';
-        else if (isNew) status = 'new';
-        else status = 'active';
-
-        // Debug logging for 5050 class
-        if (oracle.classes.includes(5050)) {
-          logger.info('5050 class oracle analysis', {
-            oracle: oracle.oracle.slice(0, 10) + '...',
-            isActive: oracle.isActive,
-            isBlocked,
+      for (const classId of oracle.classes) {
+        if (!byClass[classId]) {
+          byClass[classId] = {
+            classId,
+            active: 0,
+            new: 0,
+            blocked: 0,
+            inactive: 0,
+            frozen: 0,
+            // v1 name kept for older clients: a frozen arbiter is the v2 "unresponsive"
+            unresponsive: 0,
+            total: 0,
+            avgQualityScore: 0,
+            avgTimelinessScore: 0,
+            qualityScores: [],
+            timelinessScores: [],
+            operatorAddresses: new Set(),
+            arbiterList: []
+          };
+        }
+        const c = byClass[classId];
+        c.total++;
+        if (oracle.oracle) {
+          c.operatorAddresses.add(oracle.oracle.toLowerCase());
+          c.arbiterList.push({
+            address: oracle.oracle,
+            key: oracle.key,
+            jobId: oracle.jobId,
+            classes: oracle.classes || [classId],
+            qualityScore: oracle.qualityScore,
             timelinessScore: oracle.timelinessScore,
-            recentScoresCount: oracle.recentScores?.length || 0,
-            recentScores: oracle.recentScores?.slice(-5).map(s => s.timelinessScore),
-            responsiveness,
+            offenses: oracle.offenses,
+            fee: oracle.fee,
+            stakeAmount: oracle.stakeAmount,
             status
           });
         }
-
-        for (const classId of oracle.classes) {
-          if (!byClass[classId]) {
-            byClass[classId] = {
-              classId,
-              active: 0,
-              new: 0,
-              blocked: 0,
-              inactive: 0,
-              unresponsive: 0,
-              total: 0,
-              avgQualityScore: 0,
-              avgTimelinessScore: 0,
-              totalCallCount: 0,
-              qualityScores: [],
-              timelinessScores: [],
-              operatorAddresses: new Set(),
-              arbiterList: []
-            };
-          }
-
-          byClass[classId].total++;
-          // Track unique operator contract addresses
-          if (oracle.oracle) {
-            byClass[classId].operatorAddresses.add(oracle.oracle.toLowerCase());
-            byClass[classId].arbiterList.push({
-              address: oracle.oracle,
-              jobId: oracle.jobId,
-              classes: oracle.classes || [classId],
-              callCount: oracle.callCount,
-              qualityScore: oracle.qualityScore,
-              timelinessScore: oracle.timelinessScore,
-              fee: oracle.fee,
-              status
-            });
-          }
-
-          byClass[classId][status]++;
-
-          byClass[classId].totalCallCount += oracle.callCount;
-          byClass[classId].qualityScores.push(oracle.qualityScore);
-          byClass[classId].timelinessScores.push(oracle.timelinessScore);
-        }
+        c[status]++;
+        if (status === 'frozen') c.unresponsive++;
+        c.qualityScores.push(oracle.qualityScore);
+        c.timelinessScores.push(oracle.timelinessScore);
       }
-
-      // Calculate averages and finalize data
-      for (const classId of Object.keys(byClass)) {
-        const cls = byClass[classId];
-        if (cls.qualityScores.length > 0) {
-          cls.avgQualityScore = Math.round(
-            cls.qualityScores.reduce((a, b) => a + b, 0) / cls.qualityScores.length
-          );
-          cls.avgTimelinessScore = Math.round(
-            cls.timelinessScores.reduce((a, b) => a + b, 0) / cls.timelinessScores.length
-          );
-        }
-        // Convert operator Set to count and list
-        cls.operators = cls.operatorAddresses.size;
-        cls.operatorList = Array.from(cls.operatorAddresses);
-        // Remove raw data from output
-        delete cls.qualityScores;
-        delete cls.timelinessScores;
-        delete cls.operatorAddresses;
-      }
-
-      return {
-        byClass,
-        totalOracles: oracles.filter(o => !o.error).length,
-        timestamp: Date.now()
-      };
-    } catch (error) {
-      logger.error('Failed to get arbiter availability', { msg: error.message });
-      throw error;
     }
+
+    for (const classId of Object.keys(byClass)) {
+      const cls = byClass[classId];
+      if (cls.qualityScores.length > 0) {
+        cls.avgQualityScore = Math.round(cls.qualityScores.reduce((a, b) => a + b, 0) / cls.qualityScores.length);
+        cls.avgTimelinessScore = Math.round(cls.timelinessScores.reduce((a, b) => a + b, 0) / cls.timelinessScores.length);
+      }
+      cls.operators = cls.operatorAddresses.size;
+      cls.operatorList = Array.from(cls.operatorAddresses);
+      delete cls.qualityScores;
+      delete cls.timelinessScores;
+      delete cls.operatorAddresses;
+    }
+
+    return {
+      byClass,
+      totalOracles: oracles.filter(o => !o.error).length,
+      timestamp: Date.now()
+    };
   }
 
   /**
-   * Get full aggregation history for an aggId by querying contract events
+   * One round's history: its phase and timing (getRoundInfo), each juror's slot (getSlot) and the
+   * round's events. Round ids are sequential per aggregator; this reads the escrow's aggregator
+   * (`where.aggregator`, when given, must be it). The round's jury (K, M, N, P, timeout) is its own,
+   * from getJury.
+   *
+   * @param {string} aggId  bytes32
+   * @param {{aggregator?: string}} [where]
    */
-  async getAggHistory(aggId) {
+  async getAggHistory(aggId, where = {}) {
+    const agg = this.aggregator;
+    const aggAddress = await agg.getAddress();
+    if (where.aggregator && String(where.aggregator).toLowerCase() !== String(aggAddress).toLowerCase()) {
+      throw new Error(`not the escrow's aggregator: ${where.aggregator}`);
+    }
     const currentBlock = await this.provider.getBlockNumber();
 
-    // 1. Fetch contract params
-    // K = oracles polled, M = commits required, N = reveals required
-    const [K, M, N, maxLikLen] = await this._withRetry(() => Promise.all([
-      this.aggregator.commitOraclesToPoll(),
-      this.aggregator.oraclesToPoll(),
-      this.aggregator.requiredResponses(),
-      this.aggregator.maxLikelihoodLength()
-    ]), 'contract-params');
-    const contractParams = {
-      K: Number(K),
-      M: Number(M),
-      N: Number(N),
-      maxLikelihoodLength: Number(maxLikLen)
+    const info = await this._withRetry(() => agg.getRoundInfo(aggId), 'getRoundInfo');
+    const phase = Number(info.phase);
+    if (phase === 0) {
+      return { found: false, aggId, aggregator: aggAddress, message: 'No round found on-chain for this ID on this aggregator' };
+    }
+    const [K, M, N, P, timeout] = (await this._withRetry(() => agg.getJury(aggId), 'getJury')).map(Number);
+    const contractParams = { K, M, N, P, timeout };
+    const aggregationStatus = {
+      phase,
+      phaseName: PHASES[phase] || 'unknown',
+      requestBlock: Number(info.requestBlock),
+      sealed: info.sealedHash !== ethers.ZeroHash,
+      closeBlock: Number(info.closeBlock) || null,
+      commitCount: Number(info.commits),
+      deadline: Number(info.deadline) || null,
+      windowEnd: Number(info.windowEnd) || null,
+      requestTime: Number(info.requestTime),
+      // an undrawn round can be drawn until then; after it only cancelUnsealed (to the arbiter pool)
+      drawExpiresAt: Number(info.requestTime) ? Number(info.requestTime) + DRAW_GRACE_SECONDS : null,
+      receivedWei: info.received.toString(),
+      baseFeesWei: info.baseFees.toString(),
+      bonusesWei: info.bonuses.toString(),
+      rewardsWei: info.rewards.toString()
     };
 
-    // 2. Fetch aggregation status (named view on the ETH aggregator)
-    let aggStatus;
-    try {
-      const raw = await this._withRetry(() => this.aggregator.getAggregationStatus(aggId), 'getAggregationStatus');
-      aggStatus = {
-        commitPhaseComplete: raw.commitPhaseComplete,
-        commitExpected: Number(raw.commitExpected),    // K
-        commitCount: Number(raw.commitReceived),       // commits received
-        responseCount: Number(raw.responseCount),      // reveals recorded
-        requiredResponses: Number(raw.requiredN),      // N
-        clusterSize: Number(raw.clusterP),             // P
-        requester: raw.requester,
-        startTimestamp: Number(raw.startTimestamp),    // unix secs
-        isComplete: raw.isComplete,                    // aggregator-finished flag (bool)
-        failed: raw.failed                             // bool; outcome still derived from events
-      };
-    } catch (err) {
-      logger.warn('Failed to fetch getAggregationStatus', { aggId, msg: err.message });
-      aggStatus = null;
-    }
-
-    // A successful read with startTimestamp 0 means the aggregator has no record
-    // of this aggId — definitively not found. Return now instead of falling
-    // through to an expensive (and potentially RPC-rate-limited) log scan.
-    if (aggStatus && !(aggStatus.startTimestamp > 0)) {
-      return { found: false, aggId, message: 'No aggregation found on-chain for this ID' };
-    }
-
-    // 3. Find RequestAIEvaluation event.
-    // The struct stores startTimestamp (unix secs), not a block number. When it's
-    // set, narrow the search to a window around the implied block (~2s/block on
-    // Base, with a generous safety margin). Otherwise fall back to a full-history
-    // search — the query is topic-filtered by the indexed aggId, so it stays cheap
-    // on an indexing RPC even over a wide range.
-    const aggIdTopic = aggId;
-    const reqEventSig = this.aggregator.interface.getEvent('RequestAIEvaluation').topicHash;
-    const reqTopics = [reqEventSig, aggIdTopic];
-    const deployBlock = this.aggregatorDeployBlock || 0;
-    let requestEvent = null;
-    let searchFrom = deployBlock;
-    let logs = [];
-
-    if (aggStatus?.startTimestamp > 0) {
-      // startTimestamp pinpoints when the request landed (~2s/block on Base);
-      // scan a narrow window around the estimated block, not to the chain head.
-      const nowSec = Math.floor(Date.now() / 1000);
-      const ageBlocks = Math.floor((nowSec - aggStatus.startTimestamp) / 2);
-      const estReqBlock = Math.max(deployBlock, currentBlock - ageBlocks);
-      searchFrom = Math.max(deployBlock, estReqBlock - REQ_SEARCH_MARGIN);
-      const searchTo = Math.min(currentBlock, estReqBlock + REQ_SEARCH_MARGIN);
-      logs = await this._getLogsChunked(reqTopics, searchFrom, searchTo);
-    }
-
-    // Fallback: no timestamp anchor (status read failed) or the window missed it.
-    // Scan a BOUNDED recent look-back — never an unbounded full-history scan,
-    // which the public RPC rejects (eth_getLogs 10k-range limit).
-    if (logs.length === 0) {
-      searchFrom = Math.max(deployBlock, currentBlock - RECENT_FALLBACK_BLOCKS);
-      logs = await this._getLogsChunked(reqTopics, searchFrom, currentBlock);
-    }
-
-    if (logs.length > 0) {
-      const parsed = this.aggregator.interface.parseLog(logs[0]);
-      requestEvent = {
-        block: logs[0].blockNumber,
-        txHash: logs[0].transactionHash,
-        cids: parsed.args.cids
-      };
-    }
-
-    if (!requestEvent && !aggStatus) {
-      return { found: false, aggId, message: 'No matching aggregation found on-chain' };
-    }
-
-    // All lifecycle events land within the aggregation's lifetime (commit +
-    // reveal + fulfill/timeout), so collect them in a bounded window after the
-    // request rather than scanning to the chain head.
-    const eventFromBlock = requestEvent ? requestEvent.block : searchFrom;
-    const eventToBlock = Math.min(currentBlock, eventFromBlock + EVENT_WINDOW);
-
-    // 4. Fetch OracleSelected events
-    const oracleSelectedSig = this.aggregator.interface.getEvent('OracleSelected').topicHash;
-    const oracleLogs = await this._getLogsChunked([oracleSelectedSig, aggIdTopic], eventFromBlock, eventToBlock);
-
-    logger.info('AggHistory debug', {
-      oracleSelectedSig,
-      oracleLogsFound: oracleLogs.length,
-      aggIdTopic,
-      eventFromBlock,
-      currentBlock
-    });
-
-    const slotMap = {};
-    for (const log of oracleLogs) {
-      const parsed = this.aggregator.interface.parseLog(log);
-      logger.info('OracleSelected parsed', { args: Object.keys(parsed.args), pollIndex: String(parsed.args.pollIndex), oracle: parsed.args.oracle });
-      const slot = Number(parsed.args.pollIndex);
-      slotMap[slot] = {
-        slot,
-        oracle: parsed.args.oracle,
-        jobId: parsed.args.jobId,
-        committed: false,
-        revealRequested: false,
-        revealOK: false,
-        hashMismatch: false,
-        invalidFormat: false,
-        tooManyScores: false,
-        wrongScoreCount: false,
-        tooFewScores: false,
-        scores: null,
-        // Timing (block numbers + tx hashes of each lifecycle event; timestamps
-        // are filled in from block headers in step 8b)
-        selectedBlock: log.blockNumber,
-        selectedTx: log.transactionHash,
-        commitBlock: null,
-        commitTx: null,
-        revealRequestBlock: null,
-        revealRequestTx: null,
-        revealBlock: null,
-        revealTx: null,
-        failureBlock: null,
-        failureTx: null
-      };
-    }
-
-    // 5. Fetch lifecycle events (all indexed by aggRequestId)
-    const eventNames = [
-      'CommitReceived', 'RevealRequestDispatched',
-      'RevealHashMismatch', 'InvalidRevealFormat',
-      'RevealTooManyScores', 'RevealWrongScoreCount', 'RevealTooFewScores'
-    ];
-
-    const lifecycleLogs = await Promise.all(
-      eventNames.map(name => {
-        const sig = this.aggregator.interface.getEvent(name).topicHash;
-        return this._getLogsChunked([sig, aggIdTopic], eventFromBlock, eventToBlock);
-      })
-    );
-
-    for (let i = 0; i < eventNames.length; i++) {
-      logger.info(`Lifecycle ${eventNames[i]}`, { logsFound: lifecycleLogs[i].length });
-      for (const log of lifecycleLogs[i]) {
-        const parsed = this.aggregator.interface.parseLog(log);
-        const slot = Number(parsed.args.pollIndex);
-        logger.info(`  ${eventNames[i]} slot=${slot}`, { args: Object.keys(parsed.args) });
-        if (!slotMap[slot]) continue;
-        const entry = slotMap[slot];
-        switch (eventNames[i]) {
-          case 'CommitReceived':
-            entry.committed = true;
-            entry.commitBlock = log.blockNumber;
-            entry.commitTx = log.transactionHash;
-            break;
-          case 'RevealRequestDispatched':
-            entry.revealRequested = true;
-            entry.revealRequestBlock = log.blockNumber;
-            entry.revealRequestTx = log.transactionHash;
-            break;
-          case 'RevealHashMismatch': entry.hashMismatch = true; break;
-          case 'InvalidRevealFormat': entry.invalidFormat = true; break;
-          case 'RevealTooManyScores': entry.tooManyScores = true; break;
-          case 'RevealWrongScoreCount': entry.wrongScoreCount = true; break;
-          case 'RevealTooFewScores': entry.tooFewScores = true; break;
-        }
-        // Any reveal-failure event marks when the (rejected) reveal landed
-        if (eventNames[i] !== 'CommitReceived' && eventNames[i] !== 'RevealRequestDispatched') {
-          entry.failureBlock = log.blockNumber;
-          entry.failureTx = log.transactionHash;
-        }
+    // Jurors: one slot per drawn arbiter (none before the draw). A skipped slot (SlotSkipped
+    // reason 1 or 2) has its oracle, key and fee set but no flags: it was never dispatched or paid.
+    const slots = [];
+    if (phase >= 3 && phase !== 9) {
+      for (let i = 0; i < K; i++) {
+        const s = await this._withRetry(() => agg.getSlot(aggId, i), `getSlot ${i}`);
+        if (s.oracle === ethers.ZeroAddress) break;
+        const f = Number(s.flags);
+        slots.push({
+          slot: i,
+          oracle: s.oracle,
+          key: s.key,
+          payee: s.payee && s.payee !== ethers.ZeroAddress ? s.payee : null,
+          dispatched: (f & S_DISPATCHED) !== 0,
+          committed: (f & S_COMMITTED) !== 0,
+          revealRequested: (f & S_PROMOTED) !== 0,
+          revealOK: (f & S_REVEALED) !== 0,
+          counted: (f & S_COUNTED) !== 0,
+          quality: QCODES[Number(s.qcode) & 0x0f] || null,
+          committedAt: Number(s.committedAt) || null,
+          feeWei: s.fee.toString()
+        });
       }
     }
 
-    // 6. Fetch NewOracleResponseRecorded events
-    const responseSig = this.aggregator.interface.getEvent('NewOracleResponseRecorded').topicHash;
-    const responseLogs = await this._getLogsChunked([responseSig, aggIdTopic], eventFromBlock, eventToBlock);
-
-    logger.info('NewOracleResponseRecorded', { logsFound: responseLogs.length });
-    for (const log of responseLogs) {
-      const parsed = this.aggregator.interface.parseLog(log);
-      const slot = Number(parsed.args.pollIndex);
-      logger.info(`  Response slot=${slot}`, { args: Object.keys(parsed.args) });
-      if (!slotMap[slot]) continue;
-      slotMap[slot].revealOK = true;
-      slotMap[slot].revealBlock = log.blockNumber;
-      slotMap[slot].revealTx = log.transactionHash;
-    }
-
-    // 7. Check for EvaluationFailed and FulfillAIEvaluation
-    const failSig = this.aggregator.interface.getEvent('EvaluationFailed').topicHash;
-    const fulfillSig = this.aggregator.interface.getEvent('FulfillAIEvaluation').topicHash;
-
-    const [failLogs, fulfillLogs] = await Promise.all([
-      this._getLogsChunked([failSig, aggIdTopic], eventFromBlock, eventToBlock),
-      this._getLogsChunked([fulfillSig, aggIdTopic], eventFromBlock, eventToBlock)
-    ]);
-
+    // Events, for timing and money: from the request block, a bounded window.
+    const fromBlock = aggregationStatus.requestBlock;
+    const toBlock = Math.min(currentBlock, fromBlock + EVENT_WINDOW);
+    const names = ['RequestAIEvaluation', 'JuryDrawn', 'CommitReceived', 'CommitWindowClosed', 'CommitPhaseComplete',
+      'RevealReceived', 'FulfillAIEvaluation', 'EvaluationFailed', 'RoundSettled', 'RoundCancelled',
+      'BeaconStageStarted', 'BeaconPayment', 'BasePayment', 'BonusPayment', 'RequesterRefunded', 'SlotSkipped',
+      'CommitPayment', 'PoolPayment'];
+    const byName = {};
+    await Promise.all(names.map(async (name) => {
+      let ev;
+      try { ev = agg.interface.getEvent(name); } catch { ev = null; }
+      if (!ev) { byName[name] = []; return; }
+      byName[name] = (await this._getLogsChunked(aggAddress, [ev.topicHash, aggId], fromBlock, toBlock))
+        .map((log) => ({ log, args: agg.interface.parseLog(log).args }));
+    }));
+    const first = (name) => byName[name][0] || null;
+    const requestEvent = first('RequestAIEvaluation')
+      ? { block: first('RequestAIEvaluation').log.blockNumber, txHash: first('RequestAIEvaluation').log.transactionHash,
+          cids: first('RequestAIEvaluation').args.cids }
+      : null;
+    const drawEvent = first('JuryDrawn')
+      ? { block: first('JuryDrawn').log.blockNumber, txHash: first('JuryDrawn').log.transactionHash,
+          drawer: first('JuryDrawn').args.drawer, rewardWei: first('JuryDrawn').args.reward.toString() }
+      : null;
     let fulfillment = null;
-    if (fulfillLogs.length > 0) {
-      const parsed = this.aggregator.interface.parseLog(fulfillLogs[0]);
+    if (first('FulfillAIEvaluation')) {
+      const e = first('FulfillAIEvaluation');
+      const aggregated = e.args.aggregated.map(Number);
       fulfillment = {
-        likelihoods: parsed.args.likelihoods.map(s => Number(s)),
-        justificationCID: parsed.args.justificationCID,
-        block: fulfillLogs[0].blockNumber,
-        txHash: fulfillLogs[0].transactionHash
+        aggregated,
+        likelihoods: aggregated,                       // v1 name, kept for older clients
+        justifications: e.args.justifications,
+        justificationCID: e.args.justifications,       // v1 name
+        block: e.log.blockNumber,
+        txHash: e.log.transactionHash
       };
     }
+    const failure = first('EvaluationFailed')
+      ? { phase: Number(first('EvaluationFailed').args.phase), phaseName: PHASES[Number(first('EvaluationFailed').args.phase)],
+          moneyRule: FAIL_MONEY[Number(first('EvaluationFailed').args.phase)] || null,
+          block: first('EvaluationFailed').log.blockNumber, txHash: first('EvaluationFailed').log.transactionHash }
+      : null;
+    const bySlot = (name) => {
+      const m = {};
+      for (const e of byName[name]) m[Number(e.args.pollIndex)] = e;
+      return m;
+    };
+    const commits = bySlot('CommitReceived');
+    const reveals = bySlot('RevealReceived');
+    const basePaid = bySlot('BasePayment');
+    const bonusPaid = bySlot('BonusPayment');
+    // SlotSkipped: reasons per slot; reason 4 (keeper call at settlement) names no slot.
+    const skips = {};
+    let keeperCallReverted = false;
+    for (const e of byName.SlotSkipped) {
+      const reason = Number(e.args.reason);
+      if (reason === 4) { keeperCallReverted = true; continue; }
+      const i = Number(e.args.pollIndex);
+      (skips[i] = skips[i] || []).push(reason);
+    }
+    const promoteEvent = first('CommitPhaseComplete');
 
-    // 8. Build slots array and analysis
-    const slots = Object.values(slotMap).sort((a, b) => a.slot - b.slot);
-
-    // 8b. Resolve block timestamps for every lifecycle event block (request,
-    // per-slot selected/commit/reveal-request/reveal/failure, fulfillment).
-    // Events cluster in a handful of blocks, so this is a few getBlock calls.
     const blockTimestamps = await this._getBlockTimestamps([
-      requestEvent?.block,
-      fulfillment?.block,
-      ...slots.flatMap(s => [s.selectedBlock, s.commitBlock, s.revealRequestBlock, s.revealBlock, s.failureBlock])
+      requestEvent?.block, drawEvent?.block, fulfillment?.block, failure?.block, promoteEvent?.log.blockNumber,
+      first('CommitWindowClosed')?.log.blockNumber,
+      ...Object.values(commits).map(e => e.log.blockNumber), ...Object.values(reveals).map(e => e.log.blockNumber)
     ]);
-    const tsOf = (block) => (block != null && blockTimestamps[block] != null) ? blockTimestamps[block] : null;
-    if (requestEvent) requestEvent.timestamp = tsOf(requestEvent.block);
-    if (fulfillment) fulfillment.timestamp = tsOf(fulfillment.block);
+    const at = (e) => e ? { block: e.log.blockNumber, timestamp: blockTimestamps[e.log.blockNumber] ?? null, txHash: e.log.transactionHash } : null;
+    if (requestEvent) requestEvent.timestamp = blockTimestamps[requestEvent.block] ?? null;
+    if (drawEvent) drawEvent.timestamp = blockTimestamps[drawEvent.block] ?? null;
+    if (fulfillment) fulfillment.timestamp = blockTimestamps[fulfillment.block] ?? null;
+    if (failure) failure.timestamp = blockTimestamps[failure.block] ?? null;
+    // Offsets are measured from the draw: the round's deadline and T+ run from it.
+    const drawTs = drawEvent?.timestamp ?? null;
+    const sinceDraw = (t) => (t != null && drawTs != null ? t - drawTs : null);
     for (const s of slots) {
-      s.timing = {
-        selected: { block: s.selectedBlock, timestamp: tsOf(s.selectedBlock), txHash: s.selectedTx },
-        commit: s.commitBlock != null ? { block: s.commitBlock, timestamp: tsOf(s.commitBlock), txHash: s.commitTx } : null,
-        revealRequest: s.revealRequestBlock != null ? { block: s.revealRequestBlock, timestamp: tsOf(s.revealRequestBlock), txHash: s.revealRequestTx } : null,
-        reveal: s.revealBlock != null ? { block: s.revealBlock, timestamp: tsOf(s.revealBlock), txHash: s.revealTx } : null,
-        failure: s.failureBlock != null ? { block: s.failureBlock, timestamp: tsOf(s.failureBlock), txHash: s.failureTx } : null
-      };
-      delete s.selectedBlock; delete s.selectedTx;
-      delete s.commitBlock; delete s.commitTx;
-      delete s.revealRequestBlock; delete s.revealRequestTx;
-      delete s.revealBlock; delete s.revealTx;
-      delete s.failureBlock; delete s.failureTx;
+      const rv = reveals[s.slot];
+      // A late reveal (after the N-th finalized the round) is scored by its quality code, not counted.
+      s.late = rv ? Boolean(rv.args.late) : false;
+      if (s.late && rv.args.qcode != null) s.quality = QCODES[Number(rv.args.qcode) & 0x0f] || s.quality;
+      s.timing = { commit: at(commits[s.slot]), reveal: at(rv) };
+      s.timing.commitSinceDraw = sinceDraw(s.timing.commit?.timestamp ?? s.committedAt);
+      s.timing.revealSinceDraw = sinceDraw(s.timing.reveal?.timestamp ?? null);
+      s.skipReasons = (skips[s.slot] || []).map((r) => ({ reason: r, text: SKIP_REASONS[r] }));
+      s.skipped = !s.dispatched;
+      s.basePaidWei = basePaid[s.slot] ? basePaid[s.slot].args.amount.toString() : null;
+      s.bonusPaidWei = bonusPaid[s.slot] ? bonusPaid[s.slot].args.amount.toString() : null;
+      // the cluster is known only from bonuses (none are paid when fees are zero)
+      s.inCluster = byName.BonusPayment.length ? Boolean(bonusPaid[s.slot]) : null;
     }
-    const totalSlots = slots.length;
-    const committedSlots = slots.filter(s => s.committed);
-    const revealedSlots = slots.filter(s => s.revealOK);
-    const failedSlots = slots.filter(s => s.hashMismatch || s.invalidFormat || s.tooManyScores || s.wrongScoreCount || s.tooFewScores);
-    const nonRespondingSlots = slots.filter(s => !s.committed);
-    const uniqueOracles = new Set(slots.map(s => s.oracle)).size;
 
-    // Determine outcome
-    // If still early (< 10 min since request), show IN PROCESS instead of FAILED.
-    // Prefer the RequestAIEvaluation event block; fall back to the struct's
-    // startTimestamp (unix secs) when the event wasn't found.
-    const requestBlock = requestEvent?.block || null;
-    let elapsedMinutes = null;
-    if (requestBlock) {
-      // ~2 seconds per block on Base
-      const blocksSinceRequest = currentBlock - requestBlock;
-      elapsedMinutes = Math.round(blocksSinceRequest * 2 / 60);
-    } else if (aggStatus?.startTimestamp > 0) {
-      elapsedMinutes = Math.round((Math.floor(Date.now() / 1000) - aggStatus.startTimestamp) / 60);
+    // Money: refunded vs to the arbiter pool (RequesterRefunded to address(0), RoundCancelled), the
+    // committers' shares of a never-promoted round (CommitPayment), the reward split, beacons, and the
+    // arbiter pool's payout at this round's draw (PoolPayment: to a random registered arbiter, not
+    // out of this round's prepay).
+    const isPool = (a) => String(a).toLowerCase() === ethers.ZeroAddress;
+    const refunds = byName.RequesterRefunded.map((e) => ({
+      to: e.args.requester,
+      amountWei: e.args.amount.toString(),
+      toPool: isPool(e.args.requester),
+      block: e.log.blockNumber,
+      txHash: e.log.transactionHash
+    }));
+    const cancelled = first('RoundCancelled')
+      ? { toPoolWei: first('RoundCancelled').args[1].toString(), block: first('RoundCancelled').log.blockNumber,
+          txHash: first('RoundCancelled').log.transactionHash }
+      : null;
+    const beaconPayments = byName.BeaconPayment.map((e) => ({ payee: e.args.payee, amountWei: e.args.amount.toString() }));
+    const commitPayments = byName.CommitPayment.map((e) => ({ payee: e.args.payee, amountWei: e.args.amount.toString() }));
+    const poolPayment = first('PoolPayment')
+      ? { payee: first('PoolPayment').args.payee, amountWei: first('PoolPayment').args.amount.toString(),
+          block: first('PoolPayment').log.blockNumber, txHash: first('PoolPayment').log.transactionHash }
+      : null;
+    const sumWei = (xs) => xs.reduce((a, x) => a + BigInt(x), 0n);
+    const drawRewardWei = drawEvent ? BigInt(drawEvent.rewardWei) : 0n;
+    const beaconWei = sumWei(beaconPayments.map((b) => b.amountWei));
+    const committersWei = sumWei(commitPayments.map((c) => c.amountWei));
+    const rewardsWei = BigInt(aggregationStatus.rewardsWei);
+    // promote() emits no reward event: its reward (effMaxFee x promoteRewardFees) is what
+    // getRoundInfo.rewards holds beyond the draw reward, the beacon payments and the committers' shares.
+    const otherRewardsWei = drawRewardWei + beaconWei + committersWei;
+    const promoteRewardWei = promoteEvent && rewardsWei > otherRewardsWei ? rewardsWei - otherRewardsWei : 0n;
+    let promoter = null;
+    if (promoteEvent) {
+      try {
+        const tx = await this._withRetry(() => this.provider.getTransaction(promoteEvent.log.transactionHash), 'promote tx', 2);
+        promoter = tx?.from || null;
+      } catch { promoter = null; }
     }
-    const IN_PROCESS_WINDOW_MINUTES = 10;
-    const isEarly = elapsedMinutes !== null && elapsedMinutes < IN_PROCESS_WINDOW_MINUTES;
+    const refundedWei = sumWei(refunds.filter((r) => !r.toPool).map((r) => r.amountWei));
+    const toPoolWei = sumWei(refunds.filter((r) => r.toPool).map((r) => r.amountWei)) +
+      (cancelled ? BigInt(cancelled.toPoolWei) : 0n);
+    const money = {
+      receivedWei: aggregationStatus.receivedWei,
+      baseFeesWei: aggregationStatus.baseFeesWei,
+      bonusesWei: aggregationStatus.bonusesWei,
+      rewardsWei: aggregationStatus.rewardsWei,
+      rewards: {
+        drawWei: drawRewardWei.toString(),
+        drawer: drawEvent?.drawer || null,
+        promoteWei: promoteRewardWei.toString(),
+        promoter,
+        promoteMethod: 'getRoundInfo.rewards - JuryDrawn.reward - BeaconPayment total - CommitPayment total (promote emits no reward event); the promoter is the CommitPhaseComplete transaction sender',
+        beaconsWei: beaconWei.toString(),
+        committersWei: committersWei.toString()
+      },
+      beacons: first('BeaconStageStarted')
+        ? { stageStarted: true, picked: Number(first('BeaconStageStarted').args.beacons), payments: beaconPayments,
+            block: first('BeaconStageStarted').log.blockNumber }
+        : (beaconPayments.length ? { stageStarted: true, picked: null, payments: beaconPayments } : null),
+      refunds,
+      cancelled,
+      commitPayments,
+      poolPayment,
+      refundedWei: refundedWei.toString(),
+      toPoolWei: toPoolWei.toString(),
+      toCommittersWei: committersWei.toString(),
+      keeperCallReverted
+    };
+    const promotion = promoteEvent
+      ? { ...at(promoteEvent), promoted: Number(promoteEvent.args.promoted), promoter,
+          sinceDraw: sinceDraw(blockTimestamps[promoteEvent.log.blockNumber] ?? null) }
+      : null;
+    const windowClosed = first('CommitWindowClosed')
+      ? { ...at(first('CommitWindowClosed')), sinceDraw: sinceDraw(blockTimestamps[first('CommitWindowClosed').log.blockNumber] ?? null) }
+      : null;
 
-    // Outcome is derived from events + elapsed time, NOT the aggregator's `failed`
-    // flag (which it leaves unset on timeouts — see ABI note). Phase of death:
-    //   commit  → fewer than M commits, so it never entered the reveal phase
-    //   reveal  → reached M commits but fewer than N reveals
-    const failPhase = committedSlots.length < contractParams.M ? 'commit'
-      : (revealedSlots.length < contractParams.N ? 'reveal' : 'aggregation');
+    const dispatched = slots.filter(s => s.dispatched);
+    const committed = slots.filter(s => s.committed).length;
+    const revealed = slots.filter(s => s.revealOK).length;
+    const nowSec = Math.floor(Date.now() / 1000);
+    // Malformed: jurors were actually asked (dispatched slots exist) and none committed. Skipped
+    // slots were never asked, so they say nothing about the package.
+    const malformed = dispatched.length > 0 && committed === 0;
+    const drawExpired = (phase === 1 || phase === 2) && aggregationStatus.requestTime > 0 &&
+      nowSec > aggregationStatus.requestTime + DRAW_GRACE_SECONDS;
     let outcome;
-    if (fulfillment) {
-      outcome = 'COMPLETED';
-    } else if (isEarly) {
-      // Within the in-process window (> the 5-min response timeout) — still settling.
-      outcome = `IN PROCESS (${failPhase} phase, ${elapsedMinutes}m elapsed)`;
-    } else if (elapsedMinutes === null) {
-      // No request event and no timestamp — can't place it in time.
-      outcome = 'RUNNING';
-    } else if (totalSlots > 0 && committedSlots.length === 0) {
-      // Oracles were selected but none committed: the request itself was most
-      // likely unusable. With no selected slots at all, the event scan found
-      // nothing to judge, so it falls through to the generic failure label.
-      outcome = LIKELY_MALFORMED_OUTCOME;
+    if (phase === 6 || phase === 7) outcome = 'COMPLETED';
+    else if (phase === 9) outcome = 'CANCELLED (never drawn; prepay to the arbiter pool)';
+    else if (phase === 8) {
+      if (malformed) outcome = LIKELY_MALFORMED_OUTCOME;
+      else outcome = `FAILED (${failure ? failure.phaseName : 'unknown'} phase)`;
+    } else if (drawExpired) {
+      outcome = 'DRAW EXPIRED: can only be cancelled (prepay to the arbiter pool)';
+    } else if (phase >= 3 && aggregationStatus.deadline && nowSec > aggregationStatus.deadline) {
+      // past its deadline, not yet settled
+      outcome = malformed ? LIKELY_MALFORMED_OUTCOME : `FAILED (${PHASES[phase]} phase, not yet settled)`;
     } else {
-      // Past the window with no FulfillAIEvaluation → it failed / timed out.
-      outcome = `FAILED (${failPhase} phase)`;
+      outcome = `IN PROCESS (${PHASES[phase]} phase)`;
     }
 
     const analysis = {
-      totalSlots,
-      committed: committedSlots.length,
-      revealed: revealedSlots.length,
-      nonResponding: nonRespondingSlots.length,
-      nonRespondingSlotIds: nonRespondingSlots.map(s => s.slot),
+      totalSlots: slots.length,
+      dispatched: dispatched.length,
+      skipped: slots.filter(s => s.skipped).length,
+      skippedSlotIds: slots.filter(s => s.skipped).map(s => s.slot),
+      committed,
+      promoted: slots.filter(s => s.revealRequested).length,
+      revealed,
+      counted: slots.filter(s => s.counted).length,
+      late: slots.filter(s => s.late).length,
+      nonResponding: dispatched.filter(s => !s.committed).length,
+      nonRespondingSlotIds: dispatched.filter(s => !s.committed).map(s => s.slot),
+      promotedNotRevealed: slots.filter(s => s.revealRequested && !s.revealOK).map(s => s.slot),
       likelyMalformed: outcome === LIKELY_MALFORMED_OUTCOME,
-      uniqueOracles,
-      failures: {
-        hashMismatch: slots.filter(s => s.hashMismatch).length,
-        invalidFormat: slots.filter(s => s.invalidFormat).length,
-        tooManyScores: slots.filter(s => s.tooManyScores).length,
-        wrongScoreCount: slots.filter(s => s.wrongScoreCount).length,
-        tooFewScores: slots.filter(s => s.tooFewScores).length
+      drawExpired,
+      clusterKnown: byName.BonusPayment.length > 0,
+      uniqueOracles: new Set(slots.map(s => s.oracle)).size,
+      quality: {
+        close: slots.filter(s => s.quality === 'close').length,
+        off: slots.filter(s => s.quality === 'off').length,
+        far: slots.filter(s => s.quality === 'far').length
       }
     };
 
     return {
       found: true,
       aggId,
+      aggregator: aggAddress,
       contractParams,
-      aggregationStatus: aggStatus,
+      aggregationStatus,
       requestEvent,
+      drawEvent,
+      windowClosed,
+      promotion,
       slots,
       fulfillment,
+      failure,
+      money,
       outcome,
       analysis
     };
   }
 
   /**
-   * Check if the service is properly configured
+   * Check the service is configured: the aggregator, its keeper and its token.
    */
   async healthCheck() {
     try {
-      const keeperAddress = await this.aggregator.reputationKeeper();
+      const keeper = await this.getReputationKeeper();
       const config = await this.getAggregatorConfig();
-
-      // Get wVDKA token address from ReputationKeeper
       let wvdkaAddress = null;
       try {
-        const keeper = await this.getReputationKeeper();
         wvdkaAddress = await keeper.verdiktaToken();
       } catch (err) {
         logger.debug('Could not get wVDKA token address', { msg: err.message });
       }
-
       return {
         healthy: true,
         aggregatorAddress: this.aggregatorAddress,
-        keeperAddress,
+        keeperAddress: this.keeperAddress,
         wvdkaAddress,
         config
       };
@@ -1058,14 +1007,18 @@ class VerdiktaService {
 // Singleton instance
 let verdiktaService = null;
 
-function initializeVerdiktaService(providerUrl, aggregatorAddress, aggregatorDeployBlock = 0) {
-  if (!aggregatorAddress) {
-    logger.warn('Verdikta service not initialized: VERDIKTA_AGGREGATOR_ADDRESS not set');
+/**
+ * @param {string} providerUrl
+ * @param {string} aggregator  the escrow's aggregator (serves every jury)
+ * @param {number} deployBlock
+ */
+function initializeVerdiktaService(providerUrl, aggregator, deployBlock = 0) {
+  if (!aggregator) {
+    logger.warn('Verdikta service not initialized: no aggregator address');
     return null;
   }
-
-  verdiktaService = new VerdiktaService(providerUrl, aggregatorAddress, aggregatorDeployBlock);
-  logger.info('Verdikta service initialized', { aggregatorAddress });
+  verdiktaService = new VerdiktaService(providerUrl, aggregator, deployBlock);
+  logger.info('Verdikta service initialized', { aggregator });
   return verdiktaService;
 }
 
@@ -1082,5 +1035,8 @@ module.exports = {
   getVerdiktaService,
   isVerdiktaServiceAvailable,
   VerdiktaService,
-  LIKELY_MALFORMED_OUTCOME
+  LIKELY_MALFORMED_OUTCOME,
+  SKIP_REASONS,
+  FAIL_MONEY,
+  arbiterStatus
 };

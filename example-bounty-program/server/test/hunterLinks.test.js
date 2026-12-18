@@ -223,6 +223,37 @@ describe('runAnalysis', () => {
     expect(c.groups[0].addresses.sort()).toEqual([H1, H2, H3].sort());
   });
 
+  test('with no hunters nothing is asked of the node (an empty topic list is a wildcard there), and a later hunter is backfilled', async () => {
+    const file = tmp();
+    const logs = [{ address: TOKEN, topics: [T, pad(H1), pad(H2)], transactionHash: '0xt1', block: 700 }];
+    const chain = fakeChain({
+      events: [
+        { block: 100, tx: tx('0x01', FUND, H1, 5n), credit: { [H1]: 5n } },
+        { block: 200, tx: tx('0x02', FUND, H2, 5n), credit: { [H2]: 5n } },
+      ],
+      logs,
+      calls: { [`${TOKEN}:0x95d89b41`]: ABI.encode(['string'], ['USDC']) },
+    });
+    // a node's answer to an empty list: every transfer
+    const send = chain.send.bind(chain);
+    chain.send = async (method, p) => {
+      if (method === 'eth_getLogs' && (!p[0].topics[1].length || !p[0].topics[2].length)) throw new Error('wildcard scan');
+      return send(method, p);
+    };
+    await hl.runAnalysis([], { state: chain, logs: chain }, { file });
+    let state = await hl.readState(file);
+    expect(chain.calls.getLogs).toBe(0);
+    expect(state.transfers).toEqual([]);
+    expect(state.lastError).toBeNull();
+    expect(state.tokenScan.cursor).toBe(1000);
+
+    await hl.runAnalysis([H1, H2], { state: chain, logs: chain }, { file });
+    state = await hl.readState(file);
+    expect(state.lastError).toBeNull();
+    expect(state.transfers).toHaveLength(1);
+    expect(state.transfers[0]).toMatchObject({ from: H1, to: H2, block: 700 });
+  });
+
   test('a failed lookup is retried next run and kept out of token-scan coverage', async () => {
     const file = tmp();
     const ok = fakeChain({ events: [{ block: 100, tx: tx('0x01', FUND, H1, 5n), credit: { [H1]: 5n } }] });

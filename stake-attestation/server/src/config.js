@@ -32,6 +32,15 @@
 //   SA_BUILDER_GRACE_MS            after SIGTERM, before SIGKILL (30000)
 //   SA_MAX_CONCURRENT_BUILDS       builds run at once (1)
 //   SA_MAX_QUEUED_BUILDS           builds waiting before POST /api/listings answers 429 (8)
+//   SA_MAX_PROOF_CHECKS            proof checks of listing requests run at once, outside the build slots (4)
+//   SA_MAX_QUEUED_PROOF_CHECKS     listing requests waiting for their proof check before POST /api/listings
+//                                  answers 429 PROOF_QUEUE_FULL (16): apart from SA_MAX_QUEUED_BUILDS, which
+//                                  holds only requests whose proof held
+//   SA_MAX_PROOF_CHECKS_PER_WALLET one wallet's requests in the proof stage at once (2)
+//   SA_PROOF_CHECK_TIMEOUT_MS      one listing request's proof check, git host and chain each (30000)
+//   SA_MAX_LATE_PROOF_CHECKS       git checks that may run on past their request's limit, up to
+//                                  SA_CONTROL_CHECK_TIMEOUT_MS, their answer kept for the maker's next request
+//                                  (2; 0: every check is stopped at the request's limit)
 //   SA_BUILD_BACKEND               local (default): the builder's command line, on this host | workflow: a run of
 //                                  Verdikta's caller, signed in KMS (node P15; docs/builder-kms-signing.md). It takes
 //                                  production trust only, and is refused on Base mainnet: its key is testnet-only
@@ -58,9 +67,18 @@
 //   SA_DATA_DIR                    holds the limits' counts (build-budget.json)
 //
 //   SA_ORACLE_MAX_FEE_WEI, SA_ORACLE_DISPUTE_MAX_FEE_WEI, SA_ORACLE_BASE_COST_WEI,
-//   SA_ORACLE_ALPHA, SA_ORACLE_MAX_FEE_SCALING
+//   SA_ORACLE_ALPHA, SA_ORACLE_MAX_FEE_SCALING, SA_ORACLE_MIN_FEE_WEI, SA_ORACLE_BEACONS
 //                                  the oracle parameters list() takes (design §10.8; the class is
-//                                  common's code-standard, build plan A8)
+//                                  common's code-standard, build plan A8). The last two are the v2
+//                                  aggregator's: the fee floor every juror is paid at least (0, none)
+//                                  and the beacon flag (off: only a class that asks for beacons, Jumbo,
+//                                  has them; on: every listing does)
+//   SA_ORACLE_JURY                 "K,M,N,P,timeout": one jury for every listing, whatever class its
+//                                  maker picks (the class then sets only the beacon flag). Unset (the
+//                                  default): each listing's jury is its class preset's (Small unless
+//                                  the request names another; shared/src/classPresets.js). For a chain
+//                                  whose arbiters cannot seat the presets, or a longer round timeout.
+//                                  Checked as list() checks it (ClaimLogic.setOracle, "bad jury")
 //
 // The chain side (node P4b1: indexer, keeper, feed, record mirror, badge) is on when a deployment
 // is named; without SA_CONTRACT_ADDRESS the listing flow runs alone.
@@ -87,6 +105,9 @@
 //   SA_ARCHIVE_TIMEOUT_MS          per gateway request, for a justification too (30000)
 //   SA_ARCHIVE_RETRY_MS            after a failed fetch, a justification's too, the first wait before the
 //                                  next; it doubles per failure, up to 6 h (30000)
+//   SA_KEEP_CLAIM_CONTENT          0 turns off pinning the content of unresolved claims (their ciphertext and
+//                                  claim archive, src/site/keepContent.js; on by default)
+//   SA_KEEP_MAX_BYTES              the largest claim content fetched to pin (67108864, the arbiters' cap)
 //   SA_ETH_USD_FEED                Chainlink's ETH/USD aggregator on the chain (Base mainnet:
 //                                  0x71041dddad3595F9CEd3DcCFBe3D1F4b0a16Bb70); under-staked needs it
 //   SA_ETH_USD_MAX_AGE_SECONDS     an older answer is no price (3600)
@@ -100,9 +121,17 @@
 //   SA_KEEPER_REPLACE_AFTER_MS     a transaction still pending after this is re-sent at its nonce
 //                                  with higher fees (180000)
 //   SA_KEEPER_MAX_FEE_PER_GAS_WEI  the most the keeper pays per gas (10000000000, 10 gwei)
-//   SA_KEEPER_EXPIRE               off (default) | on: also expire claims nobody can advance
+//   SA_KEEPER_EXPIRE               on (default) | off: also expire claims nobody can advance. Nothing
+//                                  else in the product sends expire, and a claim that waits for it
+//                                  holds its bond and blocks its listing's queue and close
 //   SA_KEEPER_CONFIRM              on (default) | off: call confirm on a claim that awaits the dispute
 //                                  panel's confirmation (erratum E9; the listing's escrow pays it)
+//   SA_KEEPER_ROUNDS               on (default) | off: drive the v2 aggregator's rounds in flight:
+//                                  drawJury (through the contract, so the round's wallet earns the
+//                                  reward), closeCommits, promote and settle at the aggregator
+//   SA_KEEPER_WITHDRAW_MIN_WEI     withdraw the keeper's own rewards from the aggregator (ethOwed:
+//                                  promote rewards, draw rewards) once they reach this (100000000000000,
+//                                  0.0001 ETH; 0 = whenever there is any)
 //
 // The control facts (node P8; src/control/, docs/control-proof.md):
 //
@@ -130,6 +159,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getAddress } from 'ethers';
 import { DEFAULT_GIT_HOSTS } from '@verdikta/stake-attestation-shared/control-proof';
+import { DEFAULT_LISTING_CLASS, juryProblem, listingOracleOf } from '@verdikta/stake-attestation-shared/class-presets';
 
 import { codeReview } from './common.js';
 import { BUILD_BUDGET_FILE } from './listing/buildBudget.js';
@@ -145,7 +175,11 @@ const DEFAULT_ORACLE = Object.freeze({
   disputeMaxOracleFee: '200000000000000', // 0.0002 ETH per oracle: the dispute panel
   estimatedBaseCost: '10000000000000', // 0.00001 ETH, as the bounty program's default
   alpha: '500',
-  maxFeeBasedScaling: '3',
+  // 1 = no price boost. The site sets no fee floor, so a boost would give arbiters posting at or below
+  // base + (ceiling - base) / scaling up to that many times the seats of one posting the ceiling, and the
+  // class presets were sized for an even draw (round-2 economic review)
+  maxFeeBasedScaling: '1',
+  minOracleFee: '0', // the v2 aggregator's fee floor: none
 });
 
 export class ConfigError extends Error {
@@ -185,6 +219,24 @@ function serviceUrl(env, name, fallback) {
   const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname);
   if (u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback)) fail(`${name} must be https (plain http only to a loopback address)`);
   return raw.replace(/\/+$/, '');
+}
+
+/**
+ * SA_ORACLE_JURY, "K,M,N,P,timeout", as list() stores it ({ K, M, N, P, timeout }), or null when unset. The
+ * contract's check (ClaimLogic.setOracle: K >= M >= N >= P >= 1, 2M > K, N <= 27, P >= 2 unless N = 1, a timeout above
+ * 0); the aggregator's live limits (maxJury, the keeper's shortlist, T+ < timeout (at least 900 s) <= maxTimeout and one day) are each
+ * request's.
+ */
+function oracleJury(env) {
+  const raw = env.SA_ORACLE_JURY;
+  if (raw === undefined || raw === '') return null;
+  const parts = raw.split(',').map((x) => x.trim());
+  if (parts.length !== 5 || !parts.every((x) => /^[0-9]+$/.test(x))) fail('SA_ORACLE_JURY must be "K,M,N,P,timeout", five whole numbers');
+  const [K, M, N, P, timeout] = parts.map(Number);
+  const jury = { K, M, N, P, timeout };
+  const problem = juryProblem(jury);
+  if (problem) fail(`SA_ORACLE_JURY: ${problem} (list() refuses it as "bad jury")`);
+  return jury;
 }
 
 function onOff(env, name, fallback) {
@@ -270,6 +322,13 @@ function buildsConfig(env, trustMode, chainId) {
   const base = {
     maxConcurrent: integer(env, 'SA_MAX_CONCURRENT_BUILDS', 1, { min: 1, max: 16 }),
     maxQueued: integer(env, 'SA_MAX_QUEUED_BUILDS', 8, { min: 0, max: 1000 }),
+    // the project's proof is checked before a request may wait for a build slot (review 2026-12-09)
+    maxProofChecks: integer(env, 'SA_MAX_PROOF_CHECKS', 4, { min: 1, max: 64 }),
+    proofTimeoutMs: integer(env, 'SA_PROOF_CHECK_TIMEOUT_MS', 30000, { min: 100 }),
+    // second review 2026-12-09: the proof stage has its own room, and a check may finish after its request
+    maxProofQueued: integer(env, 'SA_MAX_QUEUED_PROOF_CHECKS', 16, { min: 0, max: 1000 }),
+    maxProofChecksPerWallet: integer(env, 'SA_MAX_PROOF_CHECKS_PER_WALLET', 2, { min: 1, max: 64 }),
+    maxLateProofChecks: integer(env, 'SA_MAX_LATE_PROOF_CHECKS', 2, { min: 0, max: 16 }),
   };
   const backend = env.SA_BUILD_BACKEND || 'local';
   if (!['local', 'workflow'].includes(backend)) fail('SA_BUILD_BACKEND must be local or workflow');
@@ -359,8 +418,10 @@ function keeperConfig(env) {
     txTimeoutMs: integer(env, 'SA_KEEPER_TX_TIMEOUT_MS', 120000, { min: 1 }),
     replaceAfterMs: integer(env, 'SA_KEEPER_REPLACE_AFTER_MS', 180000),
     maxFeePerGasWei: wei(env, 'SA_KEEPER_MAX_FEE_PER_GAS_WEI', '10000000000'),
-    expire: onOff(env, 'SA_KEEPER_EXPIRE', false),
+    expire: onOff(env, 'SA_KEEPER_EXPIRE', true),
     confirm: onOff(env, 'SA_KEEPER_CONFIRM', true),
+    rounds: onOff(env, 'SA_KEEPER_ROUNDS', true),
+    withdrawMinWei: wei(env, 'SA_KEEPER_WITHDRAW_MIN_WEI', '100000000000000'),
   });
 }
 
@@ -418,7 +479,13 @@ export function loadConfig(env = process.env) {
     estimatedBaseCost: wei(env, 'SA_ORACLE_BASE_COST_WEI', DEFAULT_ORACLE.estimatedBaseCost),
     alpha: String(integer(env, 'SA_ORACLE_ALPHA', Number(DEFAULT_ORACLE.alpha), { max: 1000 })),
     maxFeeBasedScaling: String(integer(env, 'SA_ORACLE_MAX_FEE_SCALING', Number(DEFAULT_ORACLE.maxFeeBasedScaling), { min: 1, max: 1000 })),
+    minOracleFee: wei(env, 'SA_ORACLE_MIN_FEE_WEI', DEFAULT_ORACLE.minOracleFee),
+    withBeacons: onOff(env, 'SA_ORACLE_BEACONS', false),
+    // the default class's jury, or SA_ORACLE_JURY's for every listing (listing/listParams.js, listingOracle)
+    jury: oracleJury(env) ?? listingOracleOf(DEFAULT_LISTING_CLASS).jury,
   };
+  // the contract's check of the floor: it fits a uint96 (the quote's uint88 bound needs the chain)
+  if (BigInt(oracle.minOracleFee) >= 2n ** 96n) fail('SA_ORACLE_MIN_FEE_WEI must fit a uint96');
   // the contract's _checkOracle, the parts that need no chain read
   if (BigInt(oracle.maxOracleFee) === 0n || BigInt(oracle.disputeMaxOracleFee) === 0n) fail('the oracle fees must be above 0');
   if (BigInt(oracle.estimatedBaseCost) >= BigInt(oracle.maxOracleFee) || BigInt(oracle.estimatedBaseCost) >= BigInt(oracle.disputeMaxOracleFee)) {
@@ -434,7 +501,9 @@ export function loadConfig(env = process.env) {
     production,
     chainId,
     trust: Object.freeze({ mode: trustMode }),
-    oracle: Object.freeze(oracle),
+    oracle: Object.freeze({ ...oracle, jury: Object.freeze(oracle.jury) }),
+    // SA_ORACLE_JURY was set: every listing has that jury, whatever its class
+    oracleJuryFixed: oracleJury(env) !== null,
     pinning: Object.freeze(pinningConfig(env, production)),
     builder: Object.freeze({
       bin: path.resolve(env.SA_BUILDER_BIN || path.join(here, '..', '..', 'builder', 'bin', 'verdikta-build-env.js')),
@@ -458,6 +527,12 @@ export function loadConfig(env = process.env) {
       maxBytes: integer(env, 'SA_ARCHIVE_MAX_BYTES', 8 * 1024 * 1024, { min: 1024 }),
       timeoutMs: integer(env, 'SA_ARCHIVE_TIMEOUT_MS', 30000, { min: 100 }),
       retryMs: integer(env, 'SA_ARCHIVE_RETRY_MS', 30000),
+    }),
+    // Pinning the content of unresolved claims (src/site/keepContent.js): on by default; the cap is the
+    // arbiters' download cap, since a larger claim is one no jury reads.
+    keepContent: Object.freeze({
+      enabled: env.SA_KEEP_CLAIM_CONTENT !== '0',
+      maxBytes: integer(env, 'SA_KEEP_MAX_BYTES', 64 * 1024 * 1024, { min: 1024 }),
     }),
   });
 }

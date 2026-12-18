@@ -129,6 +129,7 @@ export const STRINGS = {
       bond: 'Hunter bond',
       windows: 'Windows',
       allowlist: 'Invited hunters',
+      jury: 'Jury',
       knownIssues: 'Known issues',
       valueAtRisk: 'Value at risk',
       environment: 'Build and test commands (Foundry)',
@@ -153,6 +154,7 @@ export const STRINGS = {
       disclosureGraceHours: 'Disclosure grace (hours)',
       revealWindowDays: 'Reveal window (days)',
       allowlist: 'Hunter addresses (one per line; empty: open to every hunter)',
+      juryClass: 'Jury class',
       valueAtRiskUsd: 'Declared value at risk (USD, optional)',
       setup: 'Setup command',
       build: 'Build command',
@@ -200,6 +202,15 @@ export const STRINGS = {
           'end of the dispute window, how long an award that awaits a confirmation waits for one.',
       },
       allowlist: 'An invited listing is shown on the record as invited.',
+      // owner, 2026-11-24: listings use the bounty program's class presets (shared/src/classPresets.js)
+      jury:
+        'Every round of this listing, a claim\'s and a dispute panel\'s, asks the aggregator for this jury: K arbiters ' +
+        'drawn, M of their commits promoted, the first N reveals counted, and the closest P of those averaged, within ' +
+        'the round\'s time from the draw. A larger jury costs more per round, in the prepay a hunter sends and in the ' +
+        'dispute fee, and needs more of the arbiters to agree. Jumbo also asks for beacons, so the draw takes two steps. ' +
+        'The jury is fixed at listing.',
+      juryOption: '{name}: {K} drawn, {N} counted, {timeout} s a round{beacons}',
+      juryBeacons: ', with beacons',
       // owner, 2026-11-10 (Q73 #5): a listed root cause is DUPLICATE whatever the entry says; no bug at all is NatSpec
       knownIssues:
         'Known issues are public and fixed at listing. A claim whose root cause is one of them settles DUPLICATE (the ' +
@@ -367,6 +378,9 @@ export const STRINGS = {
     allowlist: 'Invited hunters: {count}',
     open: 'Open to every hunter',
     knownIssues: 'Known issues: {count}',
+    // the listing's own jury (OracleParams.jury), for its claim rounds and dispute panels alike
+    jury: 'Jury: {K} drawn, {M} promoted, {N} counted, {P} clustered; {timeout} s a round from the draw{beacons}',
+    juryBeacons: ', with beacons',
     valueAtRisk: 'Declared value at risk: {usd} USD',
     // errata E8 and E9: the two values list() copied from the program when the listing was made
     band: 'Narrow INVALID band: an INVALID with at least {floor} of 1,000,000 ({points} points) of valid mass gets its bond back, with no award',
@@ -772,6 +786,7 @@ export const STRINGS = {
     integrityOther: 'Other duplicates',
     integrityUnread: 'Duplicates with a justification not read, or read differently',
     integrityNote: INTEGRITY_NOTE,
+    juryProblem: 'No claim on this listing can be judged now: the aggregator refuses its jury under its current limits ({reason}). Do not commit a finding to it: the disclosure would reach the maker and nothing could pay it.',
     integrityUnreadNote:
       'A justification that could not be read, or arbiters whose justifications say different things, count as a plain duplicate, ' +
       'never as a failed check. A read that failed is tried again.',
@@ -957,8 +972,11 @@ export const STRINGS = {
       'whatever its place in commit order. That sends its bond to the maker and takes it out of the order',
     // erratum E6: a claim whose round ended with no verdict keeps its place until it is expired or a round settles
     retrigger: 'Round with no verdict',
-    retriggerUntil: 'the hunter may send the round again until {time}; the claim keeps its place in commit order meanwhile',
-    retriggerOver: 'the time to send the round again ended at {time}: anyone may expire the claim, which takes it out of commit order',
+    retriggerUntil: 'the hunter may send the round again, once, until {time}; the claim keeps its place in commit order meanwhile',
+    retriggerOver:
+      'no round can be sent again (the one re-trigger was used, or its time ended; since {time}): anyone may expire the claim, which takes it out of commit order. ' +
+      'Its bond goes to the maker if a round\'s jury answered with a result that is no verdict, and back to the hunter ' +
+      'if every round ended with no result',
     // the settlement safeguards (design §13.2, errata E7-E9), each from the contract's own reads
     roundKind: 'Dispute-panel round',
     roundKindLine: '{kind}: {result}',
@@ -1201,11 +1219,11 @@ export const STRINGS = {
   dispute: {
     title: 'Dispute',
     intro:
-      'You may dispute a valid verdict once, until {deadline}. A stronger panel re-judges the claim, and its ' +
+      'You may dispute a valid verdict once, until {deadline}. A dispute panel, the listing\'s jury drawn again under its dispute fee ceiling, re-judges the claim, and its ' +
       'outcome is final. A dispute that turns the outcome INVALID forfeits the hunter\'s bond to you, unless the ' +
       'panel\'s verdict is a narrow INVALID, whose bond goes back to the hunter; one that holds is recorded as a failed dispute. ' +
       'Above the listing\'s confirmation size, your dispute is the confirmation.',
-    prepay: 'Escalation prepay: {fee} ETH, the dispute panel\'s maxTotalFee read from the chain. What the oracles do not spend comes back to you.',
+    prepay: 'Escalation prepay: {fee} ETH, the dispute panel\'s maxTotalFee read from the chain. What the oracles do not spend comes back to you, unless the round fails unpromoted (the jurors that committed share it) or undrawn (it goes to the aggregator\'s arbiter pool).',
     prepayLoading: 'Reading the escalation prepay…',
     statement: 'Your statement (at most {max} bytes of UTF-8 text)',
     statementHint:
@@ -1233,10 +1251,12 @@ export const STRINGS = {
     disputeSent: 'The dispute was sent. Waiting for the dispute panel\'s verdict: this page reads the chain every {seconds} seconds for up to {minutes} minutes.',
     appeal: 'The hunter appealed at {time} and the dispute panel\'s evaluation is requested. Waiting for its verdict: this page reads the chain every {seconds} seconds for up to {minutes} minutes.',
     confirmation: 'The confirmation round started at {time}, paid from the escrow, and the dispute panel\'s evaluation is requested. Waiting for its verdict: this page reads the chain every {seconds} seconds for up to {minutes} minutes.',
-    typical: 'A verdict usually takes 3 to 6 minutes, and the site\'s keeper records it on-chain.',
+    typical: 'The aggregator first draws the round\'s jury (the site\'s keeper does, and anyone may); a verdict then usually takes 3 to 6 minutes, and the site\'s keeper records it on-chain.',
     timedOut:
-      'No verdict was recorded in {minutes} minutes of checking. The arbiters may still be working, or the round may ' +
-      'end without a verdict; either is recorded on-chain when it happens. This page has stopped checking.',
+      'No verdict was recorded in {minutes} minutes of checking. The round may still wait for its jury to be drawn, ' +
+      'the arbiters may still be working, or the round may end without a verdict; either is recorded on-chain when it ' +
+      'happens. A round whose jury is not drawn in time (about 8,191 blocks after the request if its seed was never stored, a day if it was) can be cancelled, and ends without a verdict. ' +
+      'This page has stopped checking.',
     recheck: 'Check again',
   },
   // the baseline scan's findings (design §8.3; the server's P4b2 routes): the maker's alone

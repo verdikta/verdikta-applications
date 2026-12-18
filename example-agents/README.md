@@ -30,7 +30,7 @@ Open http://localhost:5173.
 ## Ports
 
 - Client dev: `5174`
-- Server: `5007`
+- Server: `5007`, on `127.0.0.1` unless `HOST` says otherwise (the web server in front is its client)
 
 Chosen to avoid collisions with `example-frontend` (5000/3001) and `example-bounty-program` (5005–5006/5173).
 

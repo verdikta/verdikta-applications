@@ -37,6 +37,7 @@ A listing counts when, in this order:
 | `ARCHIVE_INVALID` | not, byte for byte, what the listing flow issues for its files (its writer is deterministic, so anyone can rebuild it): another panel, query or outcomes, another member, another form of the same. The signature covers the spec, the baseline and the known issues, so a repackaged archive still carries a good one |
 | `NOT_SIGNED_BY_BUILDER` | an archive's attestation does not verify under the builder keys this site accepts (`@verdikta/common`'s trusted-builder set; under dev trust, only keys this site's own signing step made) |
 | `ARCHIVE_MISMATCH` | the two archives are not this listing's: another artifact, disclosure key or terms on-chain, other signed files in the dispute archive, or one archive in the other's place |
+| `ORACLE_NOT_SITE` | the listing's oracle settings on-chain are not the ones the site's listing flow writes (`listingOracle` for one of the listing classes): another class, fee ceiling, base cost or alpha, a larger price boost, a lower fee floor, or a jury no class has. The archive does not hold them, and they decide who judges every claim: a maker who chose a ceiling only its own arbiters post under, or a class only they serve, would judge its own claims and take its hunters' bonds. A higher floor and a smaller boost (scaling 1) favour nobody and are accepted. Listings made before a change of the site's `SA_ORACLE_*` settings stop counting |
 | the proof's reasons, below | the on-chain maker is not the one the repository names, or a contract has no signature |
 
 A maker who runs the builder in their own CI builds the archives from the signed files with the same
@@ -59,7 +60,11 @@ The builder and the server use the same codes. Each is a refusal: nothing is bui
 | `NO_SIGNATURE`, `SIGNATURE_INVALID`, `SIGNER_NOT_CONTROLLER`, `NO_CONTRACT_AT_ADDRESS`, `CHAIN_NOT_CHECKED` | a contract listing's signature |
 
 A git host or a chain that cannot be read is an error to retry, not a refusal (`REPO_UNAVAILABLE`,
-`CHAIN_UNAVAILABLE`), and never an acceptance. `GET /api/status` counts refused attempts by reason
+`CHAIN_UNAVAILABLE`), and never an acceptance. A listing request's git check has a short limit of its own
+(`SA_PROOF_CHECK_TIMEOUT_MS`, 30 s); a repository whose history takes longer to read ends the request with
+`PROOF_CHECK_TIMEOUT`, whose text states the limit. A bounded number of such checks run on to the site's
+own limit and keep their answer 15 minutes, so the same request sent again a minute or two later is
+answered from it. `GET /api/status` counts refused attempts by reason
 (`listings.refused`), with no address or repository name; they live beside the site's state.
 
 ## Who signs the listing request

@@ -14,6 +14,8 @@ import { STRINGS } from '../src/strings.js';
 
 const SOURCE = fs.readFileSync(new URL('../../onchain/contracts/StakeAttestation.sol', import.meta.url), 'utf8');
 const CLAIM_LOGIC = fs.readFileSync(new URL('../../onchain/contracts/libraries/ClaimLogic.sol', import.meta.url), 'utf8');
+// isLapsed, feeDue and listingCountByHash are the lens's (served at the StakeAttestation address)
+const LENS = fs.readFileSync(new URL('../../onchain/contracts/StakeAttestationLens.sol', import.meta.url), 'utf8');
 const body = (name, source = SOURCE) => {
   const start = source.indexOf(`function ${name}(`);
   assert.ok(start !== -1, name);
@@ -37,7 +39,7 @@ test('renew: Open and Depleted listings only, as renew() requires', () => {
 
 test('renew: 30 days are added to a period that is still paid, and run from now once it has lapsed', () => {
   assert.match(body('renew'), /uint256 from = l\.fundedUntil > block\.timestamp \? l\.fundedUntil : block\.timestamp;/);
-  assert.match(body('isLapsed'), /until != 0 && block\.timestamp >= until/);
+  assert.match(body('isLapsed', LENS), /until != 0 && block\.timestamp >= until/);
   const paid = renewTerms(listing('Open', { fundedUntil: BigInt(NOW + 5 * 86400) }), NOW);
   assert.deepEqual(paid, { can: true, lapsed: false, fundedUntil: NOW + 5 * 86400, until: NOW + 35 * 86400 });
   // the second the period ends it has lapsed, and the gap since is not bought

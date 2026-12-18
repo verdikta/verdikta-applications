@@ -15,7 +15,7 @@
  * already spent and every arbiter aborted.
  */
 
-const AdmZip = require('adm-zip');
+const { openZip, readEntry } = require('./safeZip');
 const logger = require('./logger');
 const { config } = require('../config');
 const { MAX_FILE_SIZE } = require('./validation');
@@ -31,14 +31,31 @@ const MAX_QUERY_LEN = BCID_QUERY_MAX_CHARS;
 // value from smuggling a path or query string into the gateway URL.
 const BARE_CID_RE = /^[A-Za-z0-9]{46,100}$/;
 
-// POST /:jobId/submit accepts up to 10 work-product files of MAX_FILE_SIZE
-// each, so no archive it builds can exceed this. Larger downloads are cut off.
-const MAX_ARCHIVE_BYTES = 11 * MAX_FILE_SIZE;
+// The arbiters download at most this many bytes of one archive (@verdikta/common ipfs.maxBytes, the
+// verdikta-arbiter external adapter's default). A larger archive fails every honest arbiter's fetch
+// ("IPFS response exceeds maxBytes"), an error no arbiter commits on: the submission can never be
+// evaluated, and in a round where any slot still commits, every honest juror is charged the no-commit
+// penalty (sec6 e2e: an 80 MiB submission the site accepted blocked four honest arbiters).
+const ARBITER_MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+
+// POST /:jobId/submit accepts up to 10 work-product files of MAX_FILE_SIZE each (up to 11 x
+// MAX_FILE_SIZE as an archive), but no archive may exceed what the arbiters download: the routes that
+// build an archive refuse a larger one before pinning, and /submit/prepare refuses a larger hunterCid.
+// Larger downloads are cut off.
+const MAX_ARCHIVE_BYTES = Math.min(11 * MAX_FILE_SIZE, ARBITER_MAX_DOWNLOAD_BYTES);
 
 // manifest.json and the primary query are small JSON files (the query itself is
 // capped at BCID_QUERY_MAX_CHARS). Entries declaring more than this are never inflated,
 // which also bounds zip-bomb expansion (adm-zip caps output at the declared size).
 const MAX_JSON_ENTRY_BYTES = 1024 * 1024;
+
+// The arbiters' default work limits for one archive (verdikta-arbiter external-adapter
+// utils/workBudget.js: EA_MAX_ARCHIVE_ENTRIES, EA_MAX_EXTRACTED_BYTES). An archive over them is judged
+// a malformed submission without an AI call (the first outcome, DONT_FUND: a hard fail, the bond to
+// the creator), so the site refuses it before the prepay. Read from the central directory: no entry
+// is inflated here.
+const ARBITER_MAX_ENTRIES = 2000;
+const ARBITER_MAX_EXTRACTED_BYTES = 256 * 1024 * 1024;
 
 const DEFAULT_PER_GATEWAY_TIMEOUT_MS = 15000;
 const DEFAULT_TOTAL_TIMEOUT_MS = 40000;
@@ -61,8 +78,9 @@ function gatewayList() {
 }
 
 function tooLargeError(bytes) {
-  const err = new Error(`Archive exceeds ${MAX_ARCHIVE_BYTES} bytes${bytes ? ` (got at least ${bytes})` : ''}.`);
+  const err = new Error(`Archive exceeds ${MAX_ARCHIVE_BYTES} bytes${bytes ? ` (got at least ${bytes})` : ''}, the most an arbiter downloads.`);
   err.tooLarge = true;
+  err.code = 'TOO_LARGE';   // as safeZip's TooLargeError, so either test recognises it
   return err;
 }
 
@@ -110,6 +128,7 @@ async function fetchArchiveBuffer(cid, opts = {}) {
     totalTimeoutMs = DEFAULT_TOTAL_TIMEOUT_MS,
     maxBytes = MAX_ARCHIVE_BYTES,
   } = opts;
+  if (!BARE_CID_RE.test(String(cid))) throw new Error('not a bare IPFS CID');   // never part of a gateway URL
   const deadline = Date.now() + totalTimeoutMs;
   let lastErr = null;
   for (const gateway of gatewayList()) {
@@ -136,7 +155,8 @@ async function fetchArchiveBuffer(cid, opts = {}) {
       logger.debug('[archiveShapeValidator] fetched archive', { cid, gateway, bytes: buffer.length });
       return buffer;
     } catch (e) {
-      if (e.tooLarge) throw e;
+      // Too large on one gateway is too large on all: do not download it again from the next.
+      if (e && (e.tooLarge || e.code === 'TOO_LARGE')) throw e;
       lastErr = e;
       logger.debug('[archiveShapeValidator] gateway failed', { cid, gateway, error: e.message });
       if (attemptEndsAtDeadline && e && e.name === 'TimeoutError') {
@@ -154,13 +174,13 @@ async function fetchArchiveBuffer(cid, opts = {}) {
 
 // Parse a small JSON entry without inflating anything that declares itself
 // larger than MAX_JSON_ENTRY_BYTES. An empty entry is reported as not-JSON
-// without calling getData() (adm-zip skips its output cap when size is 0).
+// without inflating it (it declares no content).
 function readJsonEntry(entry) {
   const size = entry.header.size;
   if (size > MAX_JSON_ENTRY_BYTES) return { ok: false, reason: 'too-large', size };
   if (!size) return { ok: false, reason: 'not-json' };
   try {
-    return { ok: true, value: JSON.parse(entry.getData().toString('utf8')) };
+    return { ok: true, value: JSON.parse(readEntry(entry, MAX_JSON_ENTRY_BYTES, { checkCrc: true }).toString('utf8')) };
   } catch (e) {
     return { ok: false, reason: 'not-json' };
   }
@@ -174,12 +194,38 @@ function readJsonEntry(entry) {
 function validateArchiveShape(buffer) {
   let zip;
   try {
-    zip = new AdmZip(buffer);
-    // AdmZip parses the central directory lazily; force it now so a
-    // corrupt/non-ZIP buffer throws here instead of on first getEntries().
-    zip.getEntries();
+    // Reads the end record first and refuses an archive that declares more entries than the
+    // arbiters accept, before adm-zip builds an object per declared record (safeZip.js).
+    zip = openZip(buffer, { maxEntries: ARBITER_MAX_ENTRIES });
   } catch (e) {
+    if (e && (e.reason === 'too-many-entries' || e.reason === 'directory-too-large')) {
+      return {
+        ok: false,
+        check: 'over-arbiter-limits',
+        message: `The ${e.message}; arbiters accept at most ${ARBITER_MAX_ENTRIES} entries and ` +
+          `${ARBITER_MAX_EXTRACTED_BYTES} bytes, and judge a larger archive malformed (DONT_FUND).`,
+      };
+    }
+    if (e && (e.reason === 'name-too-long' || e.reason === 'too-deep')) {
+      return {
+        ok: false,
+        check: 'over-arbiter-limits',
+        message: `The ${e.message}; entry paths are limited to 1024 bytes (255 a component) and a bounded depth, ` +
+          'and arbiters judge an archive past their path limits malformed (DONT_FUND).',
+      };
+    }
     return { ok: false, check: 'not-a-zip', message: 'Archive is not a readable ZIP file.' };
+  }
+
+  const entries = zip.getEntries();
+  const declared = entries.reduce((sum, e) => sum + (Number(e.header.size) || 0), 0);
+  if (entries.length > ARBITER_MAX_ENTRIES || declared > ARBITER_MAX_EXTRACTED_BYTES) {
+    return {
+      ok: false,
+      check: 'over-arbiter-limits',
+      message: `The archive has ${entries.length} entries and inflates to ${declared} bytes; arbiters accept at most ` +
+        `${ARBITER_MAX_ENTRIES} entries and ${ARBITER_MAX_EXTRACTED_BYTES} bytes, and judge a larger archive malformed (DONT_FUND).`,
+    };
   }
 
   const manifestEntry = zip.getEntry('manifest.json');
@@ -272,7 +318,7 @@ async function fetchAndValidateArchiveShape(cid, opts = {}) {
   try {
     buffer = await fetchArchiveBuffer(cid, opts);
   } catch (e) {
-    if (e.tooLarge) {
+    if (e && (e.tooLarge || e.code === 'TOO_LARGE')) {
       return { ok: false, check: 'archive-too-large', message: e.message };
     }
     return {
@@ -298,6 +344,9 @@ function archiveShapeLabel(result) {
 }
 
 module.exports = {
+  ARBITER_MAX_DOWNLOAD_BYTES,
+  ARBITER_MAX_ENTRIES,
+  ARBITER_MAX_EXTRACTED_BYTES,
   validateArchiveShape,
   fetchArchiveBuffer,
   fetchAndValidateArchiveShape,

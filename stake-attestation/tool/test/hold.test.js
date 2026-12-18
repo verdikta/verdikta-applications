@@ -371,7 +371,7 @@ test('commit --late on a listing on hold is as node P43 left it: its terms and i
   assert.ok(text.includes(`This late claim sends ${ethers.formatEther(price)} ETH: the bond ${ethers.formatEther(on.bondWei)} ETH and the prepay ${ethers.formatEther(price - on.bondWei)} ETH, the live maximum fee.`), text);
   assert.match(text, new RegExp(`^Listing ${l.listingId} \\(Open\\): `, 'm'), 'the listing with its state, as the chain has it');
   assert.doesNotMatch(text, /on hold/, 'and no new line: the late claim\'s terms are the ones they were');
-  assert.deepEqual(dry.seen, ['getListing', 'artifactHashOf', 'commitPrice', 'acceptsLateClaims']);
+  assert.deepEqual(dry.seen, ['getListing', 'artifactHashOf', 'commitPrice', 'acceptsLateClaims', 'juryProblem']);   // beacon: the jury check (#19) on a late claim too
   const sent = reading();
   const r = await w.hunter({ provider: sent.provider }).commit({ claimDir: dir, listingId: l.listingId, late: true, acknowledge: true });
   assert.equal(r.stage, 'disclosed');
@@ -389,7 +389,7 @@ test('commit --late on a listing on hold is as node P43 left it: its terms and i
 
 const script = async (claimId, outcome) => {
   const c = await w.sa.getClaim(claimId);
-  await (await w.aggregator.scriptResult(c.requestId, vectorOf(outcome), JUSTIFICATION_CID)).wait();
+  await (await w.scriptResult(c.requestId, vectorOf(outcome), JUSTIFICATION_CID)).wait();
 };
 
 for (const step of ['commit:sent', 'commit:mined', 'commit:saved', 'disclose:cid-saved']) {

@@ -41,10 +41,10 @@ test('the workflow file exists', () => {
   assert.ok(text, `${path.relative(REPO_ROOT, WORKFLOW)} is missing`);
 });
 
-test('runs on pull requests into main and claude/stake-attestation that touch the app', () => {
+test('runs on pull requests into main, claude/stake-attestation and beacon that touch the app', () => {
   const pr = wf.on?.pull_request;
   assert.ok(pr, 'pull_request trigger');
-  assert.deepEqual([...pr.branches].sort(), ['claude/stake-attestation', 'main']);
+  assert.deepEqual([...pr.branches].sort(), ['beacon', 'claude/stake-attestation', 'main']);
   assert.ok(pr.paths.includes('stake-attestation/**'));
   assert.ok(pr.paths.includes('.github/workflows/stake-attestation.yml'));
   // node P25: the repository's own proof file, which controlFile.test.js holds to its format

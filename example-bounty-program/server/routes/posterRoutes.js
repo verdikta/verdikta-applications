@@ -7,37 +7,50 @@
  */
 
 const express = require('express');
-const AdmZip = require('adm-zip');
 const path = require('path');
+const { requireAdmin } = require('../utils/adminAuth');
+const { readBodyCapped, openZip, knownBadZip, readEntry } = require('../utils/safeZip');
+const { isBareCid } = require('../utils/boundedIpfsFetch');
 const router = express.Router();
 const logger = require('../utils/logger');
 const jobStorage = require('../utils/jobStorage');
+const { config } = require('../config');
+const { buildRetrievalMessage, verifyRetrievalAction } = require('../utils/messageAuth');
 
 // Max bytes we'll send back as inline preview content
 const PREVIEW_MAX_BYTES = 500 * 1024;
 // Max ZIP size we're willing to fetch server-side for preview
 const PREVIEW_ZIP_MAX_BYTES = 20 * 1024 * 1024;
 // Max uncompressed size of any single entry we'll decompress (zip-bomb guard).
-// Must be checked BEFORE calling entry.getData(), which decompresses fully
-// into memory regardless of our downstream slicing.
+// Enforced by readCapped() below while inflating, whatever the entry declares.
 const PREVIEW_ENTRY_MAX_BYTES = 5 * 1024 * 1024;
 const MANIFEST_MAX_BYTES = 256 * 1024;
 
 // Real-world text/markdown/json compresses 2–20x; even highly repetitive
 // content rarely beats 100x. We use 100 as an "almost-always-safe" upper
-// bound for legitimate previewable content. A crafted DEFLATE blob between
-// 100x and ~1032x could slip past this check, but the resulting
-// decompression is still bounded by PREVIEW_ENTRY_MAX_BYTES, so the worst
-// case is a single allocation up to that cap — sized for the host.
-// (The theoretical DEFLATE max is ~1032x; using 1100 here false-positives
-// on normal text since markdown often compresses to >limit/1100 bytes.)
+// bound for legitimate previewable content.
 const MAX_COMPRESSION_RATIO = 100;
+// A cheap early refusal only. An entry's sizes are whatever the archive's author wrote in its
+// headers: adm-zip's getData() caps its inflation at the DECLARED size and not at all when that
+// is 0, so a hunter's entry declaring 0 bytes used to pass this and inflate without limit (review
+// 2026-12-09, second pass). The limit itself is readCapped() below, which stops the inflation at
+// `limit` bytes whatever is declared; entries are never read with getData().
 function entryBombs(entry, uncompressedLimit) {
   const declared = entry?.header?.size ?? 0;
   const compressed = entry?.header?.compressedSize ?? 0;
   if (declared > uncompressedLimit) return true;
   if (compressed * MAX_COMPRESSION_RATIO > uncompressedLimit) return true;
   return false;
+}
+
+/** The entry's bytes, or null when they pass `limit` (declared or actual). Other errors throw. */
+function readCapped(entry, limit) {
+  try {
+    return readEntry(entry, limit);
+  } catch (e) {
+    if (e && e.code === 'TOO_LARGE') return null;
+    throw e;
+  }
 }
 
 const PREVIEWABLE_EXTS = {
@@ -374,14 +387,56 @@ router.get('/jobs/:jobId/submissions', async (req, res) => {
 });
 
 /**
+ * GET /api/poster/jobs/:jobId/submissions/:submissionId/download/sign-payload
+ * The message the bounty creator signs to record a retrieval (which starts the archive's 7-day
+ * countdown). Pass it back, with the signature, as `message` and `signature` on /download.
+ */
+router.get('/jobs/:jobId/submissions/:submissionId/download/sign-payload', async (req, res) => {
+  try {
+    const { jobId, submissionId } = req.params;
+    const job = await jobStorage.getJob(jobId);
+    if (!job.submissions?.some(s => s.submissionId === parseInt(submissionId))) {
+      return res.status(404).json({ success: false, error: 'Submission not found' });
+    }
+    const timestamp = new Date().toISOString();
+    const message = buildRetrievalMessage({
+      bountyId: job.jobId, submissionId: parseInt(submissionId), chainId: config.chainId, escrow: config.bountyEscrowAddress, timestamp
+    });
+    return res.json({
+      success: true,
+      bountyId: job.jobId,
+      submissionId: parseInt(submissionId),
+      creator: job.creator,
+      message,
+      timestamp,
+      validForSeconds: 300,
+      next: {
+        sign: 'Sign `message` verbatim with the bounty creator wallet (personal_sign; smart-contract wallets are verified via EIP-1271).',
+        submit: `GET /api/poster/jobs/${job.jobId}/submissions/${parseInt(submissionId)}/download?posterAddress=<creator>&message=<url-encoded message>&signature=<0x...>`
+      }
+    });
+  } catch (error) {
+    if ((error.message || '').includes('not found')) return res.status(404).json({ success: false, error: 'Not found' });
+    return res.status(500).json({ success: false, error: 'Failed to build sign payload', details: error.message });
+  }
+});
+
+/**
  * GET /api/poster/jobs/:jobId/submissions/:submissionId/download
- * Get download information for a specific submission
- * Marks the submission as retrieved, starting the 7-day countdown
+ * Get download information for a specific submission.
+ *
+ * A retrieval is RECORDED (which shortens the archive's life to 7 days from now) only when the
+ * request carries the creator's signature over the retrieval message (`message` and `signature`
+ * query parameters; /download/sign-payload builds the message). `posterAddress` alone is a claim
+ * anyone can type: it still selects the creator view, since the CIDs are public either way, but it
+ * no longer starts the countdown on someone else's archive (review 2026-12-09).
  */
 router.get('/jobs/:jobId/submissions/:submissionId/download', async (req, res) => {
   try {
     const { jobId, submissionId } = req.params;
     const { posterAddress } = req.query;
+    const retrievalMessage = typeof req.query.message === 'string' ? req.query.message : null;
+    const retrievalSignature = typeof req.query.signature === 'string' ? req.query.signature : null;
 
     const job = await jobStorage.getJob(jobId);
 
@@ -429,22 +484,34 @@ router.get('/jobs/:jobId/submissions/:submissionId/download', async (req, res) =
       });
     }
 
-    // Mark as retrieved (starts 7-day countdown) — ONLY for the creator.
-    // Public viewers shouldn't shorten the archive TTL.
-    const archivalService = getArchivalService();
-    if (isCreator && archivalService) {
+    // Mark as retrieved (starts the 7-day countdown) only on the creator's SIGNATURE. A bare
+    // posterAddress is not proof of anything: with it alone, anyone could cut the life of every
+    // archive of every bounty to 7 days by naming its creator.
+    let retrievalRecorded = false;
+    let retrievalError = null;
+    if (isCreator && retrievalMessage && retrievalSignature) {
       try {
-        await archivalService.markAsRetrieved(jobId, submissionId, posterAddress);
+        await verifyRetrievalAction({
+          message: retrievalMessage, signature: retrievalSignature, expectedSigner: job.creator,
+          expectedBountyId: job.jobId, expectedSubmissionId: submission.submissionId,
+          expectedChainId: config.chainId, expectedEscrow: config.bountyEscrowAddress,
+        });
+        const archivalService = getArchivalService();
+        if (archivalService) {
+          await archivalService.markAsRetrieved(jobId, submissionId, job.creator);
+          retrievalRecorded = true;
+        }
       } catch (e) {
-        logger.warn('[poster/download] Could not mark as retrieved', { error: e.message });
+        retrievalError = e.message;
+        logger.warn('[poster/download] retrieval not recorded', { jobId, submissionId, error: e.message });
         // Continue anyway - don't block download
       }
     }
 
-    // Calculate new expiry for response. Public viewers see the existing
-    // expiry (which is anchored to the bounty close time + 30 days); only
-    // the creator's retrieval triggers the 7-day shortened countdown.
-    const newExpiresAt = isCreator
+    // Calculate new expiry for response. Public viewers, and a creator view without a signed
+    // retrieval, see the existing expiry (anchored to the bounty close time + 30 days); only a
+    // signed retrieval triggers the 7-day shortened countdown.
+    const newExpiresAt = retrievalRecorded
       ? now + (7 * 24 * 60 * 60)
       : (submission.archiveExpiresAt || null);
 
@@ -453,10 +520,15 @@ router.get('/jobs/:jobId/submissions/:submissionId/download', async (req, res) =
       : null;
     return res.json({
       success: true,
-      message: isCreator
+      message: retrievalRecorded
         ? 'Archive will expire 7 days from now. Please download and save locally.'
-        : 'Public submission download. Archive lifetime is set by the creator and tracked from the bounty close time.',
+        : isCreator
+          ? 'Creator download. The retrieval was not recorded, so the archive keeps its current expiry; sign the payload from /download/sign-payload to record it.'
+          : 'Public submission download. Archive lifetime is set by the creator and tracked from the bounty close time.',
       accessMode: isCreator ? 'creator' : 'public',
+      // true only when the creator's signature came with the request (see /download/sign-payload)
+      retrievalRecorded,
+      ...(retrievalError ? { retrievalError } : {}),
       submission: {
         submissionId: submission.submissionId,
         hunter: submission.hunter,
@@ -468,8 +540,8 @@ router.get('/jobs/:jobId/submissions/:submissionId/download', async (req, res) =
         archiveStatus: submission.archiveStatus,
         archiveExpiresAt: newExpiresAt,
         daysUntilExpiry,
-        retrievedByPoster: isCreator ? true : !!submission.retrievedByPoster,
-        retrievedAt: isCreator ? now : (submission.retrievedAt || null)
+        retrievedByPoster: retrievalRecorded ? true : !!submission.retrievedByPoster,
+        retrievedAt: retrievalRecorded ? now : (submission.retrievedAt || null)
       },
       downloadUrls: {
         // Primary: Pinata gateway (faster, more reliable)
@@ -482,7 +554,7 @@ router.get('/jobs/:jobId/submissions/:submissionId/download', async (req, res) =
       instructions: [
         'Click the primary download URL to download the submission archive',
         'The archive is a ZIP file containing the submitted work and manifest',
-        isCreator
+        retrievalRecorded
           ? 'Save the file locally - the archive will expire in 7 days'
           : 'Save the file locally - this is a public-mode view; lifetime tracking is unaffected',
         'If primary fails, try the fallback URL'
@@ -539,7 +611,7 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
     if (!submission) {
       return res.status(404).json({ success: false, error: 'Submission not found' });
     }
-    if (!submission.hunterCid) {
+    if (!submission.hunterCid || !isBareCid(submission.hunterCid)) {
       return res.status(404).json({ success: false, error: 'Submission has no archived content' });
     }
 
@@ -554,6 +626,10 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
       `${IPFS_GATEWAY}/ipfs/${submission.hunterCid}`,
     ];
 
+    // An archive refused a short while ago (safeZip.js) is not downloaded and read again.
+    if (knownBadZip(submission.hunterCid)) {
+      return res.status(422).json({ success: false, error: 'Archive is not a valid ZIP', details: knownBadZip(submission.hunterCid).message });
+    }
     let zipBuffer = null;
     let fetchError = null;
     for (const url of gatewayUrls) {
@@ -571,7 +647,9 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
             details: `ZIP is ${contentLength} bytes; max ${PREVIEW_ZIP_MAX_BYTES}. Use download instead.`,
           });
         }
-        const arrayBuffer = await resp.arrayBuffer();
+        // Capped while streaming: a chunked response has no Content-Length to check above.
+        let arrayBuffer;
+        try { arrayBuffer = await readBodyCapped(resp, PREVIEW_ZIP_MAX_BYTES); } catch (e) { if (e.code !== 'TOO_LARGE') throw e; arrayBuffer = { byteLength: Infinity }; }
         if (arrayBuffer.byteLength > PREVIEW_ZIP_MAX_BYTES) {
           return res.status(413).json({
             success: false,
@@ -597,7 +675,7 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
     // Unzip and inspect manifest
     let zip;
     try {
-      zip = new AdmZip(zipBuffer);
+      zip = openZip(zipBuffer, { cid: submission.hunterCid });
     } catch (e) {
       return res.status(422).json({
         success: false,
@@ -624,7 +702,9 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
           });
           throw new Error('manifest exceeds size limit');
         }
-        const manifest = JSON.parse(manifestEntry.getData().toString('utf8'));
+        const manifestBytes = readCapped(manifestEntry, MANIFEST_MAX_BYTES);
+        if (!manifestBytes) throw new Error('manifest exceeds size limit');
+        const manifest = JSON.parse(manifestBytes.toString('utf8'));
         const additional = Array.isArray(manifest.additional) ? manifest.additional : [];
         manifestAdditional = additional;
         // Pick first text-like entry from manifest
@@ -756,7 +836,18 @@ router.get('/jobs/:jobId/submissions/:submissionId/preview', async (req, res) =>
       });
     }
 
-    const raw = fileEntry.getData();
+    const raw = readCapped(fileEntry, PREVIEW_ENTRY_MAX_BYTES);
+    if (!raw) {
+      return res.json({
+        ...commonResponse,
+        previewable: false,
+        reason: 'too-large',
+        filename: previewFilename,
+        byteLength: null,
+        compressedBytes: fileEntry.header?.compressedSize ?? null,
+        details: `File exceeds ${PREVIEW_ENTRY_MAX_BYTES} byte preview limit. Use download instead.`,
+      });
+    }
     const truncated = raw.length > PREVIEW_MAX_BYTES;
     const content = (truncated ? raw.slice(0, PREVIEW_MAX_BYTES) : raw).toString('utf8');
 
@@ -845,11 +936,18 @@ router.get('/jobs/:jobId/submissions/:submissionId/file', async (req, res) => {
       return res.status(410).json({ success: false, error: 'Archive expired' });
     }
 
+    if (!isBareCid(submission.hunterCid)) {
+      return res.status(404).json({ success: false, error: 'Submission has no archived content' });
+    }
     // Fetch the ZIP (same gateway fallback as /preview)
     const gatewayUrls = [
       `${PINATA_GATEWAY}/ipfs/${submission.hunterCid}`,
       `${IPFS_GATEWAY}/ipfs/${submission.hunterCid}`,
     ];
+    // An archive refused a short while ago (safeZip.js) is not downloaded and read again.
+    if (knownBadZip(submission.hunterCid)) {
+      return res.status(422).json({ success: false, error: 'Archive is not a valid ZIP', details: knownBadZip(submission.hunterCid).message });
+    }
     let zipBuffer = null;
     let fetchError = null;
     for (const url of gatewayUrls) {
@@ -864,7 +962,8 @@ router.get('/jobs/:jobId/submissions/:submissionId/file', async (req, res) => {
             details: `ZIP is ${contentLength} bytes; max ${FILE_STREAM_MAX_BYTES}.`
           });
         }
-        const arrayBuffer = await resp.arrayBuffer();
+        let arrayBuffer;
+        try { arrayBuffer = await readBodyCapped(resp, FILE_STREAM_MAX_BYTES); } catch (e) { if (e.code !== 'TOO_LARGE') throw e; arrayBuffer = { byteLength: Infinity }; }
         if (arrayBuffer.byteLength > FILE_STREAM_MAX_BYTES) {
           return res.status(413).json({ success: false, error: 'Archive too large to stream' });
         }
@@ -884,7 +983,7 @@ router.get('/jobs/:jobId/submissions/:submissionId/file', async (req, res) => {
 
     let zip;
     try {
-      zip = new AdmZip(zipBuffer);
+      zip = openZip(zipBuffer, { cid: submission.hunterCid });
     } catch (e) {
       return res.status(422).json({ success: false, error: 'Archive is not a valid ZIP', details: e.message });
     }
@@ -908,7 +1007,16 @@ router.get('/jobs/:jobId/submissions/:submissionId/file', async (req, res) => {
       });
     }
 
-    const data = fileEntry.getData();
+    const data = readCapped(fileEntry, FILE_STREAM_MAX_BYTES);
+    if (!data) {
+      return res.status(413).json({
+        success: false,
+        error: 'File exceeds streaming size limit',
+        details: `Use /download for the full archive.`,
+        byteLength: null,
+        compressedBytes: fileEntry.header?.compressedSize ?? null,
+      });
+    }
     const richSpec = RICH_PREVIEWABLE_EXTS[ext];
     const mimeType = richSpec?.mimeType || 'application/octet-stream';
     const safeName = path.basename(rawPath).replace(/[^A-Za-z0-9._-]/g, '_');
@@ -921,6 +1029,12 @@ router.get('/jobs/:jobId/submissions/:submissionId/file', async (req, res) => {
     // something more dangerous than what we declared. The frontend additionally
     // renders HTML inside <iframe sandbox=""> so script execution is blocked.
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Hunter-supplied bytes: even opened directly (not in the SPA's sandboxed iframe) they get no
+    // script, no same-origin access and no forms on this origin.
+    // (HTML and SVG only: a sandboxed PDF will not render in Chrome's viewer.)
+    if (/html|svg|xml/i.test(mimeType)) {
+      res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'");
+    }
     return res.end(data);
 
   } catch (error) {
@@ -977,9 +1091,11 @@ router.get('/jobs/:jobId/submissions/:submissionId/status', async (req, res) => 
 
 /**
  * POST /api/poster/jobs/:jobId/submissions/:submissionId/verify
- * Force re-verification of a submission's pin (admin/debug endpoint)
+ * Force re-verification of a submission's pin (admin/debug endpoint; X-Admin-Key)
  */
-router.post('/jobs/:jobId/submissions/:submissionId/verify', async (req, res) => {
+// Operator only: it makes the server probe gateways and rewrite the submission's pin record, and
+// the `posterAddress` it compared was whatever the caller typed (or left out).
+router.post('/jobs/:jobId/submissions/:submissionId/verify', requireAdmin, async (req, res) => {
   try {
     const { jobId, submissionId } = req.params;
     const { posterAddress } = req.body;
@@ -1051,7 +1167,7 @@ router.get('/archival/status', (req, res) => {
  * POST /api/archival/run
  * Manually trigger archival processing (admin endpoint)
  */
-router.post('/archival/run', async (req, res) => {
+router.post('/archival/run', requireAdmin, async (req, res) => {
   try {
     const archivalService = getArchivalService();
     if (!archivalService) {

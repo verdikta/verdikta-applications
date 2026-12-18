@@ -31,7 +31,7 @@ test('a deployment: its address, chain, start block and the indexer\'s defaults'
   assert.ok(path.isAbsolute(c.chain.dataDir));
   assert.equal(c.keeper.enabled, true);
   assert.equal(c.keeper.keyEnv, 'SA_KEEPER_PRIVATE_KEY');
-  assert.equal(c.keeper.expire, false);
+  assert.equal(c.keeper.expire, true);
   assert.deepEqual(c.archives.gateways, []);
 });
 
@@ -121,5 +121,37 @@ test('the production provider caches nothing: a block read twice is asked for tw
   } finally {
     provider.destroy();
     await rpc.close();
+  }
+});
+
+// Owner decision, 2026-11-24: a listing's jury is its class preset's (Small by default); SA_ORACLE_JURY gives every
+// listing one jury, checked as list() checks it (ClaimLogic.setOracle, "bad jury").
+test('no price boost by default: the site sets no fee floor, and the class presets assume an even draw', () => {
+  const o = loadConfig(base).oracle;
+  assert.equal(o.minOracleFee, '0');
+  assert.equal(o.maxFeeBasedScaling, '1');
+  assert.equal(loadConfig({ ...base, SA_ORACLE_MAX_FEE_SCALING: '3' }).oracle.maxFeeBasedScaling, '3', 'still the operator\'s to set');
+});
+
+test('the oracle jury: Small by default, SA_ORACLE_JURY for every listing, refused as list() refuses it', () => {
+  const base = { SA_ATTESTATION_TRUST: 'dev', SA_CHAIN_ID: '31337', SA_PINNING: 'mock' };
+  const plain = loadConfig(base);
+  assert.deepEqual(plain.oracle.jury, { K: 6, M: 5, N: 4, P: 3, timeout: 900 });
+  assert.equal(plain.oracleJuryFixed, false);
+  const fixed = loadConfig({ ...base, SA_ORACLE_JURY: '12, 9, 7, 5, 900' });
+  assert.deepEqual(fixed.oracle.jury, { K: 12, M: 9, N: 7, P: 5, timeout: 900 });
+  assert.equal(fixed.oracleJuryFixed, true);
+  assert.deepEqual(loadConfig({ ...base, SA_ORACLE_JURY: '1,1,1,1,60' }).oracle.jury, { K: 1, M: 1, N: 1, P: 1, timeout: 60 }, 'N = 1 with P = 1');
+  for (const [raw, why] of [
+    ['6,5,4,3', /five whole numbers/],
+    ['6,5,4,3,-1', /five whole numbers/],
+    ['6,5,4,3,0', /timeout/],
+    ['6,5,4,5,900', /K >= M >= N >= P >= 1/],
+    ['6,7,4,3,900', /K >= M >= N >= P >= 1/],
+    ['50,45,41,3,900', /N is at most 27/],
+    ['6,5,4,1,900', /P is at least 2 unless N is 1/],
+    ['256,5,4,3,900', /K is a whole number/],
+  ]) {
+    assert.throws(() => loadConfig({ ...base, SA_ORACLE_JURY: raw }), (err) => err instanceof ConfigError && why.test(err.message), raw);
   }
 });

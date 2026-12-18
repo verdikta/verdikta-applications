@@ -14,9 +14,12 @@ if (_envLocalResult.error) {
 } else {
   console.log('[boot] local .env loaded', { path: _envLocalPath, keysParsed: Object.keys(_envLocalResult.parsed || {}).length });
 }
-// Load secrets from shared secrets file (overrides local .env)
-const secretsPath = path.join(__dirname, '../../../secrets/.env.secrets');
-const _secretsResult = require('dotenv').config({ path: secretsPath, override: true });
+// Load secrets from shared secrets file (overrides local .env). VERDIKTA_SECRETS_FILE (set by the
+// service, e.g. a test site's unit) points a separate deployment at its own file, so it never runs
+// with production's keys.
+const secretsPath = process.env.VERDIKTA_SECRETS_FILE || path.join(__dirname, '../../../secrets/.env.secrets');
+// Deploy and owner keys in that file (PRIVATE_KEY, PRIVATE_KEY_2) are never loaded: utils/loadSecrets.js.
+const _secretsResult = require('./utils/loadSecrets').loadSecrets(secretsPath, { override: true });
 if (_secretsResult.error) {
   console.warn('[boot] secrets .env.secrets load failed — falling back to defaults (e.g. public RPC). This is the most common cause of sync trouble.', {
     path: secretsPath,
@@ -24,7 +27,7 @@ if (_secretsResult.error) {
     code: _secretsResult.error.code
   });
 } else {
-  console.log('[boot] secrets loaded', { path: secretsPath, keysParsed: Object.keys(_secretsResult.parsed || {}).length });
+  console.log('[boot] secrets loaded', { path: secretsPath, keysParsed: Object.keys(_secretsResult.parsed || {}).length, deployKeysDropped: _secretsResult.dropped });
 }
 // Verify that critical keys ended up in process.env (existence only, no values).
 // If any are missing, log loudly so silent fallbacks (public RPC, no IPFS auth)
@@ -53,7 +56,7 @@ const bountyRoutes = require('./routes/bountyRoutes');
 const submissionRoutes = require('./routes/submissionRoutes');
 const ipfsRoutes = require('./routes/ipfsRoutes');
 const jobRoutes = require('./routes/jobRoutes');
-const { initializeContractService } = require('./utils/contractService');
+const { initializeContractService, getContractService } = require('./utils/contractService');
 const { initializeSyncService } = require('./utils/syncService');
 
 const { initializeArchivalService } = require('./utils/archivalService');
@@ -67,8 +70,12 @@ const classRoutes = require('./routes/classRoutes');
 const templateRoutes = require('./routes/templateRoutes');
 const { initializeVerdiktaService, getVerdiktaService } = require('./utils/verdiktaService');
 const { startHunterLinksService } = require('./utils/hunterLinks');
-const { startScoreSpreadService } = require('./utils/scoreSpread');
+const { startScoreSpreadService, submissionRoundIds } = require('./utils/scoreSpread');
 const jobStorage = require('./utils/jobStorage');
+const { DEFAULT_BODY_MAX_BYTES } = require('./utils/safeZip');
+const { boundFetchFromIPFS } = require('./utils/boundedIpfsFetch');
+const { resolveAggregator, recheckUntilVerified } = require('./utils/aggregatorCheck');
+const { getBotRegistry } = require('./utils/botRegistry');
 const clientIdentification = require('./middleware/clientIdentification');
 
 const app = express();
@@ -87,34 +94,19 @@ const ipfsClient = new IPFSClient({
   // gateway, not one more gateway: 2 sweeps of config.ipfsReadGateways is
   // about the 6 single-gateway attempts this used to allow.
   retryOptions: { retries: 1, factor: 2 },
-  maxFetchMs: 60000
+  // The whole fetch, every gateway and sweep. The routes that wait on one give up after
+  // PIN_TIMEOUT_MS (20 s); at 60 s a fetch nobody was waiting for went on reading for 40 s more.
+  maxFetchMs: Number(process.env.IPFS_FETCH_MAX_MS) || 25000,
+  // Stop reading at the size the server accepts (the client's own default is 64 MiB).
+  maxBytes: DEFAULT_BODY_MAX_BYTES
 }, logger);
 
 // CID-keyed cache for fetchFromIPFS. CIDs are content-addressed, so the bytes
 // at a given CID never change — caching is safe and turns repeat reads (every
 // bounty card click after the first) into in-memory lookups instead of 3–6s
-// public-gateway round trips. Bounded LRU so a long-running server doesn't
-// grow without limit.
-const IPFS_CACHE_MAX = 256;
-const ipfsCache = new Map();
-const _origFetchFromIPFS = ipfsClient.fetchFromIPFS.bind(ipfsClient);
-ipfsClient.fetchFromIPFS = async function fetchFromIPFSCached(cid) {
-  const key = String(cid).trim();
-  if (ipfsCache.has(key)) {
-    // Refresh recency for LRU eviction
-    const buf = ipfsCache.get(key);
-    ipfsCache.delete(key);
-    ipfsCache.set(key, buf);
-    return buf;
-  }
-  const buf = await _origFetchFromIPFS(cid);
-  ipfsCache.set(key, buf);
-  if (ipfsCache.size > IPFS_CACHE_MAX) {
-    const oldest = ipfsCache.keys().next().value;
-    if (oldest !== undefined) ipfsCache.delete(oldest);
-  }
-  return buf;
-};
+// public-gateway round trips. Bounded LRU, a byte cap handed to the client so the
+// download itself stops at it, and one fetch per CID at a time: utils/boundedIpfsFetch.js.
+boundFetchFromIPFS(ipfsClient, { maxBytes: DEFAULT_BODY_MAX_BYTES });
 
 // Make ipfsClient available to routes
 app.locals.ipfsClient = ipfsClient;
@@ -125,7 +117,7 @@ app.locals.archivalService = archivalService;
 
 // Constants
 const UPLOAD_TIMEOUT = 60000; // 60 seconds
-const CID_REGEX = /^Qm[1-9A-HJ-NP-Za-km-z]{44}|b[A-Za-z2-7]{58}|B[A-Z2-7]{58}|z[1-9A-HJ-NP-Za-km-z]{48}|F[0-9A-F]{50}$/i;
+const CID_REGEX = /^(?:Qm[1-9A-HJ-NP-Za-km-z]{44}|b[A-Za-z2-7]{58}|B[A-Z2-7]{58}|z[1-9A-HJ-NP-Za-km-z]{48}|F[0-9A-F]{50})$/i; // grouped: the anchors bind every alternative
 
 // Ensure tmp directory exists
 const TMP_BASE = config.tmpDir || path.join(os.tmpdir(), 'verdikta');
@@ -142,7 +134,7 @@ const initializeTmpDirectory = async () => {
 };
 
 // ============ ADD BLOCKCHAIN SYNC INITIALIZATION ============
-const initializeBlockchainSync = () => {
+const initializeBlockchainSync = async () => {
   if (config.useBlockchainSync) {
     logger.info('🔗 Initializing blockchain sync (read-only)...', {
       network: config.network,
@@ -164,20 +156,45 @@ const initializeBlockchainSync = () => {
         config.bountyEscrowAddress
       );
 
-      // Initialize Verdikta service for analytics
-      if (config.verdiktaAggregatorAddress) {
+      // Initialize Verdikta service for analytics: the escrow's v2 aggregator (one serves every
+      // jury size), unless VERDIKTA_AGGREGATOR_<NETWORK> names it.
+      // A configured address must BE the escrow's (utils/aggregatorCheck.js): one that is not is
+      // logged as a configuration error and the escrow's own is used.
+      const aggregatorCheck = await resolveAggregator({
+        configured: config.verdiktaAggregator,
+        readEscrowAggregator: () => getContractService().getAggregatorAddress(),
+        logger
+      });
+      app.locals.aggregatorCheck = aggregatorCheck;
+      const aggregator = aggregatorCheck.aggregator;
+      if (aggregator) {
         initializeVerdiktaService(
           config.verdiktaRpcUrl,
-          config.verdiktaAggregatorAddress,
+          aggregator,
           config.verdiktaAggregatorDeployBlock
         );
         logger.info('✅ Verdikta analytics service initialized', {
-          aggregatorAddress: config.verdiktaAggregatorAddress,
+          aggregator,
           rpc: config.verdiktaRpcUrl.replace(/\/v3\/.*$/, '/v3/***') // mask Infura key
         });
       } else {
-        logger.info('ℹ️  Verdikta analytics disabled - no aggregator address configured');
+        logger.info('ℹ️  Verdikta analytics disabled - no aggregator address');
       }
+      // The escrow could not be read just now: keep asking until it answers, then use ITS
+      // aggregator (a no-op when the start-up read succeeded).
+      recheckUntilVerified({
+        first: aggregatorCheck,
+        configured: config.verdiktaAggregator,
+        readEscrowAggregator: () => getContractService().getAggregatorAddress(),
+        logger,
+        onResolved: (result, { changed }) => {
+          app.locals.aggregatorCheck = result;
+          if (changed) {
+            initializeVerdiktaService(config.verdiktaRpcUrl, result.aggregator, config.verdiktaAggregatorDeployBlock);
+            logger.warn('Verdikta analytics service re-pointed at the escrow\'s aggregator', { aggregator: result.aggregator });
+          }
+        }
+      });
 
       // Initialize and start sync service
       const syncService = initializeSyncService(config.syncIntervalSeconds / 60);
@@ -213,6 +230,8 @@ app.set('trust proxy', true);
 // Middleware
 app.use(cors());
 app.options('*', cors());
+// Before every route: no JSON response carries a secret (ethers errors embed the RPC URL).
+app.use(require('./utils/redactSecrets').redactJsonResponses);
 // Campaign owns its small JSON parser and sanitized errors before general request logging.
 require('./campaign').install(app, () => require('./campaign/config').loadConfig(), config.rpcUrl, process.env.ZEALY_API_KEY);
 app.use(express.json({ limit: '2mb' }));
@@ -254,12 +273,29 @@ app.use(receiptRoutes);
 app.use(classRoutes);
 
 // Health check endpoint
+// The process answers, so the HTTP status is always 200; `status` says whether the parts that keep
+// rounds moving are working, for a monitor to alert on. Until 2026-12-01 this always said healthy,
+// also with the event sync failing for hours or the round keeper stopped (a keeper outage of 27
+// minutes forfeits the prepay of every round started in it).
 app.get('/health', (req, res) => {
-  res.json({
-    status: 'healthy',
-    timestamp: new Date().toISOString(),
-    version: require('./package.json').version
-  });
+  const body = { status: 'healthy', timestamp: new Date().toISOString(), version: require('./package.json').version };
+  if (process.env.USE_BLOCKCHAIN_SYNC === 'true') {
+    try {
+      const s = require('./utils/syncService').getSyncService().getStatus();
+      const problems = [];
+      if (s.consecutiveErrors >= 3) problems.push(`the event sync has failed ${s.consecutiveErrors} times in a row`);
+      if (s.keeper.enabled && s.keeper.secondsSinceLastPass !== null && s.keeper.secondsSinceLastPass > 120) {
+        problems.push(`the round keeper last completed a pass ${s.keeper.secondsSinceLastPass} s ago`);
+      }
+      if (s.keeper.enabled && s.keeper.lastSendError && Date.now() - Date.parse(s.keeper.lastSendError.at) < 10 * 60_000) {
+        problems.push(`the round keeper could not send ${s.keeper.lastSendError.action}: ${s.keeper.lastSendError.error}`);
+      }
+      body.sync = { consecutiveErrors: s.consecutiveErrors, lastSyncTime: s.lastSyncTime };
+      body.keeper = s.keeper;
+      if (problems.length) { body.status = 'degraded'; body.problems = problems; }
+    } catch { /* the sync service is not started yet */ }
+  }
+  res.json(body);
 });
 
 // --- Temp-directory diagnostics (place ABOVE error handlers and 404) ---
@@ -276,15 +312,21 @@ app.get('/api/diagnostics/tmp', (req, res) => {
     let exists = false;
     try { exists = fs.existsSync(tmpBase); } catch {}
 
+    // The route is public (PUBLIC_PATHS: /api/diagnostics). The directory's path is the server's
+    // filesystem layout (the account and the checkout it runs from): only the operator sees it.
+    const { keyMatches } = require('./utils/adminAuth');
+    const isOperator = keyMatches(req.headers['x-admin-key'], process.env.ADMIN_API_KEY || '');
+
     res.json({
-      tmpBase,
+      ...(isOperator ? { tmpBase } : {}),
       exists,
       // helpful breadcrumbs so you know which source populated it
       resolvedFrom: baseFromLocals ? 'app.locals.tmpBase' : (baseFromEnv ? 'VERDIKTA_TMP_DIR' : 'os.tmpdir()')
     });
   } catch (e) {
-    // Even diagnostics should never crash the request
-    res.status(500).json({ error: 'tmp diagnostics failed', details: e?.message || String(e) });
+    // Even diagnostics should never crash the request (and an error text can carry the path too)
+    logger.warn('[diagnostics/tmp] failed', { msg: e?.message || String(e) });
+    res.status(500).json({ error: 'tmp diagnostics failed' });
   }
 });
 
@@ -314,16 +356,30 @@ app.use((req, res) => {
 const startServer = async () => {
   try {
     await initializeTmpDirectory();
-    
+
+    // Bot API keys are stored as hashes, one registry file per network: bring an older file
+    // (plaintext keys, shared by both networks) to that form. Every issued key keeps working.
+    getBotRegistry().migrate();
+
     // ============ INITIALIZE BLOCKCHAIN SYNC ============
-    const syncService = initializeBlockchainSync();
+    const syncService = await initializeBlockchainSync();
     // ====================================================
 
     // Arbiter score spread per evaluation round (RPC; background, cached on disk)
+    // v2 round ids are per aggregator: every target names the escrow's one aggregator.
+    let spreadAggregator = null;
     startScoreSpreadService(async () => {
       const r = await jobStorage.listJobs({});
-      return (r.jobs || r).flatMap((j) => (j.submissions || [])
-        .map((sub) => ({ aggId: sub.verdiktaAggId, ts: sub.submittedAt })));
+      const jobs = (r.jobs || r).filter((j) => (j.submissions || []).length);
+      if (!spreadAggregator) {
+        try {
+          spreadAggregator = await getContractService().getAggregatorAddress();
+        } catch { /* RPC down: retried next pass */ }
+      }
+      // every round of a submission, re-runs included (sub.aggIds; older records only verdiktaAggId)
+      return jobs.flatMap((j) => (j.submissions || [])
+        .flatMap((sub) => submissionRoundIds(sub)
+          .map((aggId) => ({ jobId: j.jobId, aggId, ts: sub.submittedAt, aggregator: spreadAggregator || undefined }))));
     }, getVerdiktaService);
 
     // Hunter connection analysis (RPC-heavy; runs in the background, results cached on disk)

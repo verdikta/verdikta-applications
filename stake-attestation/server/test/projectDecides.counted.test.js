@@ -9,9 +9,9 @@ import assert from 'node:assert/strict';
 import { ethers } from 'ethers';
 
 import { mergedAbi } from './helpers/chain.js';
-import { fakeBuilder } from './helpers/fixtures.js';
+import { fakeBuilder, testConfig } from './helpers/fixtures.js';
 import { startApi } from './helpers/http.js';
-import { bareListing, chainContext, freshCommit, listing, replay, revealedClaim, judgeAndSettle, settled, siteFor } from './helpers/scenario.js';
+import { bareListing, chainContext, freshCommit, fundListing, listing, replay, revealedClaim, judgeAndSettle, settled, siteFor } from './helpers/scenario.js';
 
 const ids = (list) => list.map((l) => String(l.listingId));
 const RETRY_MAX_MS = 6 * 3600_000; // src/control/index.js: the longest wait after a failed check
@@ -191,6 +191,44 @@ describe('what counts', () => {
       const v = await view(l.artifactHash);
       assert.deepEqual(v.record.listings, [], JSON.stringify(change));
       assert.equal(v.notCounted.listings[0].reason, 'ARCHIVE_MISMATCH');
+    }
+  });
+
+  test('a signed archive listed with oracle settings the site does not set does not count: its maker could pick its own jury', async () => {
+    const site0 = testConfig().oracle;
+    const changes = [
+      { requestedClass: '999' },                                     // a class only the maker's arbiters are in
+      { maxOracleFee: String(BigInt(site0.estimatedBaseCost) + 1n) }, // a ceiling only the maker's arbiters post under
+      { maxFeeBasedScaling: '1000' },                                // a price boost the maker's cheap arbiters alone get
+      { jury: { K: 3, M: 2, N: 2, P: 2, timeout: 900 } },             // a jury no class has
+    ];
+    for (const change of changes) {
+      const l = await listing(ctx, { oracle: { ...site0, ...change } });
+      await settled(site);
+      const v = await view(l.artifactHash);
+      assert.deepEqual(v.record.listings, [], JSON.stringify(change));
+      assert.equal(v.notCounted.listings[0].reason, 'ORACLE_NOT_SITE', JSON.stringify(change));
+      assert.match(v.notCounted.listings[0].detail, /jury settings/);
+      assert.equal(ids((await feed()).listings).includes(String(l.listingId)), false, 'the site offers no commit on it');
+    }
+    // the site's own oracle settings, and a class left out of the juries (set after list, before the opening fund)
+    const filtered = await listing(ctx, { fund: false });
+    await (await ctx.sa.connect(ctx.maker).excludeClasses(filtered.listingId, 128n)).wait();
+    await fundListing(ctx, filtered.listingId);
+    await settled(site);
+    const fv = await view(filtered.artifactHash);
+    assert.deepEqual(fv.record.listings, [], 'excluded classes');
+    assert.equal(fv.notCounted.listings[0].reason, 'ORACLE_NOT_SITE', 'excluded classes');
+    assert.equal(ids((await feed()).listings).includes(String(filtered.listingId)), false, 'the site offers no commit on a listing with excluded classes');
+    // a fee floor other than the site's: the hunter prepays it for every seat, so a maker could price
+    // every claim out of reach and keep a counted listing with a clean badge (review 2026-12-08)
+    for (const minOracleFee of ['1', String(2n ** 80n)]) {
+      const floor = await listing(ctx, { oracle: { ...site0, minOracleFee } });
+      await settled(site);
+      const flv = await view(floor.artifactHash);
+      assert.deepEqual(flv.record.listings, [], `fee floor ${minOracleFee}`);
+      assert.equal(flv.notCounted.listings[0].reason, 'ORACLE_NOT_SITE', `fee floor ${minOracleFee}`);
+      assert.equal(ids((await feed()).listings).includes(String(floor.listingId)), false, 'the site offers no commit on a listing with its own fee floor');
     }
   });
 

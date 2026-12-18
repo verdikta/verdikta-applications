@@ -163,6 +163,30 @@ async function findCommitted(ctx, state, events = COMMITTED) {
   return null;
 }
 
+/** Most claims looked at by findCommittedByState: the ones made since the commit was signed. */
+const STATE_SCAN_MAX = 2000;
+
+/**
+ * A claim of this hunter, listing and these two hashes among those made since the commit was signed
+ * (`claimsBefore`), read from the contract's state `confirmations` blocks deep, or null. A folder from
+ * before `claimsBefore` was recorded has nothing to bound the scan by, and finds nothing here.
+ */
+async function findCommittedByState(ctx, state) {
+  if (state.commitTx?.claimsBefore === undefined) return null;
+  const head = await ctx.rpc(() => ctx.provider.getBlockNumber());
+  const blockTag = Math.max(0, head - Math.max(1, ctx.confirmations ?? 1) + 1);
+  const count = BigInt(await ctx.read('claimCount', [], { blockTag }));
+  const from = BigInt(state.commitTx.claimsBefore) + 1n;
+  if (count < from) return null;
+  if (count - from >= BigInt(STATE_SCAN_MAX)) throw fail('RPC_UNAVAILABLE', 'The commit cannot be told apart from the claims made since it was signed; run again later.');
+  for (let id = from; id <= count; id += 1n) {
+    const c = await ctx.read('getClaim', [id], { blockTag });
+    if (c.hunter.toLowerCase() === state.hunter.toLowerCase() && String(c.listingId) === state.listingId
+      && c.archiveHash === state.archiveSha256 && c.ciphertextSha256 === state.ciphertextSha256) return id;
+  }
+  return null;
+}
+
 async function prepare(ctx, ws, listing, inputs, hunter, listingId, late = false) {
   const startBlock = await ctx.rpc(() => ctx.provider.getBlockNumber());
   ws.keepAside();
@@ -241,6 +265,12 @@ async function finishCommitWait(ctx, ws, state, { receipt, gone }) {
   if (gone) {
     const found = await findCommitted(ctx, state, eventsFor(state.late === true));
     if (found) return adoptLogged(ctx, ws, state, found);
+    // The nonce went, but neither a receipt nor a log says to what. Both come from the node's
+    // indexes, which can lag its state (a load-balanced RPC, a provider's log index): "gone" there
+    // set the folder back to prepared, and the next run paid a second bond and prepay for the same
+    // claim. The claims themselves are state: look among those made since this commit was signed.
+    const byState = await findCommittedByState(ctx, state);
+    if (byState) return adoptClaim(ctx, ws, state, byState);
     const next = { ...state, stage: 'prepared', commitTx: null };
     ws.saveState(next);
     return next;
@@ -326,6 +356,10 @@ async function commitPreflight(ctx, listingId, hunter, late = false, quoted = nu
     if (heldAt === null) throw fail('LATE_CLAIMS_ONLY', `Listing ${listingId}.`);
     throw fail('LISTING_ON_HOLD', `Listing ${listingId}, on hold since ${heldAt} (${new Date(Number(heldAt) * 1000).toISOString()}).`);
   }
+  // Review 2026-11-26 #19: the listing's jury against the aggregator's live limits (the lens's juryProblem);
+  // a late claim is judged by the same jury, so it is checked too.
+  const juryProblem = await ctx.read('juryProblem', [listingId]);
+  if (juryProblem) throw fail('JURY_NOT_RUNNABLE', `Listing ${listingId}: ${juryProblem}.`);
   if (!late && !await ctx.read('isAllowed', [listingId, hunter])) throw fail('NOT_ALLOWED');
   const fee = await ctx.feeCap();
   const balance = await ctx.rpc(() => ctx.provider.getBalance(hunter));
@@ -361,9 +395,10 @@ async function sendCommit(ctx, ws, state, listingId, late = false, quoted = null
     }
     throw err;
   }
-  const rec = await ctx.sign({ data, value: price, gasLimit: (estimate * 5n) / 4n + 10000n });
+  const claimsBefore = String(await ctx.read('claimCount'));   // bounds findCommittedByState's scan
+  const rec = await ctx.sign({ data, value: price, gasLimit: ctx.gasLimitFor(estimate) });
   // The files are private and on disk, and these bytes are saved, before any of it can leave.
-  const next = { ...state, stage: 'commit-signed', commitTx: rec };
+  const next = { ...state, stage: 'commit-signed', commitTx: { ...rec, claimsBefore } };
   ws.saveState(next);
   await ctx.step('commit:signed');
   for (const name of ['archive.zip', 'keys.json', 'ciphertext.age', 'state.json']) ws.measure(name);
@@ -422,7 +457,7 @@ async function disclose(ctx, ws, state, { acceptUnreadPin }) {
     if (err.code === 'CONTRACT_REFUSED' && /disclose window over/.test(err.message)) throw fail('DISCLOSE_WINDOW_OVER');
     throw err;
   });
-  const rec = await ctx.sign({ data, gasLimit: (estimate * 5n) / 4n + 10000n });
+  const rec = await ctx.sign({ data, gasLimit: ctx.gasLimitFor(estimate) });
   current = { ...current, stage: 'disclose-signed', discloseTx: rec };
   ws.saveState(current);
   await ctx.step('disclose:signed');

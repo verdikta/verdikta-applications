@@ -34,6 +34,8 @@ import {
 } from '../utils/statusDisplay';
 import { StatusIcon } from '../components/StatusIcon';
 import { formatUsd, fetchEthUsdPrice } from '../utils/usd';
+import { CREATOR_TRUST, requiresCreatorTrust } from '../../../shared/creatorTrust.js';
+import { JuryTermsBadges } from '../components/JuryTermsNotice';
 import './Home.css';
 
 // ============================================================================
@@ -522,6 +524,9 @@ function Home({ walletState }) {
             <p>
               The escrow contract has no function to cancel or edit a bounty. Payout, criteria,
               jury, pass threshold and deadline are set once, at creation.
+              One kind of bounty is the exception: an open bounty with a creator approval window can be
+              ended by its creator, so it is marked "Trust required" and should be taken only from a
+              creator you trust.
             </p>
           </div>
           <div className="feature">
@@ -530,7 +535,8 @@ function Home({ walletState }) {
             <p>
               Work is graded against the published rubric by a jury of AI models on the Verdikta
               arbiter network. The creator cannot reject work; where a bounty has an approval
-              window, they can only approve early.
+              window, they can only approve early (on an open bounty that includes a submission of
+              their own: see "Trust required").
             </p>
           </div>
           <div className="feature">
@@ -672,9 +678,13 @@ function JobCard({ job, ethPrice, registryClassIds }) {
   const pendingEvaluationCount = (job.submissions || []).filter(
     s => isSubmissionOnChain(s.status) && isSubmissionPending(s.status)
   ).length;
+  // v2 (item 12): a soft fail / no-result round to finalize or close, or a re-run awaited
+  const hasRoundToResolve = (job.submissions || []).some(
+    s => ['SOFT_FAIL_PENDING_FINALIZATION', 'NO_RESULT_PENDING_CLOSE', 'AWAITING_RERUN'].includes(s.status)
+  );
   const hasIncompleteEvaluation = pendingEvaluationCount > 0;
   const hasPendingEvaluation = hasIncompleteEvaluation ||
-    hasAcceptedPendingClaim || hasRejectedPendingFinalization;
+    hasAcceptedPendingClaim || hasRejectedPendingFinalization || hasRoundToResolve;
 
   // How long ago the bounty expired (negative timeRemaining means expired)
   const minutesSinceExpiry = timeRemaining < 0 ? Math.abs(timeRemaining) / 60 : 0;
@@ -739,6 +749,13 @@ function JobCard({ job, ethPrice, registryClassIds }) {
                 Targeted
               </span>
             )}
+            {requiresCreatorTrust(job) && (
+              <span className="badge badge-custom-class" title={CREATOR_TRUST.hunter}>
+                Trust required
+              </span>
+            )}
+            {/* Jury narrowed by the creator / M = K (utils/juryTerms.js), read from the escrow */}
+            <JuryTermsBadges job={job} />
             {registryClassIds && job.classId != null && !registryClassIds.has(Number(job.classId)) && (
               <span
                 className="badge badge-custom-class"
@@ -857,6 +874,13 @@ function JobCard({ job, ethPrice, registryClassIds }) {
             <span>
               Oracle pool: {oracleCheck.eligibleCount}/{oracleCheck.totalInClass} arbiters eligible in class {oracleCheck.classId}
               {' '}({oracleCheck.distinctOwnersEligible} owner{oracleCheck.distinctOwnersEligible === 1 ? '' : 's'})
+              {/* The counts are over the pool the creator's exclusion leaves (server: oracle-check). */}
+              {oracleCheck.juryNarrowed === true && (
+                <span className="oracle-check-after-exclusion">
+                  {' '}after exclusion of class{oracleCheck.excludedClasses?.length === 1 ? '' : 'es'} {(oracleCheck.excludedClasses || []).map(String).join(', ')}
+                  {Number.isFinite(Number(oracleCheck.excludedArbiterCount)) ? ` (${Number(oracleCheck.excludedArbiterCount)} arbiter${Number(oracleCheck.excludedArbiterCount) === 1 ? '' : 's'} left out)` : ''}
+                </span>
+              )}
             </span>
           </div>
           {oracleCheck.warnings?.length > 0 && (

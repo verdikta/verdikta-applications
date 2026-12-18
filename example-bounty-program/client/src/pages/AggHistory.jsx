@@ -1,10 +1,15 @@
 /**
  * Aggregation History Page
- * Shows full arbiter evaluation lifecycle for a given Verdikta aggregation ID
+ * Shows one v2 aggregator round (a Verdikta aggregation ID): its phase and timing
+ * (getRoundInfo), each drawn juror's slot (getSlot: committed, reveal requested, revealed,
+ * counted, quality, late) and the round's events, on the escrow's one aggregator (it serves every
+ * jury size). The round's own jury (K, M, N, P, timeout) comes from getJury. `?aggregator=<address>`
+ * may name the aggregator; it must be the escrow's. Times are measured from the draw (the round's
+ * deadline and T+ run from it).
  */
 
 import { useState, useEffect, useRef } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, Link, useSearchParams } from 'react-router-dom';
 import {
   Activity,
   CheckCircle,
@@ -25,6 +30,8 @@ const networkConfig = config.networks[config.network] || config.networks['base-s
 
 function AggHistory() {
   const { aggId } = useParams();
+  const [searchParams] = useSearchParams();
+  const aggregator = searchParams.get('aggregator');
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -35,7 +42,7 @@ function AggHistory() {
       setLoading(true);
       setError(null);
       try {
-        const result = await apiService.getAggHistory(aggId);
+        const result = await apiService.getAggHistory(aggId, { aggregator });
         setData(result.data);
       } catch (err) {
         setError(err.response?.data?.error || err.message);
@@ -44,7 +51,7 @@ function AggHistory() {
       }
     }
     fetchHistory();
-  }, [aggId]);
+  }, [aggId, aggregator]);
 
   const handleCopy = async (text, key = 'aggId') => {
     try {
@@ -94,7 +101,13 @@ function AggHistory() {
         <div className="not-found">
           <AlertTriangle size={40} />
           <h2>Aggregation Not Found</h2>
-          <p>{data?.message || 'No matching events found for this aggregation ID in the last 50,000 blocks.'}</p>
+          <p>{data?.message || 'No round found for this aggregation ID.'}</p>
+          {data?.aggregator && (
+            <p className="timing-hint">
+              Looked on aggregator {data.aggregator}, the escrow&apos;s. Round ids are sequential per
+              aggregator, so a round of an older aggregator is not found here.
+            </p>
+          )}
           <div className="agg-id-display" style={{ marginTop: '1rem', display: 'inline-block' }}>
             {aggId}
           </div>
@@ -103,12 +116,33 @@ function AggHistory() {
     );
   }
 
-  const { contractParams, aggregationStatus, requestEvent, slots, fulfillment, outcome, analysis } = data;
+  const { contractParams, aggregationStatus, requestEvent, drawEvent, slots, fulfillment, failure, outcome, analysis,
+    money, promotion, windowClosed } = data;
+  const status = aggregationStatus || {};
+  const quality = analysis?.quality || { close: 0, off: 0, far: 0 };
 
   const isCompleted = outcome === 'COMPLETED';
   const isRunning = outcome?.startsWith('RUNNING') || outcome?.startsWith('IN PROCESS');
+  const drawTs = drawEvent?.timestamp ?? null;
   const outcomeClass = isCompleted ? 'completed' : isRunning ? 'running' : 'failed';
   const OutcomeIcon = isCompleted ? CheckCircle : isRunning ? Clock : XCircle;
+
+  const chips = (list, prefix) => list.length > 0 && (
+    <div className="req-actual-oracles">
+      {list.map(s => (
+        <a
+          key={`${prefix}-${s.slot}`}
+          href={`${networkConfig.explorer}/address/${s.oracle}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="oracle-chip"
+        >
+          slot {s.slot}: {s.oracle.slice(0, 6)}...{s.oracle.slice(-4)} <ExternalLink size={10} />
+        </a>
+      ))}
+    </div>
+  );
+  const safeSlots = slots || [];
 
   return (
     <div className="agg-history">
@@ -125,6 +159,19 @@ function AggHistory() {
               {copied === 'aggId' ? 'Copied' : 'Copy'}
             </button>
           </div>
+          {data.aggregator && (
+            <div className="agg-id-display">
+              <span className="agg-id-label">Aggregator:</span>
+              <a
+                href={`${networkConfig.explorer}/address/${data.aggregator}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{ color: 'var(--primary)', textDecoration: 'none' }}
+              >
+                {data.aggregator} <ExternalLink size={10} style={{ verticalAlign: 'middle' }} />
+              </a>
+            </div>
+          )}
         </div>
       </div>
 
@@ -134,137 +181,205 @@ function AggHistory() {
         {outcome}
       </div>
 
+      {/* Round phase */}
+      <div className="analytics-section">
+        <h2><Clock size={20} /> Round</h2>
+        <div className="fulfillment-details">
+          <div className="detail-row">
+            <span className="detail-label">Phase:</span>
+            <span className="detail-value">{status.phaseName || 'unknown'} ({status.phase})</span>
+          </div>
+          <div className="detail-row">
+            <span className="detail-label">Seed sealed:</span>
+            <span className="detail-value">{status.sealed ? 'yes' : 'no'}</span>
+          </div>
+          {(status.phase === 1 || status.phase === 2) && status.drawExpiresAt && (
+            <div className="detail-row">
+              <span className="detail-label">Draw possible until:</span>
+              <span className="detail-value">
+                {formatTime(status.drawExpiresAt)} (1 day after the request; after that the round can only be
+                cancelled, and its prepay goes to the arbiter pool)
+              </span>
+            </div>
+          )}
+          {status.windowEnd && (
+            <div className="detail-row">
+              <span className="detail-label">Commit window ends:</span>
+              <span className="detail-value">{formatTime(status.windowEnd)}</span>
+            </div>
+          )}
+          {status.deadline && (
+            <div className="detail-row">
+              <span className="detail-label">Round deadline:</span>
+              <span className="detail-value">{formatTime(status.deadline)} (runs from the draw)</span>
+            </div>
+          )}
+          {status.closeBlock && (
+            <div className="detail-row">
+              <span className="detail-label">Commit window closed:</span>
+              <span className="detail-value">
+                block {status.closeBlock}
+                {windowClosed?.sinceDraw != null ? ` (${formatOffset(windowClosed.sinceDraw)} after the draw)` : ''}
+              </span>
+            </div>
+          )}
+          {promotion && (
+            <div className="detail-row">
+              <span className="detail-label">Promoted:</span>
+              <span className="detail-value">
+                {promotion.promoted} commits, block {promotion.block}
+                {promotion.timestamp ? ` (${formatTime(promotion.timestamp)}` : ''}
+                {promotion.sinceDraw != null ? `, ${formatOffset(promotion.sinceDraw)} after the draw` : ''}
+                {promotion.timestamp ? ')' : ''}
+                {promotion.promoter ? ` by ${promotion.promoter.slice(0, 6)}...${promotion.promoter.slice(-4)}` : ''}
+              </span>
+            </div>
+          )}
+          <div className="detail-row">
+            <span className="detail-label">Fees:</span>
+            <span className="detail-value">
+              received {formatEthWei(status.receivedWei)} · base fees {formatEthWei(status.baseFeesWei)} ·
+              bonuses {formatEthWei(status.bonusesWei)} · rewards {formatEthWei(status.rewardsWei)} ETH
+            </span>
+          </div>
+          {money?.rewards && (
+            <div className="detail-row">
+              <span className="detail-label">Rewards:</span>
+              <span className="detail-value" title={money.rewards.promoteMethod}>
+                draw {formatEthWei(money.rewards.drawWei)} · promote {formatEthWei(money.rewards.promoteWei)}
+                {' '}(rewards − draw − beacons; promote emits no event) · beacons {formatEthWei(money.rewards.beaconsWei)} ETH
+              </span>
+            </div>
+          )}
+          {money?.beacons && (
+            <div className="detail-row">
+              <span className="detail-label">Beacon stage:</span>
+              <span className="detail-value">
+                {money.beacons.picked != null ? `${money.beacons.picked} beacons polled` : 'started'} ·{' '}
+                {money.beacons.payments.length} paid ({formatEthWei(money.rewards?.beaconsWei)} ETH)
+              </span>
+            </div>
+          )}
+          {money && (money.refunds?.length > 0 || money.cancelled || money.commitPayments?.length > 0) && (
+            <div className="detail-row">
+              <span className="detail-label">Unspent prepay:</span>
+              <span className="detail-value">
+                {money.refunds.map((r, i) => (
+                  <span key={`rf-${i}`}>
+                    {i > 0 && ' · '}
+                    {formatEthWei(r.amountWei)} ETH {r.toPool ? 'to the arbiter pool' : 'refunded to the requester'}
+                  </span>
+                ))}
+                {money.commitPayments?.length > 0 && <>{money.refunds.length > 0 && ' · '}{formatEthWei(money.toCommittersWei)} ETH shared by {money.commitPayments.length} committers (never promoted)</>}
+                {money.cancelled && <>{(money.refunds.length > 0 || money.commitPayments?.length > 0) && ' · '}{formatEthWei(money.cancelled.toPoolWei)} ETH to the arbiter pool (round cancelled)</>}
+              </span>
+            </div>
+          )}
+          {money?.keeperCallReverted && (
+            <div className="detail-row">
+              <span className="detail-label">Settlement:</span>
+              <span className="detail-value">the keeper&apos;s outcome call reverted (SlotSkipped reason 4): scores were not applied</span>
+            </div>
+          )}
+          {drawEvent && (
+            <div className="detail-row">
+              <span className="detail-label">Jury drawn:</span>
+              <span className="detail-value">
+                block {drawEvent.block}
+                {drawEvent.timestamp ? ` (${formatTime(drawEvent.timestamp)})` : ''} by{' '}
+                {drawEvent.drawer ? `${drawEvent.drawer.slice(0, 6)}...${drawEvent.drawer.slice(-4)}` : '?'}
+                {drawEvent.rewardWei ? `, reward ${formatEthWei(drawEvent.rewardWei)} ETH` : ''}
+              </span>
+            </div>
+          )}
+          {money?.poolPayment && (
+            <div className="detail-row">
+              <span className="detail-label">Arbiter pool payout:</span>
+              <span className="detail-value">
+                {formatEthWei(money.poolPayment.amountWei)} ETH to{' '}
+                {money.poolPayment.payee.slice(0, 6)}...{money.poolPayment.payee.slice(-4)} (an eighth of the pool, at
+                this draw, to a random registered arbiter; not from this round&apos;s prepay)
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
       {/* Requirements & Actual */}
       <div className="req-actual-container">
         <div className="analytics-section req-actual-half">
           <h2><Activity size={20} /> Requirements</h2>
           <div className="req-actual-list">
             <div className="req-actual-row">
-              <span className="req-actual-label">Arbiters polled</span>
+              <span className="req-actual-label">Jurors drawn (K)</span>
               <span className="req-actual-value">{contractParams.K}</span>
             </div>
             <div className="req-actual-row">
-              <span className="req-actual-label">Commits needed</span>
+              <span className="req-actual-label" title="The commit window closes at M+ commits, or after T+ (from the draw) with at least M; M of the commits are promoted to reveal">Commits promoted (M)</span>
               <span className="req-actual-value">{contractParams.M}</span>
             </div>
             <div className="req-actual-row">
-              <span className="req-actual-label">Reveals needed</span>
+              <span className="req-actual-label">Reveals counted (N)</span>
               <span className="req-actual-value">{contractParams.N}</span>
             </div>
             <div className="req-actual-row">
-              <span className="req-actual-label">Max scores per reveal</span>
-              <span className="req-actual-value">{contractParams.maxLikelihoodLength}</span>
+              <span className="req-actual-label">Cluster size (P)</span>
+              <span className="req-actual-value">{contractParams.P}</span>
             </div>
+            {contractParams.timeout > 0 && (
+              <div className="req-actual-row">
+                <span className="req-actual-label" title="The round's deadline runs this long from the draw">Round timeout</span>
+                <span className="req-actual-value">{contractParams.timeout}s</span>
+              </div>
+            )}
           </div>
         </div>
 
         <div className="analytics-section req-actual-half">
           <h2><Users size={20} /> Actual</h2>
           <div className="req-actual-list">
-            {/* Polled */}
             <div className="req-actual-row">
-              <span className="req-actual-label">Polled</span>
-              <span className="req-actual-value">{slots ? slots.length : 0} / {contractParams.K}</span>
+              <span className="req-actual-label">Drawn</span>
+              <span className="req-actual-value">{safeSlots.length} / {contractParams.K}</span>
             </div>
-            {slots && slots.length > 0 && (
-              <div className="req-actual-oracles">
-                {slots.map(s => (
-                  <a
-                    key={`p-${s.slot}`}
-                    href={`${networkConfig.explorer}/address/${s.oracle}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="oracle-chip"
-                  >
-                    slot {s.slot}: {s.oracle.slice(0, 6)}...{s.oracle.slice(-4)} <ExternalLink size={10} />
-                  </a>
-                ))}
+            {chips(safeSlots, 'p')}
+            {analysis.skipped > 0 && (
+              <div className="req-actual-detail">
+                Skipped (never dispatched, not paid): slots {analysis.skippedSlotIds.join(', ')}
               </div>
             )}
 
-            {/* Commits */}
             <div className="req-actual-row" style={{ marginTop: '0.75rem' }}>
               <span className="req-actual-label">Commits</span>
               <span className={`req-actual-value ${analysis.committed >= contractParams.M ? 'val-ok' : analysis.committed > 0 ? 'val-warn' : 'val-fail'}`}>
-                {analysis.committed} / {contractParams.K}
+                {analysis.committed} / {contractParams.M}
               </span>
             </div>
-            {slots && (() => {
-              const committers = slots.filter(s => s.committed);
-              return committers.length > 0 && (
-                <div className="req-actual-oracles">
-                  {committers.map(s => (
-                    <a
-                      key={`c-${s.slot}`}
-                      href={`${networkConfig.explorer}/address/${s.oracle}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="oracle-chip"
-                    >
-                      slot {s.slot}: {s.oracle.slice(0, 6)}...{s.oracle.slice(-4)} <ExternalLink size={10} />
-                    </a>
-                  ))}
-                </div>
-              );
-            })()}
+            {chips(safeSlots.filter(s => s.committed), 'c')}
 
-            {/* Selected for reveal */}
             <div className="req-actual-row" style={{ marginTop: '0.75rem' }}>
-              <span className="req-actual-label">Reveal Requested</span>
-              <span className="req-actual-value">
-                {slots ? slots.filter(s => s.revealRequested).length : 0} / {contractParams.M}
-              </span>
+              <span className="req-actual-label">Promoted (reveal requested)</span>
+              <span className="req-actual-value">{analysis.promoted ?? safeSlots.filter(s => s.revealRequested).length}</span>
             </div>
-            {slots && (() => {
-              const selected = slots.filter(s => s.revealRequested);
-              return selected.length > 0 && (
-                <div className="req-actual-oracles">
-                  {selected.map(s => (
-                    <a
-                      key={`s-${s.slot}`}
-                      href={`${networkConfig.explorer}/address/${s.oracle}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="oracle-chip"
-                    >
-                      slot {s.slot}: {s.oracle.slice(0, 6)}...{s.oracle.slice(-4)} <ExternalLink size={10} />
-                    </a>
-                  ))}
-                </div>
-              );
-            })()}
+            {chips(safeSlots.filter(s => s.revealRequested), 's')}
 
-            {/* Reveals */}
             <div className="req-actual-row" style={{ marginTop: '0.75rem' }}>
               <span className="req-actual-label">Reveals</span>
-              <span className={`req-actual-value ${analysis.revealed >= contractParams.N ? 'val-ok' : analysis.revealed > 0 ? 'val-warn' : 'val-fail'}`}>
-                {analysis.revealed} / {contractParams.N}
+              <span className="req-actual-value">{analysis.revealed}</span>
+            </div>
+            {chips(safeSlots.filter(s => s.revealOK), 'r')}
+
+            <div className="req-actual-row" style={{ marginTop: '0.75rem' }}>
+              <span className="req-actual-label">Counted</span>
+              <span className={`req-actual-value ${analysis.counted >= contractParams.N ? 'val-ok' : analysis.counted > 0 ? 'val-warn' : 'val-fail'}`}>
+                {analysis.counted} / {contractParams.N}
               </span>
             </div>
-            {slots && (() => {
-              const revealers = slots.filter(s => s.revealOK);
-              return revealers.length > 0 && (
-                <div className="req-actual-oracles">
-                  {revealers.map(s => (
-                    <a
-                      key={`r-${s.slot}`}
-                      href={`${networkConfig.explorer}/address/${s.oracle}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="oracle-chip"
-                    >
-                      slot {s.slot}: {s.oracle.slice(0, 6)}...{s.oracle.slice(-4)} <ExternalLink size={10} />
-                    </a>
-                  ))}
-                </div>
-              );
-            })()}
 
-            {/* Non-responding */}
             {analysis.nonResponding > 0 && (
               <>
                 <div className="req-actual-row" style={{ marginTop: '0.75rem' }}>
-                  <span className="req-actual-label">Non-responding</span>
+                  <span className="req-actual-label">Dispatched, no commit</span>
                   <span className="req-actual-value val-warn">{analysis.nonResponding}</span>
                 </div>
                 <div className="req-actual-detail">
@@ -272,31 +387,67 @@ function AggHistory() {
                 </div>
               </>
             )}
+            {analysis.promotedNotRevealed?.length > 0 && (
+              <div className="req-actual-detail">
+                Promoted but not revealed: slots {analysis.promotedNotRevealed.join(', ')}
+              </div>
+            )}
 
-            {/* Failures */}
-            {Object.values(analysis.failures).some(v => v > 0) && (
+            {(quality.close + quality.off + quality.far) > 0 && (
               <div className="req-actual-failures" style={{ marginTop: '0.75rem' }}>
-                <span className="req-actual-label" style={{ marginBottom: '0.25rem', display: 'block' }}>Failures</span>
-                {analysis.failures.hashMismatch > 0 && (
-                  <div className="failure-line"><XCircle size={12} className="icon-fail" /> {analysis.failures.hashMismatch} hash mismatch</div>
-                )}
-                {analysis.failures.invalidFormat > 0 && (
-                  <div className="failure-line"><XCircle size={12} className="icon-fail" /> {analysis.failures.invalidFormat} invalid format</div>
-                )}
-                {analysis.failures.tooManyScores > 0 && (
-                  <div className="failure-line"><XCircle size={12} className="icon-fail" /> {analysis.failures.tooManyScores} too many scores</div>
-                )}
-                {analysis.failures.wrongScoreCount > 0 && (
-                  <div className="failure-line"><XCircle size={12} className="icon-fail" /> {analysis.failures.wrongScoreCount} wrong score count</div>
-                )}
-                {analysis.failures.tooFewScores > 0 && (
-                  <div className="failure-line"><XCircle size={12} className="icon-fail" /> {analysis.failures.tooFewScores} too few scores</div>
-                )}
+                <span className="req-actual-label" style={{ marginBottom: '0.25rem', display: 'block' }}>Quality of revealed scores</span>
+                <div className="failure-line"><CheckCircle size={12} className="icon-ok" /> {quality.close} close to the consensus</div>
+                {analysis.late > 0 && <div className="failure-line"><Clock size={12} className="icon-warn" /> {analysis.late} late (after finalization): scored by quality, not counted</div>}
+                {quality.off > 0 && <div className="failure-line"><AlertTriangle size={12} className="icon-warn" /> {quality.off} off</div>}
+                {quality.far > 0 && <div className="failure-line"><XCircle size={12} className="icon-fail" /> {quality.far} far</div>}
               </div>
             )}
           </div>
         </div>
       </div>
+
+      {/* Failure */}
+      {failure && (
+        <div className="analytics-section">
+          <h2><XCircle size={20} /> Failure</h2>
+          <div className="fulfillment-details">
+            <div className="detail-row">
+              <span className="detail-label">Failed in phase:</span>
+              <span className="detail-value">{failure.phaseName || failure.phase}</span>
+            </div>
+            {failure.moneyRule && (
+              <div className="detail-row">
+                <span className="detail-label">Prepay:</span>
+                <span className="detail-value">
+                  {failure.moneyRule}
+                  {money && (money.refunds?.length > 0 || money.commitPayments?.length > 0)
+                    ? ` (here: ${[
+                        BigInt(money.toCommittersWei || 0) > 0n ? `${formatEthWei(money.toCommittersWei)} ETH to the committers` : null,
+                        BigInt(money.toPoolWei || 0) > 0n ? `${formatEthWei(money.toPoolWei)} ETH to the arbiter pool` : null,
+                        BigInt(money.refundedWei || 0) > 0n ? `${formatEthWei(money.refundedWei)} ETH refunded` : null
+                      ].filter(Boolean).join(', ') || 'nothing left'})`
+                    : ''}
+                </span>
+              </div>
+            )}
+            <div className="detail-row">
+              <span className="detail-label">Block:</span>
+              <span className="detail-value">
+                {failure.txHash ? (
+                  <a
+                    href={`${networkConfig.explorer}/tx/${failure.txHash}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    style={{ color: 'var(--primary)', textDecoration: 'none' }}
+                  >
+                    {failure.block} <ExternalLink size={12} style={{ verticalAlign: 'middle' }} />
+                  </a>
+                ) : failure.block}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Request Event */}
       {requestEvent && (
@@ -347,29 +498,30 @@ function AggHistory() {
         </div>
       )}
 
-      {/* Oracle Slots Table */}
-      {slots && slots.length > 0 && (
+      {/* Juror Slots Table */}
+      {safeSlots.length > 0 && (
         <div className="analytics-section">
-          <h2><Users size={20} /> Arbiter Slots ({slots.length})</h2>
+          <h2><Users size={20} /> Juror Slots ({safeSlots.length})</h2>
           <div className="slots-table">
             <table>
               <thead>
                 <tr>
                   <th>Slot</th>
                   <th>Arbiter Addr</th>
-                  <th>Job ID</th>
+                  <th>Key</th>
+                  <th>Fee (ETH)</th>
+                  <th title="Asked to commit (flag 1). A skipped slot was never asked or paid.">Dispatched</th>
                   <th>Commit</th>
                   <th>Reveal Req</th>
                   <th>Reveal OK</th>
-                  <th>Hash Mis</th>
-                  <th>Bad Fmt</th>
-                  <th>Too Many</th>
-                  <th>Wrong Cnt</th>
-                  <th>Too Few</th>
+                  <th>Late</th>
+                  <th>Counted</th>
+                  <th title="Bonus paid (BonusPayment). Unknown when no bonus was paid (zero fees).">Cluster</th>
+                  <th>Quality</th>
                 </tr>
               </thead>
               <tbody>
-                {slots.map(slot => (
+                {safeSlots.map(slot => (
                   <tr key={slot.slot}>
                     <td>{slot.slot}</td>
                     <td className="oracle-cell">
@@ -383,24 +535,30 @@ function AggHistory() {
                         <ExternalLink size={10} />
                       </a>
                     </td>
-                    <td className="oracle-cell" title={slot.jobId || ''}>
-                      {slot.jobId ? (
+                    <td className="oracle-cell" title={slot.key || ''}>
+                      {slot.key ? (
                         <span className="jobid-cell">
-                          {slot.jobId.slice(0, 8)}...{slot.jobId.slice(-4)}
-                          <button className="copy-icon-btn" onClick={() => handleCopy(slot.jobId, `job-${slot.slot}`)}>
-                            {copied === `job-${slot.slot}` ? <CheckCircle size={11} className="icon-ok" /> : <Copy size={11} />}
+                          {slot.key.slice(0, 8)}...{slot.key.slice(-4)}
+                          <button className="copy-icon-btn" onClick={() => handleCopy(slot.key, `key-${slot.slot}`)}>
+                            {copied === `key-${slot.slot}` ? <CheckCircle size={11} className="icon-ok" /> : <Copy size={11} />}
                           </button>
                         </span>
                       ) : '-'}
                     </td>
+                    <td title={slot.skipReasons?.map(r => r.text).join('; ') || ''}>
+                      {slot.skipped
+                        ? <span className="icon-warn">{slot.feeWei ? formatEthWei(slot.feeWei) : '-'} not paid{slot.skipReasons?.length ? ` (${slot.skipReasons.map(r => r.text.split(':')[0]).join('; ')})` : ''}</span>
+                        : (slot.feeWei ? formatEthWei(slot.feeWei) : '-')}
+                      {!slot.skipped && slot.skipReasons?.length > 0 && <div className="timing-hint">{slot.skipReasons.map(r => r.text).join('; ')}</div>}
+                    </td>
+                    <BoolCell value={slot.dispatched} />
                     <BoolCell value={slot.committed} />
                     <BoolCell value={slot.revealRequested} />
                     <BoolCell value={slot.revealOK} />
-                    <BoolCell value={slot.hashMismatch} invert />
-                    <BoolCell value={slot.invalidFormat} invert />
-                    <BoolCell value={slot.tooManyScores} invert />
-                    <BoolCell value={slot.wrongScoreCount} invert />
-                    <BoolCell value={slot.tooFewScores} invert />
+                    <td>{slot.late ? <span className="icon-warn" title="Revealed after the N-th reveal finalized the round: scored by its quality code, not counted">late ({slot.quality || '?'})</span> : <span className="icon-na">-</span>}</td>
+                    <BoolCell value={slot.counted} />
+                    <td>{slot.inCluster == null ? <span className="icon-na" title="No bonus paid: cluster unknown">?</span> : slot.inCluster ? <CheckCircle size={14} className="icon-ok" /> : <span className="icon-na">-</span>}</td>
+                    <td><QualityTag quality={slot.quality} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -409,13 +567,13 @@ function AggHistory() {
         </div>
       )}
 
-      {/* Timing: block numbers + timestamps of each arbiter's lifecycle events */}
-      {slots && slots.length > 0 && slots.some(s => s.timing) && (
+      {/* Timing: block numbers + timestamps of each juror's commit and reveal */}
+      {safeSlots.length > 0 && safeSlots.some(s => s.timing) && (
         <div className="analytics-section">
           <h2><Clock size={20} /> Timing</h2>
           <p className="timing-hint">
-            Block and time of each event per arbiter. The offset (+m:ss) is measured from the request
-            {requestEvent?.timestamp ? ` at ${formatTime(requestEvent.timestamp)}` : ''}.
+            Block and time of each event per juror. The offset (+m:ss) is measured from the draw
+            {drawTs ? ` at ${formatTime(drawTs)}` : ' (not drawn: no offsets)'}: the round deadline and T+ run from it.
           </p>
           <div className="slots-table timing-table">
             <table>
@@ -423,18 +581,13 @@ function AggHistory() {
                 <tr>
                   <th>Slot</th>
                   <th>Arbiter Addr</th>
-                  <th>Job ID</th>
-                  <th>Selected</th>
                   <th>Commit</th>
-                  <th>Reveal Req</th>
                   <th>Reveal</th>
                 </tr>
               </thead>
               <tbody>
-                {slots.map(slot => {
+                {safeSlots.map(slot => {
                   const t = slot.timing || {};
-                  const revealEvt = t.reveal || t.failure;
-                  const revealFailed = !t.reveal && !!t.failure;
                   return (
                     <tr key={`t-${slot.slot}`}>
                       <td>{slot.slot}</td>
@@ -449,27 +602,15 @@ function AggHistory() {
                           <ExternalLink size={10} />
                         </a>
                       </td>
-                      <td className="oracle-cell" title={slot.jobId || ''}>
-                        {slot.jobId ? (
-                          <span className="jobid-cell">
-                            {slot.jobId.slice(0, 8)}...{slot.jobId.slice(-4)}
-                            <button className="copy-icon-btn" onClick={() => handleCopy(slot.jobId, `tjob-${slot.slot}`)}>
-                              {copied === `tjob-${slot.slot}` ? <CheckCircle size={11} className="icon-ok" /> : <Copy size={11} />}
-                            </button>
-                          </span>
-                        ) : '-'}
-                      </td>
-                      <TimingCell evt={t.selected} base={requestEvent?.timestamp} />
-                      <TimingCell evt={t.commit} base={requestEvent?.timestamp} />
-                      <TimingCell evt={t.revealRequest} base={requestEvent?.timestamp} />
-                      <TimingCell evt={revealEvt} base={requestEvent?.timestamp} failed={revealFailed} />
+                      <TimingCell evt={t.commit} base={drawTs} />
+                      <TimingCell evt={t.reveal} base={drawTs} late={slot.late} quality={slot.quality} />
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
-          <TimingScatter slots={slots} requestTimestamp={requestEvent?.timestamp} />
+          <TimingScatter slots={safeSlots} drawTimestamp={drawTs} promoteTimestamp={promotion?.timestamp} />
         </div>
       )}
 
@@ -479,21 +620,26 @@ function AggHistory() {
           <h2><CheckCircle size={20} /> Fulfillment</h2>
           <div className="fulfillment-details">
             <div className="detail-row">
-              <span className="detail-label">Likelihoods:</span>
-              <span className="detail-value">[{fulfillment.likelihoods.join(', ')}]</span>
+              <span className="detail-label">Aggregated scores:</span>
+              <span className="detail-value">[{(fulfillment.aggregated || fulfillment.likelihoods || []).join(', ')}]</span>
             </div>
-            {fulfillment.justificationCID && (
+            {(fulfillment.justifications || fulfillment.justificationCID) && (
               <div className="detail-row">
-                <span className="detail-label">Justification CID:</span>
+                <span className="detail-label">Justifications:</span>
                 <span className="detail-value">
-                  <a
-                    href={`${config.ipfsGateway}/ipfs/${fulfillment.justificationCID}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    style={{ color: 'var(--primary)', textDecoration: 'none' }}
-                  >
-                    {fulfillment.justificationCID} <ExternalLink size={10} style={{ verticalAlign: 'middle' }} />
-                  </a>
+                  {String(fulfillment.justifications || fulfillment.justificationCID).split(',').filter(Boolean).map((cid, i) => (
+                    <span key={`${cid}-${i}`}>
+                      {i > 0 && ', '}
+                      <a
+                        href={`${config.ipfsGateway}/ipfs/${cid.trim()}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ color: 'var(--primary)', textDecoration: 'none' }}
+                      >
+                        {cid.trim()} <ExternalLink size={10} style={{ verticalAlign: 'middle' }} />
+                      </a>
+                    </span>
+                  ))}
                 </span>
               </div>
             )}
@@ -502,7 +648,7 @@ function AggHistory() {
               <span className="detail-value">
                 {fulfillment.block}
                 {fulfillment.timestamp ? ` (${formatTime(fulfillment.timestamp)}` : ''}
-                {fulfillment.timestamp && requestEvent?.timestamp ? `, ${formatOffset(fulfillment.timestamp - requestEvent.timestamp)} after request` : ''}
+                {fulfillment.timestamp && drawTs ? `, ${formatOffset(fulfillment.timestamp - drawTs)} after the draw` : ''}
                 {fulfillment.timestamp ? ')' : ''}
               </span>
             </div>
@@ -525,6 +671,26 @@ function AggHistory() {
 
     </div>
   );
+}
+
+/** Format a wei amount (decimal string) as ETH, trimmed. */
+function formatEthWei(wei) {
+  if (wei == null || wei === '') return '0';
+  try {
+    const n = BigInt(wei);
+    const whole = n / 10n ** 18n;
+    const frac = (n % 10n ** 18n).toString().padStart(18, '0').replace(/0+$/, '').slice(0, 8);
+    return frac ? `${whole}.${frac}` : `${whole}`;
+  } catch {
+    return String(wei);
+  }
+}
+
+/** A slot's reveal quality: close / off / far from the consensus (null before scoring). */
+function QualityTag({ quality }) {
+  if (!quality) return <span className="icon-na">-</span>;
+  const cls = quality === 'close' ? 'icon-ok' : quality === 'off' ? 'icon-warn' : 'icon-fail';
+  return <span className={cls}>{quality}</span>;
 }
 
 /** Format a unix timestamp (seconds) as a local date/time string. */
@@ -550,15 +716,16 @@ function formatOffset(seconds) {
 
 /**
  * Timing cell: block number (linked to the tx), wall-clock time, and offset
- * from the request. `evt` is { block, timestamp, txHash } or null.
+ * from the draw. `evt` is { block, timestamp, txHash } or null. A late reveal (after
+ * finalization) is marked with its quality code: it is scored, not rejected.
  */
-function TimingCell({ evt, base, failed }) {
+function TimingCell({ evt, base, late, quality }) {
   if (!evt || evt.block == null) {
     return <td><span className="icon-na">-</span></td>;
   }
   const offset = (base && evt.timestamp) ? formatOffset(evt.timestamp - base) : null;
   return (
-    <td className={`timing-cell${failed ? ' timing-failed' : ''}`} title={evt.txHash || ''}>
+    <td className={`timing-cell${late ? ' timing-failed' : ''}`} title={evt.txHash || ''}>
       <div className="timing-block">
         {evt.txHash ? (
           <a
@@ -570,7 +737,7 @@ function TimingCell({ evt, base, failed }) {
             #{evt.block} <ExternalLink size={10} />
           </a>
         ) : `#${evt.block}`}
-        {failed && <XCircle size={12} className="icon-fail" title="Reveal rejected" />}
+        {late && <span className="icon-warn" title="Late reveal: scored, not counted"> late ({quality || '?'})</span>}
       </div>
       <div className="timing-time">{evt.timestamp ? formatTime(evt.timestamp) : 'time unavailable'}</div>
       {offset && <div className="timing-offset">{offset}</div>}
@@ -579,15 +746,15 @@ function TimingCell({ evt, base, failed }) {
 }
 
 /**
- * Scatter plot: one row per unique arbiter address (y), time since the request (x).
- * Commits and reveals are separate series; a rejected reveal is drawn hollow.
+ * Scatter plot: one row per unique arbiter address (y), time since the draw (x).
+ * Commits and reveals are separate series; a late reveal (scored, not counted) is drawn hollow.
  */
 const SCATTER_SERIES = {
   commit: { label: 'Commit', color: '#2a78d6' },
   reveal: { label: 'Reveal', color: '#eb6834' }
 };
 
-function TimingScatter({ slots, requestTimestamp }) {
+function TimingScatter({ slots, drawTimestamp, promoteTimestamp }) {
   const [hover, setHover] = useState(null);
   const svgRef = useRef(null);
 
@@ -598,21 +765,20 @@ function TimingScatter({ slots, requestTimestamp }) {
     if (t.commit?.timestamp) {
       points.push({ arbiter: s.oracle, kind: 'commit', slot: s.slot, block: t.commit.block, ts: t.commit.timestamp, rejected: false });
     }
-    const rev = t.reveal || t.failure;
+    const rev = t.reveal;
     if (rev?.timestamp) {
-      points.push({ arbiter: s.oracle, kind: 'reveal', slot: s.slot, block: rev.block, ts: rev.timestamp, rejected: !t.reveal });
+      points.push({ arbiter: s.oracle, kind: 'reveal', slot: s.slot, block: rev.block, ts: rev.timestamp, rejected: Boolean(s.late) });
     }
   }
   if (points.length === 0) return null;
 
-  // Reference lines: when arbiters were selected (commit phase opens) and when
-  // reveals were requested (reveal phase opens). Usually one block each, but
-  // keep every distinct timestamp.
-  const selectedTs = [...new Set(slots.map(s => s.timing?.selected?.timestamp).filter(Boolean))];
-  const revealReqTs = [...new Set(slots.map(s => s.timing?.revealRequest?.timestamp).filter(Boolean))];
+  // Reference lines: the draw (the commit phase opens) and the promotion (CommitPhaseComplete:
+  // the reveal requests go out).
+  const selectedTs = drawTimestamp ? [drawTimestamp] : [];
+  const revealReqTs = promoteTimestamp ? [promoteTimestamp] : [];
 
-  // Time base: the request, else the earliest event
-  const base = requestTimestamp || Math.min(...points.map(p => p.ts), ...selectedTs);
+  // Time base: the draw, else the earliest event
+  const base = drawTimestamp || Math.min(...points.map(p => p.ts));
   for (const p of points) p.x = p.ts - base;
 
   // Group points that land on exactly the same spot (same arbiter, same
@@ -695,9 +861,10 @@ function TimingScatter({ slots, requestTimestamp }) {
       return;
     }
     // No dot nearby: fall back to the reference lines (within the plot rows).
+    // (Reveal requested = the promotion.)
     if (py >= margin.top && py <= margin.top + plotH) {
       const lines = [
-        ...selectedTs.map(t => ({ kind: 'commit', label: 'Arbiters selected', ts: t })),
+        ...selectedTs.map(t => ({ kind: 'commit', label: 'Jury drawn', ts: t })),
         ...revealReqTs.map(t => ({ kind: 'reveal', label: 'Reveal requested', ts: t }))
       ];
       let bestLine = null;
@@ -729,13 +896,13 @@ function TimingScatter({ slots, requestTimestamp }) {
         {points.some(p => p.rejected) && (
           <span className="scatter-legend-item">
             <span className="scatter-swatch hollow" style={{ borderColor: SCATTER_SERIES.reveal.color }} />
-            Reveal (rejected)
+            Reveal (late)
           </span>
         )}
         {selectedTs.length > 0 && (
           <span className="scatter-legend-item">
             <span className="scatter-linekey vertical" style={{ background: SCATTER_SERIES.commit.color }} />
-            Selected
+            Jury drawn
           </span>
         )}
         {revealReqTs.length > 0 && (
@@ -782,7 +949,7 @@ function TimingScatter({ slots, requestTimestamp }) {
             </g>
           ))}
           <text x={margin.left + plotW / 2} y={height - 4} className="scatter-xtitle" textAnchor="middle">
-            time since request
+            time since the draw
           </text>
           {/* Reference lines: selection (commit phase opens) and reveal requests */}
           {selectedTs.map(t => (
@@ -870,7 +1037,7 @@ function TimingScatter({ slots, requestTimestamp }) {
                 {hover.g.items.map((p, i) => (
                   <div key={i} className="scatter-tooltip-row">
                     <span className="scatter-linekey" style={{ background: SCATTER_SERIES[p.kind].color }} />
-                    {SCATTER_SERIES[p.kind].label}{p.rejected ? ' (rejected)' : ''} · slot {p.slot} · block #{p.block}
+                    {SCATTER_SERIES[p.kind].label}{p.rejected ? ' (late)' : ''} · slot {p.slot} · block #{p.block}
                   </div>
                 ))}
                 <div className="scatter-tooltip-row">{formatTime(hover.g.ts)} · {short(hover.g.arbiter)}</div>
@@ -885,7 +1052,7 @@ function TimingScatter({ slots, requestTimestamp }) {
 
 /** Pick a tick step (seconds) that yields roughly 4-8 ticks. */
 function niceTickStep(maxSeconds) {
-  const steps = [10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+  const steps = [10, 15, 30, 60, 120, 900, 600, 900, 1800, 3600];
   for (const st of steps) {
     if (maxSeconds / st <= 8) return st;
   }
@@ -895,7 +1062,7 @@ function niceTickStep(maxSeconds) {
 /**
  * Boolean cell for the slots table
  * For positive events (commit, reveal): green check = true, gray dash = false
- * For failure events (invert=true): red X = true, gray dash = false
+ * For bad events (invert=true, e.g. a late reveal): red X = true, gray dash = false
  */
 function BoolCell({ value, invert }) {
   if (!value) {

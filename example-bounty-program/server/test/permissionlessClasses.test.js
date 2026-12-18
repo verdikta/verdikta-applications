@@ -188,24 +188,43 @@ describe('checkClassCoverage()', () => {
     expect(r.coverage).toMatchObject({ checked: true, eligibleCount: 0 });
   });
 
-  it('refuses with a fee fix when every active arbiter is priced out', async () => {
-    mockEligibility.mockResolvedValue(pool({ eligible: 0, total: 4, active: 4, pricedOut: 4 }));
-    expect((await checkClassCoverage(717, settings)).refusal).toMatch(/charge more than this bounty's max oracle fee.*Raise oracleMaxOracleFee/);
+  it('refuses with a fee fix when the fee ceiling prices out every selectable arbiter', async () => {
+    mockEligibility.mockResolvedValue(pool({ eligible: 0, total: 8, active: 8, pricedOut: 8 }));
+    expect((await checkClassCoverage(717, settings)).refusal).toMatch(/All 8 selectable arbiter\(s\) in class 717 charge more than this bounty's max oracle fee.*Raise oracleMaxOracleFee/);
   });
 
   it('refuses when registered arbiters are inactive or blocked', async () => {
     mockEligibility.mockResolvedValue(pool({ eligible: 0, total: 3, active: 0 }));
-    expect((await checkClassCoverage(717, settings)).refusal).toMatch(/None of the 3 arbiter\(s\) registered for class 717 is currently active/);
+    expect((await checkClassCoverage(717, settings)).refusal).toMatch(/None of the 3 arbiter\(s\) registered for class 717 is currently selectable/);
   });
 
-  it('warns on thin coverage, a single operator, and creator-operated arbiters', async () => {
-    mockEligibility.mockResolvedValue(pool({ eligible: 3, owners: [CREATOR] }));
+  it('v2: below K distinct eligible arbiters is a warning, not a refusal (the keeper repeats arbiters; the count moves)', async () => {
+    mockEligibility.mockResolvedValue(pool({ eligible: 2, total: 8, active: 8, pricedOut: 6, toPoll: 6 }));
+    const r = await checkClassCoverage(717, settings);
+    expect(r.refusal).toBeNull();
+    expect(r.warnings.join('\n')).toMatch(/Only 2 eligible arbiter\(s\) in class 717, and this jury draws 6: .*repeats arbiters to fill its 6 slots/);
+    expect(r.warnings.join('\n')).not.toMatch(/No active oracles available|duplicate/);
+    expect(r.coverage).toMatchObject({ eligibleCount: 2, juryDrawSize: 6 });
+    mockEligibility.mockResolvedValue(pool({ eligible: 6, toPoll: 6, owners: [OPERATOR_OWNER, '0x' + '33'.repeat(20)] }));
+    const ok = await checkClassCoverage(717, settings);
+    expect(ok.refusal).toBeNull();
+    expect(ok.warnings.join('\n')).not.toMatch(/this jury draws/);
+  });
+
+  it('v2: a beacon bounty whose beacon quorum cannot be met is a warning', async () => {
+    mockEligibility.mockResolvedValue({ ...pool({ eligible: 8, active: 8 }), beaconQuorum: 10, beaconsServable: false });
+    const r = await checkClassCoverage(717, settings);
+    expect(r.refusal).toBeNull();
+    expect(r.warnings.join('\n')).toMatch(/beacon stage needs 10 selectable.*no fee cap/);
+  });
+
+  it('warns on a single operator and creator-operated arbiters', async () => {
+    mockEligibility.mockResolvedValue(pool({ eligible: 6, owners: [CREATOR] }));
     const r = await checkClassCoverage(717, settings, { creator: CREATOR.toUpperCase().replace('0X', '0x') });
     expect(r.refusal).toBeNull();
-    expect(r.coverage).toMatchObject({ eligibleCount: 3, distinctOwnersEligible: 1, creatorOperatedCount: 3 });
-    expect(r.warnings.join('\n')).toMatch(/Only 3 eligible arbiter/);
+    expect(r.coverage).toMatchObject({ eligibleCount: 6, distinctOwnersEligible: 1, creatorOperatedCount: 6 });
     expect(r.warnings.join('\n')).toMatch(/belong to one operator/);
-    expect(r.warnings.join('\n')).toMatch(/creator's address operates 3 of the 3/);
+    expect(r.warnings.join('\n')).toMatch(/creator's address operates 6 of the 6/);
   });
 
   it('has no coverage warnings for a healthy multi-operator class', async () => {
@@ -240,7 +259,29 @@ describe('POST /jobs/create', () => {
     // the encoded createBounty carries the unlisted class
     const { Interface } = require('ethers');
     const abi = require('../../../skills/verdikta-bounties-onboarding/scripts/bounty-escrow.abi.json');
-    expect(new Interface(abi).decodeFunctionData('createBounty', res.body.onChain.transaction.data)[0].requestedClass).toBe(717n);
+    const decoded = new Interface(abi).decodeFunctionData('createBounty', res.body.onChain.transaction.data)[0];
+    expect(decoded.requestedClass).toBe(717n);
+    // the bounty carries the class preset's jury (item 15), and coverage is checked against its K
+    expect(decoded.jury.toObject()).toEqual({ K: 6n, M: 5n, N: 4n, P: 3n, timeout: 900n });
+    expect(mockEligibility).toHaveBeenCalledWith(717, expect.anything(), expect.objectContaining({ jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 } }));
+  });
+
+  it('takes the creator\'s jury override over the preset, and refuses a jury the escrow would', async () => {
+    const res = await request(app).post('/jobs/create').send(body({ bountyClass: 'small', jury: { K: 7, M: 6 } }));
+    expect(res.status).toBe(200);
+    const { Interface } = require('ethers');
+    const abi = require('../../../skills/verdikta-bounties-onboarding/scripts/bounty-escrow.abi.json');
+    const decoded = new Interface(abi).decodeFunctionData('createBounty', res.body.onChain.transaction.data)[0];
+    expect(decoded.jury.toObject()).toEqual({ K: 7n, M: 6n, N: 4n, P: 3n, timeout: 900n });
+    const bad = await request(app).post('/jobs/create').send(body({ bountyClass: 'small', jury: { M: 7 } }));
+    expect(bad.status).toBe(400);
+    expect(bad.body.details).toMatch(/bad jury/);
+    const index = await request(app).post('/jobs/create').send(body({ bountyClass: 'small', jury: 1 }));
+    expect(index.status).toBe(400);
+    expect(index.body.details).toMatch(/aggregator index is no longer used/);
+    const quota = await request(app).post('/jobs/create').send(body({ bountyClass: 'small', quota: 5 }));
+    expect(quota.status).toBe(400);
+    expect(quota.body.details).toMatch(/exceeds the jury's N \(4\)/);
   });
 
   it('refuses a class no arbiter can serve, before pinning or storing anything', async () => {
@@ -331,7 +372,7 @@ describe('class endpoints', () => {
     const res = await request(app).get('/api/classes/717/coverage');
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ classId: 717, listed: false, className: 'Custom class 717', servable: true, coverage: { eligibleCount: 10 } });
-    expect(mockEligibility).toHaveBeenCalledWith(717, expect.objectContaining({ maxOracleFee: '20000000000000' }));
+    expect(mockEligibility).toHaveBeenCalledWith(717, expect.objectContaining({ maxOracleFee: '20000000000000' }), expect.anything());
   });
 
   it('honours ?maxOracleFee and reports an unservable class', async () => {
@@ -339,7 +380,7 @@ describe('class endpoints', () => {
     const res = await request(app).get('/api/classes/4242/coverage?maxOracleFee=0.0001');
     expect(res.body).toMatchObject({ servable: false });
     expect(res.body.refusal).toMatch(/No arbiters are registered/);
-    expect(mockEligibility).toHaveBeenCalledWith(4242, expect.objectContaining({ maxOracleFee: '100000000000000' }));
+    expect(mockEligibility).toHaveBeenCalledWith(4242, expect.objectContaining({ maxOracleFee: '100000000000000' }), expect.anything());
   });
 
   it('returns servable:null when coverage cannot be checked', async () => {

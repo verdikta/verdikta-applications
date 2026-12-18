@@ -16,7 +16,7 @@
  * behavior they had before deriving.
  */
 
-const AdmZip = require('adm-zip');
+const { readEntryText, openZip, assertNotKnownBadZip } = require('./safeZip');
 const logger = require('./logger');
 
 /**
@@ -29,14 +29,15 @@ const logger = require('./logger');
 async function packageRubricHash(ipfsClient, evaluationCid) {
   if (!ipfsClient || !evaluationCid) return null;
   try {
+    assertNotKnownBadZip(evaluationCid);
     const archiveBuffer = await ipfsClient.fetchFromIPFS(evaluationCid);
-    const zip = new AdmZip(archiveBuffer);
+    const zip = openZip(archiveBuffer, { cid: evaluationCid });
     const entries = zip.getEntries();
     const manifestEntry = entries.find(
       (e) => e.entryName === 'manifest.json' || e.entryName.endsWith('/manifest.json')
     );
     if (!manifestEntry) return null;
-    const manifest = JSON.parse(zip.readAsText(manifestEntry));
+    const manifest = JSON.parse(readEntryText(manifestEntry));
     const gradingRubricRef = manifest.additional?.find((a) => a.name === 'gradingRubric');
     return gradingRubricRef?.hash || null;
   } catch (err) {

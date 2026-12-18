@@ -934,9 +934,9 @@ test('bounty 400: claims reveal in commit order, and the document says how to se
   const byName = new Map(callers);
   assert.match(byName.get('settle'), /emit StakeAttestation\.Settled\(claimId,/);
   assert.match(byName.get('expire'), /emit StakeAttestation\.Expired\(claimId,/);
-  // an abandoned claim ahead: anyone may expire it, the keeper only where that is turned on, and the tool has no verb
-  assert.match(flat, /A claim ahead of yours that its hunter abandons leaves the queue only when someone calls `expire\(claimId\)` on it, once its own deadline has passed \(steps 3, 5 and 6\): anyone may, the site's keeper does not unless its operator has turned that on, and `verdikta-attest` has no command for it\./);
-  assert.match(read('server', 'src', 'config.js'), /expire: onOff\(env, 'SA_KEEPER_EXPIRE', false\),/, 'the keeper expires claims only when set to');
+  // an abandoned claim ahead: anyone may expire it, the keeper does unless that is turned off, and the tool has no verb
+  assert.match(flat, /A claim ahead of yours that its hunter abandons leaves the queue only when someone calls `expire\(claimId\)` on it, once its own deadline has passed \(steps 3, 5 and 6\): anyone may, the site's keeper does unless its operator has turned that off, and `verdikta-attest` has no command for it\./);
+  assert.match(read('server', 'src', 'config.js'), /expire: onOff\(env, 'SA_KEEPER_EXPIRE', true\),/, 'the keeper expires claims unless set not to');
   assert.ok(!commands().includes('expire'), 'the tool has no expire command');
   assert.match(toolSrc('status.js'), /If that claim is abandoned, it leaves the queue only when someone calls expire on it after its own deadline: anyone may, and this tool has no command for it\./);
   // --json writes every bigint as a string of digits, so a deadline not yet set is "0", which is not falsy
@@ -1448,7 +1448,7 @@ test('node P41: a listing on hold is what the contract, the site and the tool ma
   assert.match(/function commit\(uint256 listingId[\s\S]*?\n {4}\}/.exec(host)[0], /require\(acceptsCommits\(listingId\), "not accepting commits"\);/, 'a commit mined on a listing on hold reverts');
   assert.match(commit, /if \(receipt\.status !== 1\) \{\s*const hash = state\.commitTx\.hash;\s*const next = \{ \.\.\.state, stage: 'prepared', commitTx: null \};\s*ws\.saveState\(next\);\s*throw fail\('COMMIT_REVERTED', /, 'and the tool says so, with the folder prepared again');
   assert.match(ERROR_TEXTS.COMMIT_REVERTED, /so no claim exists and nothing was pinned/);
-  assert.match(commit, /if \(gone\) \{\s*const found = await findCommitted\(ctx, state, eventsFor\(state\.late === true\)\);\s*if \(found\) return adoptLogged\(ctx, ws, state, found\);\s*const next = \{ \.\.\.state, stage: 'prepared', commitTx: null \};/, 'so does one whose nonce went to another transaction: prepared again, nothing signed');
+  assert.match(commit, /if \(gone\) \{\s*const found = await findCommitted\(ctx, state, eventsFor\(state\.late === true\)\);\s*if \(found\) return adoptLogged\(ctx, ws, state, found\);[\s\S]*?const byState = await findCommittedByState\(ctx, state\);\s*if \(byState\) return adoptClaim\(ctx, ws, state, byState\);\s*const next = \{ \.\.\.state, stage: 'prepared', commitTx: null \};/, 'so does one whose nonce went to another transaction, once the claims made since it was signed show none (beacon): prepared again, nothing signed');
   // the exit codes: exit 1's line names it
   const exits = text.slice(text.indexOf('\nExit codes:\n') + 1).split('\n\n')[0];
   assert.match(exits, /\n {2}1 {2}[^\n]+\n {5}LISTING_ON_HOLD: `commit` on a listing its maker holds; nothing was sent, and section 3,\n {5}step 1, says what is left to do\n {2}2 {2}/);
@@ -1484,4 +1484,37 @@ test('node P41: the command lines agents.txt had are as they were, node P43\'s a
   assert.deepEqual(casts.filter((l) => /heldAt/.test(l)), ['cast call "$VERDIKTA_CONTRACT" "heldAt(uint256)(uint64)" <listingId> --rpc-url https://sepolia.base.org']);
   assert.equal(casts.length, 7, 'the six the guide had, and the hold\'s');
   assert.equal(lines(text).filter((l) => /^ {4,}verdikta-attest /.test(l)).length, 10, 'and the tool\'s command lines are the ten it had');
+});
+
+// ------------------------------------------------------------------------------------- review 2026-12-09, M17
+
+// agents.txt told an agent to clone a maker's repository, build it and run it "with the listing's commands", in the
+// same document that has the agent hold a wallet key. A maker's repository is a stranger's code. The document now
+// says where it may run, where the repository's name may come from, and quotes what an agent pastes into a shell.
+test('review 2026-12-09 M17: a maker\'s repository is built and run only in the sandbox, taken only from a counted listing, its placeholders quoted', () => {
+  const text = agents();
+  const section = text.slice(text.indexOf('## 6. The claim folder'), text.indexOf('## 7. Pinning and the wallet'));
+  const flat = section.replace(/\s+/g, ' ');
+  // the instruction that was there is gone, here and anywhere else
+  assert.doesNotMatch(text, /then build and run it with/);
+  assert.doesNotMatch(text.replace(/\s+/g, ' '), /build and run it with the listing's commands/);
+  // where it may run, and where it may not
+  assert.match(flat, /Never build it, run its tests or run the listing's `commands` in your own shell, in the shell that holds VERDIKTA_WALLET_KEY or VERDIKTA_PIN_TOKEN, or anywhere on the machine itself\./);
+  assert.match(flat, /only in the code-runner, which `verdikta-attest check` does for you \(section 8\), or in a container of your own with its network turned off, with nothing mounted but a copy of the clone \(not your home directory, not the claim folder, no key or token file\) and with none of your environment variables/);
+  // where the repository's name comes from
+  assert.match(flat, /only from the feed entry of a listing in `listings` of \/api\/feed \(section 2\): the listings the site counts\. Never from `notCounted`/);
+  assert.match(flat, /check that the repository is https:\/\/<host>\/<owner>\/<name> and nothing more, and the commit 40 hex characters/);
+  // every placeholder on a command line of the section is quoted
+  for (const line of section.split('\n').filter((l) => /^ {4}git /.test(l))) {
+    for (const m of line.matchAll(/<[^>]+>/g)) {
+      assert.equal(line[m.index - 1], '"', `${line.trim()}: ${m[0]} is not quoted`);
+      assert.equal(line[m.index + m[0].length], '"', `${line.trim()}: ${m[0]} is not quoted`);
+    }
+  }
+  assert.ok(section.includes('    git clone -c core.autocrlf=false "<artifact.repo>" work && cd work && git checkout "<artifact.baseCommit>"\n'));
+  // no line in the document runs the listing's build or test on the host: forge appears only as the name of a
+  // framework, a command the listing states, or inside the sandbox's description
+  for (const line of text.split('\n')) assert.doesNotMatch(line, /^ {4}(forge|npm (test|run)|make|\.\/)/, line);
+  // and what a hunter needs no longer says the proof is run on the machine
+  assert.doesNotMatch(text, /to write and run the proof/);
 });

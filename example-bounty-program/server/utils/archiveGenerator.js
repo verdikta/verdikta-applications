@@ -6,6 +6,7 @@
 const fs = require('fs').promises;
 const path = require('path');
 const AdmZip = require('adm-zip');
+const { openZip, readEntry, readEntryText } = require('./safeZip');
 const logger = require('./logger');
 
 /**
@@ -43,7 +44,54 @@ const WEIGHTED_FUND_RULE = [
  * @param {Array}  [params.forbiddenContent] - Forbidden content list from the rubric
  * @returns {string} The query text
  */
-function buildEvaluationQuery({ workProductType, jobTitle, jobDescription, rubricCriteria, forbiddenContent }) {
+function buildEvaluationQuery({ workProductType, jobTitle, jobDescription, rubricCriteria, forbiddenContent, outcomes = 2 }) {
+  const text = buildTwoOutcomeQuery({ workProductType, jobTitle, jobDescription, rubricCriteria, forbiddenContent });
+  return Number(outcomes) === 1 ? toOneOutcomeQuery(text) : text;
+}
+
+/**
+ * The one-number form of an evaluation query (a bounty with outcomes = 1, the Jumbo class): the same
+ * protocol, asking for the FUND score alone. Every mention of DONT_FUND in the fixed protocol text
+ * is rewritten or removed; it throws if one is left in that text, so the two forms cannot drift apart
+ * unnoticed (the creator's own title, description and criteria may say what they like).
+ */
+function toOneOutcomeQuery(text) {
+  const out = text
+    .replace(/Provide scores for two outcomes:\n- DONT_FUND: The work product should NOT receive payment\n- FUND: The work product SHOULD receive payment/g,
+      'Provide ONE number, FUND: how fully the work product SHOULD receive payment. The rules below work FUND out on a 0-100 scale (0 = it should not, 100 = it fully should); the score you REPORT is FUND x 10,000, an integer from 0 to 1,000,000 (see THE SCORE YOU REPORT below). Give no other outcome.')
+    .replace(/DONT_FUND\s*=\s*100,\s*FUND\s*=\s*0/g, 'FUND = 0')
+    .replace(/FUND\s*=\s*100,\s*DONT_FUND\s*=\s*0/g, 'FUND = 100')
+    .replace(/^[ \t]*Set DONT_FUND = 100 - FUND\.\n/gm, '')
+    .replace(/FINAL SCORES: DONT_FUND=XX(\.X)?, FUND=(XX(?:\.X)?)/g, 'FINAL SCORE: FUND=$2, reported score = FUND x 10,000');
+  // The answer's scale. An arbiter takes a one-number score as given, from 0 to 1,000,000, and never
+  // rescales it ("what 0 and 1,000,000 mean is stated in the request"), and the escrow compares it to
+  // threshold x 10,000. Until 2026-12-01 this text asked only for the 0-100 FUND, so a model that
+  // followed it answered 72 for 72%, which the escrow read as 0.0072%: every submission hard-failed.
+  const tail = 'The submitted work product will be provided in the next section.';
+  if (!out.endsWith(tail)) throw new Error('one-number query: the template no longer ends as expected');
+  return out.slice(0, -tail.length) + ONE_NUMBER_SCALE + '\n\n' + tail;
+}
+
+const ONE_NUMBER_SCALE = `=== THE SCORE YOU REPORT ===
+
+Your answer is ONE integer from 0 to 1,000,000. It is FUND, worked out on the 0-100 scale as described above, multiplied by 10,000:
+  0 means FUND = 0 (the work product should not receive payment); 1,000,000 means FUND = 100 (it fully should).
+  For example FUND = 72.4 is reported as 724000, FUND = 100 as 1000000, and FUND = 0 as 0.
+Do NOT report the 0-100 number itself: a reported 72 means 0.0072 out of 100, not 72 out of 100.`;
+
+/** Whether the fixed protocol text of a one-number query still names DONT_FUND (a builder bug). */
+function oneOutcomeTemplateIsClean() {
+  const probe = { workProductType: 'W', jobTitle: 'T', jobDescription: 'D', outcomes: 1 };
+  const variants = [
+    undefined,
+    [{ id: 'a', must: true, instructions: 'x' }],
+    [{ id: 'b', must: false, weight: 1, instructions: 'y' }],
+    [{ id: 'a', must: true, instructions: 'x' }, { id: 'b', must: false, weight: 1, instructions: 'y' }],
+  ];
+  return variants.every((rubricCriteria) => !/DONT_FUND/.test(buildEvaluationQuery({ ...probe, rubricCriteria, forbiddenContent: ['z'] })));
+}
+
+function buildTwoOutcomeQuery({ workProductType, jobTitle, jobDescription, rubricCriteria, forbiddenContent }) {
   const mustPass = (rubricCriteria || []).filter(c => c.must === true);
   const weighted = (rubricCriteria || []).filter(c => !c.must);
   const hasMustPass = mustPass.length > 0;
@@ -220,7 +268,9 @@ The submitted work product will be provided in the next section.`;
  * createEvaluationCIDArchive writes them; utils/wagerPackage.js rebuilds them to verify a wager
  * bounty's package, so the builder and the verifier cannot drift apart.
  */
-function evaluationPackageFiles({ rubricCid, jobTitle, jobDescription, workProductType = 'Work Product', juryNodes = [], iterations = 1, rubricCriteria, forbiddenContent }) {
+function evaluationPackageFiles({ rubricCid, jobTitle, jobDescription, workProductType = 'Work Product', juryNodes = [], iterations = 1, rubricCriteria, forbiddenContent, outcomes = 2 }) {
+  if (Number(outcomes) !== 1 && Number(outcomes) !== 2) throw new Error('outcomes must be 1 or 2');
+  const one = Number(outcomes) === 1;
   // Create manifest.json
   // NOTE: bCIDs contains DESCRIPTIONS of what each bCID represents.
   // The actual bCID values (e.g., hunter's work archive CID) are passed 
@@ -232,7 +282,7 @@ function evaluationPackageFiles({ rubricCid, jobTitle, jobDescription, workProdu
       filename: 'primary_query.json'
     },
     juryParameters: {
-      NUMBER_OF_OUTCOMES: 2,
+      NUMBER_OF_OUTCOMES: one ? 1 : 2,
       AI_NODES: juryNodes.map(node => ({
         AI_MODEL: node.model,
         AI_PROVIDER: node.provider,
@@ -260,13 +310,16 @@ function evaluationPackageFiles({ rubricCid, jobTitle, jobDescription, workProdu
     jobTitle,
     jobDescription,
     rubricCriteria,
-    forbiddenContent
+    forbiddenContent,
+    outcomes
   });
 
+  // What the bounty's `outcomes` (BountyEscrow.createBounty) must equal: the escrow reads a result of
+  // any other length as no result.
   const primaryQuery = {
     query: queryText,
     references: ['gradingRubric'],
-    outcomes: ['DONT_FUND', 'FUND']
+    outcomes: one ? ['FUND'] : ['DONT_FUND', 'FUND']
   };
 
   return { manifest, primaryQuery };
@@ -305,7 +358,8 @@ async function createEvaluationCIDArchive(options) {
     juryNodes = [],
     iterations = 1,
     rubricCriteria,
-    forbiddenContent
+    forbiddenContent,
+    outcomes = 2
   } = options;
 
   try {
@@ -326,7 +380,7 @@ async function createEvaluationCIDArchive(options) {
     await fs.mkdir(archiveDir, { recursive: true });
 
     const { manifest, primaryQuery } = evaluationPackageFiles({
-      rubricCid, jobTitle, jobDescription, workProductType, juryNodes, iterations, rubricCriteria, forbiddenContent
+      rubricCid, jobTitle, jobDescription, workProductType, juryNodes, iterations, rubricCriteria, forbiddenContent, outcomes
     });
 
     // Write files to archive directory
@@ -498,18 +552,19 @@ async function updatePrimaryArchiveWithHunterCID(primaryArchivePath, hunterSubmi
     const updateDir = path.join(tmpDir, `update-${Date.now()}`);
     await fs.mkdir(updateDir, { recursive: true });
 
-    // Extract existing archive
-    const zip = new AdmZip(primaryArchivePath);
-    zip.extractAllTo(updateDir, true);
+    // Read the two files this needs out of the existing archive. Never extractAllTo(): it writes
+    // every entry the archive names (as many and as large as it declares) to disk.
+    const zip = openZip(await fs.readFile(primaryArchivePath));
+    const manifestEntry = zip.getEntry('manifest.json');
+    const queryEntry = zip.getEntry('primary_query.json');
+    if (!manifestEntry || !queryEntry) throw new Error('archive lacks manifest.json or primary_query.json');
+    const JSON_ENTRY_MAX_BYTES = 1024 * 1024;
+    const manifest = JSON.parse(readEntryText(manifestEntry, JSON_ENTRY_MAX_BYTES));
 
-    // Read and update manifest
-    const manifestPath = path.join(updateDir, 'manifest.json');
-    const manifestContent = await fs.readFile(manifestPath, 'utf-8');
-    const manifest = JSON.parse(manifestContent);
-    
     manifest.bCIDs.submittedWork = hunterSubmissionCid;
-    
-    await fs.writeFile(manifestPath, JSON.stringify(manifest, null, 2));
+
+    await fs.writeFile(path.join(updateDir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+    await fs.writeFile(path.join(updateDir, 'primary_query.json'), readEntry(queryEntry, JSON_ENTRY_MAX_BYTES));
 
     // Create new ZIP with updated manifest
     const newZip = new AdmZip();
@@ -538,8 +593,8 @@ async function updatePrimaryArchiveWithHunterCID(primaryArchivePath, hunterSubmi
  * of where the characters come from, so an over-cap creator knows what to cut.
  * `template` is the fixed protocol text: everything the creator did not write.
  */
-function measureEvaluationQuery({ workProductType = 'Work Product', jobTitle, jobDescription, rubricCriteria, forbiddenContent }) {
-  const query = buildEvaluationQuery({ workProductType, jobTitle, jobDescription, rubricCriteria, forbiddenContent });
+function measureEvaluationQuery({ workProductType = 'Work Product', jobTitle, jobDescription, rubricCriteria, forbiddenContent, outcomes = 2 }) {
+  const query = buildEvaluationQuery({ workProductType, jobTitle, jobDescription, rubricCriteria, forbiddenContent, outcomes });
   const len = (v) => (typeof v === 'string' ? v.length : 0);
   const usesCriteria = Array.isArray(rubricCriteria) && rubricCriteria.length > 0;
   const criteria = usesCriteria
@@ -568,6 +623,8 @@ function measureEvaluationQuery({ workProductType = 'Work Product', jobTitle, jo
 }
 
 module.exports = {
+  toOneOutcomeQuery,
+  oneOutcomeTemplateIsClean,
   createEvaluationCIDArchive,
   createPrimaryCIDArchive,  // Backward compatibility alias
   createHunterSubmissionCIDArchive,

@@ -10,7 +10,7 @@
  * The server cannot see the event. Its timing is the terms' scheduled start and settlement deadline:
  * a claim is advised from 5 hours after the start (about 2 hours after a typical final, so juror web
  * tools no longer serve a cached in-progress page), but never later than the deadlines allow.
- * A question wager (mutual-wager-v5, or v4) states its own times: bets close (its `start`), Resolves at and
+ * A question wager (mutual-wager-v7; v5 or v4 before it) states its own times: bets close (its `start`), Resolves at and
  * Claims open, from which a claim is advised.
  */
 const wager = require('../../shared/mutualWager');
@@ -18,11 +18,14 @@ const wager = require('../../shared/mutualWager');
 const unix = (iso) => Math.floor(Date.parse(iso) / 1000);
 const isoOf = (sec) => (Number.isFinite(sec) ? new Date(sec * 1000).toISOString() : null);
 const lc = (a) => String(a || '').toLowerCase();
-const pendingSubs = (b) => (b.job?.submissions || []).filter((s) => s.status === 'PENDING_EVALUATION' || s.onChainStatus === 'PendingVerdikta');
+// A claim the escrow still holds (its pending list): in evaluation, or awaiting a re-run (a soft fail or a round
+// with no result). Either keeps closeExpiredBounty reverting, so neither is "no claim".
+const awaitingRerun = (s) => s.status === 'AWAITING_RERUN' || s.onChainStatus === 'AwaitingRerun';
+const pendingSubs = (b) => (b.job?.submissions || []).filter((s) => s.status === 'PENDING_EVALUATION' || s.onChainStatus === 'PendingVerdikta' || awaitingRerun(s));
 
 const expectOf = (b) => ({
   classId: b.status.classId, threshold: b.status.threshold, oracle: b.status.oracleSettings,
-  jury: b.job?.juryNodes, iterations: b.job?.iterations,
+  decision: b.status.decisionSettings, jury: b.job?.juryNodes, iterations: b.job?.iterations,
 });
 
 /**
@@ -174,7 +177,15 @@ function actionsFor(pair, members) {
       break;
     case 'CLAIM_PENDING':
       for (const m of members) {
-        for (const s of pendingSubs(m)) out.push({ type: 'FINALIZE', actor: 'anyone', method: 'POST', path: `/api/jobs/${m.bountyId}/submissions/${s.submissionId}/finalize`, spendsFunds: false, retryable: true, note: 'Once the oracle has answered; AWAIT_ORACLE means retry later.' });
+        for (const s of pendingSubs(m)) {
+          if (!awaitingRerun(s)) {
+            out.push({ type: 'FINALIZE', actor: 'anyone', method: 'POST', path: `/api/jobs/${m.bountyId}/submissions/${s.submissionId}/finalize`, spendsFunds: false, retryable: true, note: 'Once the oracle has answered; AWAIT_ORACLE means retry later.' });
+            continue;
+          }
+          const until = Number(s.rerunDeadline) > 0 ? isoOf(Number(s.rerunDeadline)) : null;
+          out.push({ type: 'RERUN', actor: s.hunter || m.terms.claimant.wallet, method: 'POST', path: `/api/jobs/${m.bountyId}/submissions/${s.submissionId}/rerun`, ...(until ? { notAfter: until } : {}), spendsFunds: true, retryable: true, note: 'The claim soft-failed or got no result: a re-run keeps its place for a new round prepay, before the re-run deadline and the bounty deadline.' });
+          out.push({ type: 'EXPIRE_RERUN', actor: 'anyone', method: 'POST', path: `/api/jobs/${m.bountyId}/submissions/${s.submissionId}/expire-rerun`, ...(until ? { notBefore: until } : {}), spendsFunds: false, retryable: true, note: 'Once no re-run can happen (after the re-run deadline, or the bounty deadline): fails the claim so the bounty can be closed.' });
+        }
       }
       break;
     case 'UNKNOWN':
@@ -223,7 +234,7 @@ function wagerStatus(bounties, { now, site, wallet } = {}) {
     const pair = {
       wagerId: f.wagerId,
       state: result.state,
-      // 'game' (mutual-wager-v3: event, market, start) or 'question' (v4, v5: question, start = bets close, resolvesAt, claimsOpen).
+      // 'game' (mutual-wager-v6, v3: event, market, start) or 'question' (v7, v5, v4: question, start = bets close, resolvesAt, claimsOpen).
       kind: chosen.a.terms.kind,
       event: f.event ?? null,
       market: f.market ?? null,

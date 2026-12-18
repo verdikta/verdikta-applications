@@ -22,15 +22,12 @@ contract MockReentrantRecipient {
         attempted = false;
     }
 
-    function prepare(address _escrow, uint256 bountyId, string calldata evalCid, string calldata hunterCid) external {
-        (uint256 sid, , uint256 budget) = BountyEscrow(payable(_escrow)).prepareSubmission(bountyId, evalCid, hunterCid);
-        lastSubId = sid;
-        lastBudget = budget;
-    }
-
-    function start(address _escrow, uint256 bountyId, uint256 subId) external {
+    /// @dev submit and start in one call (a bounty without a window), paying the prepay from this
+    ///      contract's balance (fund it first); the bounties these mocks submit to carry no bond
+    function submit(address _escrow, uint256 bountyId, string calldata evalCid, string calldata hunterCid) external {
         uint256 v = BountyEscrow(payable(_escrow)).requiredPrepay(bountyId);
-        BountyEscrow(payable(_escrow)).startPreparedSubmission{value: v}(bountyId, subId);
+        lastBudget = v;
+        lastSubId = BountyEscrow(payable(_escrow)).submitAndStart{value: v}(bountyId, evalCid, hunterCid);
     }
 
     function claim(address _escrow) external {

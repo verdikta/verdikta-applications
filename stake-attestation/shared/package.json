@@ -20,6 +20,7 @@
     "./stake-documents": "./src/stakeDocuments.js",
     "./deploy-kit": "./src/deployKit.js",
     "./disclosure-key": "./src/disclosureKey.js",
+    "./class-presets": "./src/classPresets.js",
     "./list-mismatches": "./src/listMismatches.js"
   },
   "bin": {

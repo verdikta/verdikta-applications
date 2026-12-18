@@ -106,6 +106,17 @@ contract StakeAttestation is Ownable2Step {
         uint256 estimatedBaseCost;   // wei, below both fees; price-boost baseline (0 disables it)
         uint256 alpha;               // 0..MAX_ALPHA, quality-vs-timeliness blend in selection
         uint256 maxFeeBasedScaling;  // 1..MAX_FEE_SCALING_FACTOR, caps the price boost (1 disables it)
+        // The v2 aggregator's two request settings, terms of the listing like the rest:
+        uint256 minOracleFee;        // fee floor (wei; 0 = none): every juror (and beacon) of every
+                                     // round, claim or dispute panel, is paid at least this. It may
+                                     // exceed the ceiling; the prepay is quoted with it (maxTotalFee)
+        bool    withBeacons;         // request the beacon stage (the draw then takes two calls)
+        // The jury every round of the listing asks for, claim or dispute panel (item 15: one
+        // aggregator serves every jury size): K drawn, M promoted, N counted, P clustered, and the
+        // round timeout (s, from the draw). Checked at list (ClaimLogic.setOracle) by the
+        // aggregator's structural rules; its live limits (maxJury, the keeper's shortlist,
+        // T+ < timeout (at least 900 s) <= maxTimeout) are checked by each request.
+        IVerdiktaAggregator.Jury jury;
     }
 
     /// @notice Everything list() takes besides the archives and the known issues.
@@ -177,7 +188,7 @@ contract StakeAttestation is Ownable2Step {
         uint32[6] outcomeCounts;     // settled claims by Outcome
         uint64  owedCursor;          // _owedClaims[listingId] index of the first claim still owed
         // failed rounds and disputes (P2d)
-        uint64  noVerdictClaims;     // expired after failed rounds (Expiry.RoundsFailed or SubmissionsRefused)
+        uint64  noVerdictClaims;     // expired after failed rounds (Expiry.RoundsFailed, SubmissionsRefused or RoundsUnanswered)
         uint64  disputesFiled;
         uint64  disputesHeld;        // the panel confirmed the outcome: failed disputes (design §13.2)
         uint64  disputesOverturned;  // the panel's different outcome replaced the first
@@ -225,10 +236,14 @@ contract StakeAttestation is Ownable2Step {
     enum ClaimState { Committed, Revealable, Revealed, Judged, Disputed, Settled, Expired, RoundFailed }
 
     /// @notice Why a claim expired. The listing counts each (undisclosedClaims, unrevealedClaims,
-    ///         noVerdictClaims for the last two). Erratum E6, the bond follows the round:
-    ///         RoundsFailed (some attempt's round ran, none settled a verdict: bond to the maker)
-    ///         and SubmissionsRefused (the aggregator refused every attempt: bond back).
-    enum Expiry { None, Undisclosed, Unrevealed, RoundsFailed, SubmissionsRefused }
+    ///         noVerdictClaims for the last three). Erratum E6, the bond follows the rounds (as
+    ///         the v2 aggregator lets them be told apart, ClaimLogic.expire): RoundsFailed (some
+    ///         round's jury answered with a result that is no verdict: bond to the maker),
+    ///         SubmissionsRefused (the aggregator refused every attempt: bond back) and
+    ///         RoundsUnanswered (rounds ran, but each ended at the aggregator with no result:
+    ///         never drawn or cancelled, beacon quorum missed, pool shortage, too few commits or
+    ///         reveals, never promoted: bond back). Order is ABI: append only.
+    enum Expiry { None, Undisclosed, Unrevealed, RoundsFailed, SubmissionsRefused, RoundsUnanswered }
 
     /// @notice How a claim's dispute stands (design §13.2). Pending while its round is open;
     ///         then Held (the panel returned the same outcome: the record's failed dispute),
@@ -300,7 +315,7 @@ contract StakeAttestation is Ownable2Step {
         // failed rounds (P2d, erratum E6)
         uint64  failedAt;            // when the claim first entered RoundFailed (0 = never); the
                                      // re-trigger window runs revealWindow from it, never reset
-        bool    roundStarted;        // some attempt's request was accepted: a round ran
+        bool    roundStarted;        // some attempt's request was accepted: a round ran (see juryAnswered)
         // dispute (P2d); outcome, vector and judgedAt above stay the verdict settle applies
         DisputeResult dispute;
         Outcome disputedOutcome;     // the first verdict's outcome, which the maker disputed
@@ -314,6 +329,11 @@ contract StakeAttestation is Ownable2Step {
         DisputeKind disputeKind;     // whose dispute-panel round the dispute fields describe
         // the hunter's appeal (P16, erratum E7)
         bool    appealRetriggered;   // the appeal's one re-trigger has been used
+        // the v2 aggregator (erratum E6's bond rule, ClaimLogic.expire)
+        bool    juryAnswered;        // a claim round's jury returned a result that is no verdict
+        // the confirmation's one retry (erratum E9 as capped by the security review): an escrow-
+        // funded round a jury can end with no verdict and still be paid for, so at most two
+        bool    confirmRetried;      // a second confirmation round has been started
     }
 
     // ------------------------------------------------------------------
@@ -442,8 +462,9 @@ contract StakeAttestation is Ownable2Step {
     //                     program values (fixed per deployment)
     // ------------------------------------------------------------------
 
-    /// @notice The jury's vector sums to SCORE_SCALE, less the aggregator's flooring loss: a sum
-    ///         from MIN_SCORE_SUM to SCORE_SCALE is a verdict (erratum E4). Settlement uses
+    /// @notice Each juror's vector sums to SCORE_SCALE; the jury's averaged vector is a verdict
+    ///         when its sum is within 1% of that, MIN_SCORE_SUM to MAX_SCORE_SUM (read at the lens), so that one
+    ///         clustered juror slightly off cannot void a round (ClaimRules). Settlement uses
     ///         THRESHOLD, a strict majority (design §8.7, T = 500,001), so a 50/50 split on
     ///         validity is not valid and an exact tie between two classes settles to the lower.
     ///         Constants: no setter exists. The rule itself is ClaimRules.judge.
@@ -621,6 +642,9 @@ contract StakeAttestation is Ownable2Step {
 
     /// @notice A listing was created. The artifact's identity (the preimage of artifactHash) is
     ///         only in this event; the terms are in getListing.
+    /// @notice A listing's excluded classes, set before its opening fund (excludeClasses): 64 bits each.
+    event ListingExcludesClasses(uint256 indexed listingId, uint256 classes);
+
     event Listed(
         uint256 indexed listingId,
         address indexed maker,
@@ -718,8 +742,8 @@ contract StakeAttestation is Ownable2Step {
     event SubmissionFailed(uint256 indexed claimId, address wallet, bytes reason);
 
     /// @notice The claim expired. Undisclosed, Unrevealed and RoundsFailed: the bond went to the
-    ///         maker; SubmissionsRefused: back to the hunter. Any prepay still held went back to
-    ///         the hunter.
+    ///         maker; SubmissionsRefused and RoundsUnanswered: back to the hunter. Any prepay
+    ///         still held went back to the hunter.
     event Expired(uint256 indexed claimId, uint256 indexed listingId, Expiry reason);
 
     /// @notice finalize read a verdict: the claim is Judged and the dispute window runs from now:
@@ -727,9 +751,16 @@ contract StakeAttestation is Ownable2Step {
     ///         E7; settled at once only by the hunter). A DUPLICATE may be settled at once.
     event Judged(uint256 indexed claimId, uint256 indexed listingId, Outcome outcome, uint32[6] vector, string justificationCid);
 
-    /// @notice finalize found the round over without a verdict: no result (timed out), or a
-    ///         result that is no verdict (`malformed`). The claim is RoundFailed (erratum E6).
+    /// @notice finalize found the round over without a verdict: no result (the aggregator failed
+    ///         or cancelled the round), or a result that is no verdict (`malformed`). The claim is
+    ///         RoundFailed (erratum E6). Not the aggregator's EvaluationFailed(bytes32, uint8),
+    ///         which has the same name: tell them apart by the emitting address.
     event EvaluationFailed(uint256 indexed claimId, uint256 indexed listingId, bytes32 requestId, bool malformed);
+
+    /// @notice Review 2026-11-26 #9: the claim's archive is byte for byte that of `priorClaimId`,
+    ///         an earlier valid finding on the listing, so it settles DUPLICATE (bond back, no
+    ///         award, not published) whatever its verdict. Settled follows with DUPLICATE.
+    event ExactDuplicate(uint256 indexed claimId, uint256 indexed listingId, uint256 priorClaimId);
 
     /// @notice The claim settled: `paidWei` of its award paid now, `owedWei` still owed.
     event Settled(uint256 indexed claimId, uint256 indexed listingId, address indexed hunter, Outcome outcome, uint256 paidWei, uint256 owedWei);
@@ -846,6 +877,17 @@ contract StakeAttestation is Ownable2Step {
     //                          listing lifecycle
     // ------------------------------------------------------------------
 
+    /// @notice Set the classes every round of the caller's listing excludes, claim rounds and panels
+    ///         alike: `excluded` packs one to four class ids, 64 bits each (zero fields are skipped;
+    ///         0 clears). An arbiter also registered in one of them is never drawn: each round's
+    ///         wallet sets them at the aggregator (setExcludedClasses) before it requests. Only
+    ///         while the listing is Listed, before its opening fund: a listing takes no claim until
+    ///         then, so the list is a fixed term for every hunter, like the rest.
+    ///         Read it with the lens's excludedClasses(listingId). The body is RecordLogic's, for size.
+    function excludeClasses(uint256 listingId, uint256 excluded) external {
+        RecordLogic.excludeClasses(_listings[listingId], listingId, excluded);
+    }
+
     /// @notice Create a listing from the attested archives. The site has validated them (design
     ///         §8.2); the contract trusts only what it stores, so every term is checked here.
     /// @param p              the artifact, the stake terms and the oracle settings
@@ -864,7 +906,6 @@ contract StakeAttestation is Ownable2Step {
         require(p.disclosureKey != bytes32(0), "no disclosure key");
         _checkAwards(p.awards, p.lowestClassCounted);
         _checkWindows(p.fixWindow, p.disputeWindow, p.disclosureGrace, p.revealWindow);
-        ClaimLogic.checkOracle(p.oracle, address(verdikta));
         _checkKnownIssues(knownIssueIds);
         require(p.allowlist.length <= MAX_ALLOWLIST, "allowlist too long");
         require(activeListingOf[artifactHash][msg.sender] == 0, "active listing exists");
@@ -889,7 +930,7 @@ contract StakeAttestation is Ownable2Step {
         l.bondWei = p.bondWei;
         l.valueAtRiskUsd = p.valueAtRiskUsd;
         l.knownIssueIds = knownIssueIds;
-        l.oracle = p.oracle;
+        ClaimLogic.setOracle(l, p.oracle, address(verdikta));   // checked, then stored (the copy is there, for size)
         // Errata E8, E9: the program values as of now, for this listing's whole life.
         l.narrowInvalidFloor = narrowInvalidFloor;
         l.confirmAboveWei = confirmAboveWei;
@@ -1171,8 +1212,13 @@ contract StakeAttestation is Ownable2Step {
     ///           expires while commit order forbids its reveal.
     ///         - A failed round (erratum E6): from revealWindow after the claim first entered
     ///           RoundFailed, when the hunter can no longer retrigger. The bond follows the
-    ///           round: to the maker if any attempt's round ran (RoundsFailed), back to the hunter
-    ///           only if the aggregator refused every attempt (SubmissionsRefused).
+    ///           rounds: to the maker if some round's jury answered with a result that is no
+    ///           verdict (RoundsFailed); back to the hunter if every round that ran ended at the
+    ///           aggregator with no result (RoundsUnanswered: never drawn or cancelled, beacon
+    ///           quorum missed, pool shortage, too few commits or reveals, never promoted: none
+    ///           of it the hunter's doing, and on the v2 aggregator a jury that does not commit is
+    ///           indistinguishable from one that abstains), or if the aggregator refused every
+    ///           attempt (SubmissionsRefused).
     function expire(uint256 claimId) external nonReentrant {
         Claim storage c = _mustClaim(claimId);
         (address bondTo, uint256 bond, uint256 prepay) = ClaimLogic.expire(_claims, _listings[c.listingId], claimId);
@@ -1186,6 +1232,13 @@ contract StakeAttestation is Ownable2Step {
     ///         claim holds the queue for at most revealWindow plus one round). Failed means: a
     ///         round the arbiters ran that settled no verdict, a completed result that is no
     ///         verdict, or a submission the aggregator refused.
+    ///         ONCE after a round that ran ("already retriggered" after that; the lens's
+    ///         claimRetriggered): the hunter pins the claim and its ciphertext, a jury that cannot
+    ///         fetch them does not commit, and such a round costs only its base fees, so without
+    ///         the cap each re-trigger was another jury to choose from (review 2026-11-27, item
+    ///         2). A claim gets at most two juries. A refused submission drew no jury and may be
+    ///         sent again inside the window. Once the re-trigger is spent and its round has
+    ///         failed too, anyone may expire the claim at once.
     /// @dev Payable (erratum E3): msg.value tops the held prepay up to the live maxTotalFee (the
     ///      lens quotes it as retriggerTopUp). After a round that ran its prepay was spent, so a
     ///      fresh one is due in full; after a refused submission the held prepay goes into the new
@@ -1290,12 +1343,28 @@ contract StakeAttestation is Ownable2Step {
     //                    judgement and settlement (P2c)
     // ------------------------------------------------------------------
 
+    /// @notice Draw the jury of a claim's open round on the v2 aggregator (its claim round while
+    ///         Revealed, its dispute-panel round while Disputed). Anyone may call; the site's
+    ///         keeper does. It calls the round's EvaluationWallet, the round's requester, so the
+    ///         draw reward (2 x the clamped fee; the requester's alone for 30 s after the request,
+    ///         or after the beacon quorum, anyone's after) is credited to the wallet and comes back
+    ///         to the round's funder with its leftover. The aggregator decides when: from block
+    ///         B+2, within a day of the request (after that the round can only be cancelled, its
+    ///         whole prepay to the arbiter pool, and finalize reads it as failed); with beacons the
+    ///         first call starts the beacon stage and a second draws. Its revert is passed on.
+    function drawJury(uint256 claimId) external nonReentrant {
+        ClaimLogic.drawJury(_mustClaim(claimId));
+    }
+
     /// @notice Read a Revealed or Disputed claim's open round from the aggregator (erratum E4: it
     ///         never calls back) and judge it. Anyone may call; the site's keeper does. Reverts
     ///         "evaluation not ready" while the round is open; otherwise never fails on the
-    ///         round's content. A claim round: a verdict makes the claim Judged (outcome by
-    ///         ClaimRules.judge; the dispute window starts), a round over without one (timed out,
-    ///         or a vector of the wrong length or sum) makes it RoundFailed. A dispute-panel round
+    ///         round's content. It first tries the aggregator's settle (a drawn round past its
+    ///         deadline fails) and cancelUnsealed (a round that can never be drawn), so a dead
+    ///         round needs no other call. A claim round: a verdict makes the claim Judged (outcome
+    ///         by ClaimRules.judge; the dispute window starts), a round over without one (failed
+    ///         or cancelled at the aggregator, or a result of the wrong length or sum: a
+    ///         one-number answer is no verdict) makes it RoundFailed. A dispute-panel round
     ///         (the maker's dispute, a confirmation or the hunter's appeal; the second finalize,
     ///         final): a verdict replaces the first (Held or Overturned) and the claim settles at
     ///         once; none leaves the first standing (NoVerdict), and a claim above the listing's
@@ -1405,12 +1474,10 @@ contract StakeAttestation is Ownable2Step {
     }
 
     /// @notice Every listing of an artifact hash, in listing order. listingsByHashPage pages it.
+    /// @dev listingCountByHash, isLapsed and feeDue are the lens's (moved there for EIP-170 when the
+    ///      maker's hold came in; same answers, same ABI at this address).
     function listingsByHash(bytes32 artifactHash) external view returns (uint256[] memory) {
         return _listingsByHash[artifactHash];
-    }
-
-    function listingCountByHash(bytes32 artifactHash) external view returns (uint256) {
-        return _listingsByHash[artifactHash].length;
     }
 
     function listingsByHashPage(bytes32 artifactHash, uint256 offset, uint256 limit)
@@ -1447,18 +1514,6 @@ contract StakeAttestation is Ownable2Step {
     function heldAt(uint256 listingId) external view returns (uint64) {
         ListingState s = _listings[listingId].state;
         return s == ListingState.Open || s == ListingState.Depleted ? _heldAt[listingId] : 0;
-    }
-
-    /// @notice Whether the paid listing period has ended (false before the listing opens).
-    function isLapsed(uint256 listingId) external view returns (bool) {
-        uint64 until = _mustListing(listingId).fundedUntil;
-        return until != 0 && block.timestamp >= until;
-    }
-
-    /// @notice The fee the next fund() charges: the listing fee while Listed, else 0. Pass it
-    ///         as fund's expectedFeeWei.
-    function feeDue(uint256 listingId) external view returns (uint256) {
-        return _mustListing(listingId).state == ListingState.Listed ? listingFeeWei : 0;
     }
 
     /// @notice Whether `hunter` may commit to the listing: everyone when the allowlist is empty.

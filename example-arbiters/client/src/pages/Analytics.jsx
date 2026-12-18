@@ -49,18 +49,31 @@ ChartJS.register(CategoryScale, LinearScale, BarElement, Title, Tooltip, Legend)
 const COLORS = {
   active: '#22c55e',
   new: '#8b5cf6',
-  unresponsive: '#f59e0b',
+  atRisk: '#f59e0b',
+  frozen: '#0ea5e9',
   blocked: '#ef4444',
   inactive: '#6b7280'
 };
 
-// Arbiter status descriptions for tooltips
+// v2 arbiter statuses (derived server-side from the keeper's flags, blocks,
+// liveness freeze and scores — see server/utils/arbiterStatus.js), in display order.
+const STATUS_ORDER = [
+  { key: 'active', label: 'Active' },
+  { key: 'new', label: 'New' },
+  { key: 'atRisk', label: 'At risk' },
+  { key: 'frozen', label: 'Frozen' },
+  { key: 'blocked', label: 'Blocked' },
+  { key: 'inactive', label: 'Inactive' },
+];
+
+// Arbiter status descriptions for tooltips (keyed by label)
 const ARBITER_STATUS_DESCRIPTIONS = {
-  Active: 'Registered, responding normally, available for selection, and called three or more times',
-  New: 'Arbiters that have been called fewer than three times',
-  Unresponsive: 'Registered but showing signs of poor availability: timeliness score <= -60, or 60%+ declining trend in recent scores, or sustained score decline (140+ points in last 8 updates)',
-  Blocked: 'Temporarily locked due to severe performance issues (timeliness or quality score below threshold)',
-  Inactive: 'Not currently registered or has been deactivated in the contract'
+  Active: 'Registered, staked, answering health calls, and selectable; both scores have moved from their start',
+  New: 'Selectable but never scored: quality and timeliness are still at their starting value',
+  'At risk': 'Selectable, but one more penalty would block it: quality at or below the keeper\'s major penalty (one far reveal reaches 0), or timeliness at or below its no-commit penalty (one failed round without a commit reaches 0)',
+  Frozen: 'Not selectable until it answers a health call: a call went unanswered past the keeper\'s deadline, or it was registered without a hash-chain head (from this site) and its node has not re-synced yet',
+  Blocked: 'Not selectable: a score reached 0 (blocked for the lock duration, doubling per offense), or banned after the maximum number of offenses',
+  Inactive: 'Registered but not selectable: paused by its owner, exiting (unbonding), under-staked, or posting a fee above the aggregator\'s maximum'
 };
 
 const shortAddr = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '');
@@ -69,16 +82,16 @@ const shortAddr = (a) => (a ? `${a.slice(0, 6)}…${a.slice(-4)}` : '');
 const rateColor = (pct) => {
   if (pct == null) return COLORS.inactive;
   if (pct >= 80) return COLORS.active;
-  if (pct >= 40) return COLORS.unresponsive;
+  if (pct >= 40) return COLORS.atRisk;
   return COLORS.blocked;
 };
 
-// One operator row in the reliability table. The Blameworthy count, when
-// nonzero, is a toggle that expands the list of failed aggIds this operator is
-// responsible for — each a link to that evaluation's full agg-history page.
-const blameAggLabel = (id) => `${id.slice(0, 18)}…${id.slice(-6)}`;
+// One row of a reliability table (one arbiter key, or one operator's roll-up).
+// The Blameworthy count, when nonzero, is a toggle that expands the list of
+// failed rounds this arbiter (or operator) is responsible for — each a link to
+// that round's agg-history page.
 // Which blame rows are expanded, remembered across route unmounts (keyed by
-// window + operator) so returning from an agg-history page via Back re-shows the
+// window + row) so returning from an agg-history page via Back re-shows the
 // same list instead of collapsing it.
 const expandedBlame = new Set();
 
@@ -94,7 +107,7 @@ const health24Cache = {}; // network → 24-hour oracle-health data
 const ALERT_STATE = {
   ok:       { color: COLORS.active,       label: 'Healthy',        desc: 'Watchdog heartbeating; all node health checks passing' },
   alerting: { color: COLORS.blocked,      label: 'Alerting',       desc: 'The node\'s watchdog is reporting an active problem' },
-  stale:    { color: COLORS.unresponsive, label: 'Not reporting',  desc: 'Watchdog heartbeats stopped — the node or its machine may be down' },
+  stale:    { color: COLORS.atRisk, label: 'Not reporting',  desc: 'Watchdog heartbeats stopped — the node or its machine may be down' },
 };
 
 // Seconds → compact human uptime ("12d 4h", "3h 20m", "45m").
@@ -137,8 +150,8 @@ const fmtAgoMs = (ms) => {
   return `${Math.floor(h / 24)}d ago`;
 };
 
-function OperatorRow({ o, windowLabel, alert }) {
-  const rowKey = `${windowLabel}|${o.operator}`;
+// `lead` is the row's identifying cells (operator + jobId, or operator + count).
+function ReliabilityRow({ o, rowKey, lead, colSpan }) {
   const [open, setOpen] = useState(() => expandedBlame.has(rowKey));
   const toggle = () => setOpen((v) => {
     const next = !v;
@@ -146,18 +159,22 @@ function OperatorRow({ o, windowLabel, alert }) {
     return next;
   });
   const blame = o.blameworthy || 0;
-  const aggIds = o.blameAggIds || [];
+  const rounds = o.blameAggIds || [];
   return (
     <>
       <tr>
-        <td><AlertDot alert={alert} /><code>{shortAddr(o.operator)}</code></td>
-        <td>{o.arbiters == null ? '—' : o.arbiters}</td>
-        <td><strong>{o.timesSelected}</strong></td>
+        {lead}
+        <td>
+          <strong>{o.timesSelected}</strong>
+          {o.skipped ? <span className="gas-muted" title="Slots skipped at the draw: its operator's owner() call failed or the request dispatch reverted. Never paid and never charged: the job was not sent to them."> · {o.skipped} skipped</span> : ''}
+        </td>
         <td style={{ color: rateColor(o.commitRatePct), fontWeight: 600 }}>
           {o.commits}{o.commitRatePct == null ? '' : ` (${o.commitRatePct}%)`}
         </td>
+        <td>{o.promoted ?? '—'}</td>
         <td style={{ color: rateColor(o.revealRatePct), fontWeight: 600 }}>
           {o.reveals}{o.revealRatePct == null ? '' : ` (${o.revealRatePct}%)`}
+          {o.lateReveals ? <span className="gas-muted" title="Reveals that arrived after the round finalized: classified, but not counted in the result"> · {o.lateReveals} late</span> : ''}
         </td>
         <td>
           {blame > 0 ? (
@@ -166,7 +183,7 @@ function OperatorRow({ o, windowLabel, alert }) {
               className="blame-toggle"
               onClick={toggle}
               aria-expanded={open}
-              title="Show the failed evaluations this operator is responsible for"
+              title="Show the failed rounds charged here"
             >
               {blame} <span className="blame-caret">{open ? '▾' : '▸'}</span>
             </button>
@@ -175,16 +192,16 @@ function OperatorRow({ o, windowLabel, alert }) {
       </tr>
       {open && blame > 0 && (
         <tr className="blame-detail-row">
-          <td colSpan={6}>
+          <td colSpan={colSpan}>
             <div className="blame-detail">
               <span className="blame-detail-label">
-                Responsible for {aggIds.length} failed evaluation{aggIds.length === 1 ? '' : 's'}:
+                Responsible for {rounds.length} failed round{rounds.length === 1 ? '' : 's'}:
               </span>
               <ul className="blame-agg-list">
-                {aggIds.map((b) => (
+                {rounds.map((b) => (
                   <li key={b.aggId}>
-                    <Link to={`/agg-history/${b.aggId}`} className="blame-agg-link" title={b.aggId}>
-                      <code>{blameAggLabel(b.aggId)}</code>
+                    <Link to={`/agg-history/${b.round}`} className="blame-agg-link" title={b.aggId}>
+                      <code>round #{b.round}</code>
                     </Link>
                     <span className="blame-agg-meta"> — {b.stage} stage{b.slots > 1 ? ` · ${b.slots} arbiters` : ''}</span>
                   </li>
@@ -218,9 +235,25 @@ const ScanFailedBanner = ({ hData }) => (
   </div>
 );
 
+/** The juries seen in the window, as "; seen: K/M/N/P/timeout s × rounds, …". */
+const juriesText = (juries) =>
+  Array.isArray(juries) && juries.length
+    ? `; seen in this window: ${juries.map((j) => `K/M/N/P ${j.K}/${j.M}/${j.N}/${j.P}, ${j.timeout} s × ${j.rounds}`).join('; ')}`
+    : '';
+
+const RELIABILITY_HEAD = (hData) => (
+  <>
+    <th className="tooltip-header" title="Times this arbiter was drawn into a jury and sent the commit request (and slots skipped at the draw)">Drawn</th>
+    <th className="tooltip-header" title="Commits received, and commits ÷ times drawn">Commits</th>
+    <th className="tooltip-header" title="Times one of its commits was promoted (asked to reveal). Each round promotes M of the commits at random.">Promoted</th>
+    <th className="tooltip-header" title="Reveals received, and reveals ÷ times promoted. Low here despite commits = the node commits but doesn't reveal.">Reveals</th>
+    <th className="tooltip-header" title={`Failed rounds charged here. A round needs M commits, then N reveals from the promoted commits (each request sets its own jury${juriesText(hData?.requirements?.juries)}). When a round fails with fewer than M commits, each slot that was sent the job and didn't commit is charged, but only if at least half of the round's K seats committed (with fewer, the request or a shared outage is at fault and nobody is charged); when it fails in the reveal phase, every promoted slot that didn't reveal is. Rounds where no arbiter committed are counted as likely malformed requests and not listed here; nobody is charged for them. Rounds that never got going are not charged at all: no jury drawable, beacon quorum missed, or M commits that were never closed or promoted.`}>Blameworthy</th>
+  </>
+);
+
 const renderReliabilitySection = (windowLabel, hData, hLoading, hError, alertsByOp = {}) => (
   <section className="analytics-section">
-    <h2 title="Per-operator commit and reveal reliability across recent evaluations. Commit rate = commits ÷ times polled; reveal rate = reveals ÷ commits. A healthy commit rate but a low reveal rate means the node commits then fails to reveal — starving evaluations of the reveals they need to finalize."><Server size={20} className="inline-icon" /> Operator Reliability · {windowLabel}</h2>
+    <h2 title="Commit and reveal reliability per arbiter (one operator contract + Job ID registration) across recent evaluations, then rolled up per operator. Commit rate = commits ÷ times drawn; reveal rate = reveals ÷ times promoted (only promoted commits are asked to reveal). A healthy commit rate but a low reveal rate means the node commits then fails to reveal — starving evaluations of the reveals they need to finalize."><Server size={20} className="inline-icon" /> Arbiter Reliability · {windowLabel}</h2>
     <div className="section-content">
       {hLoading && !hData ? (
         <div className="loading"><div className="spinner"></div><p>Scanning aggregator events…</p></div>
@@ -229,30 +262,63 @@ const renderReliabilitySection = (windowLabel, hData, hLoading, hError, alertsBy
       ) : hData?.scanFailed ? (
         <ScanFailedBanner hData={hData} />
       ) : hData && hData.operators.length > 0 ? (
-        <div className="stats-table">
-          <table>
-            <thead>
-              <tr>
-                <th>Operator</th>
-                <th className="tooltip-header" title="Number of arbiters (registered jobIds) currently backed by this operator contract">Arbiters</th>
-                <th className="tooltip-header" title="Times this operator was polled (OracleSelected) across the window">Polled</th>
-                <th className="tooltip-header" title="Commits received, and commits ÷ times polled">Commits</th>
-                <th className="tooltip-header" title="Reveals recorded, and reveals ÷ commits. Low here despite commits = the node commits but doesn't reveal.">Reveals</th>
-                <th className="tooltip-header" title="Times this operator's arbiters were to blame for a failed/timed-out evaluation. An eval needs 4 commits then 3 reveals; when it fails, each (operator, jobId) slot that didn't commit — or that committed but didn't reveal — is charged here. Rounds where no arbiter committed are treated as likely malformed requests and not charged.">Blameworthy</th>
-              </tr>
-            </thead>
-            <tbody>
-              {hData.operators.map((o) => (
-                <OperatorRow
-                  key={o.operator}
-                  o={o}
-                  windowLabel={windowLabel}
-                  alert={alertsByOp[o.operator?.toLowerCase()]}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <div className="stats-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Operator</th>
+                  <th className="tooltip-header" title="The Chainlink job of this arbiter registration; an operator may back several">Job ID</th>
+                  {RELIABILITY_HEAD(hData)}
+                </tr>
+              </thead>
+              <tbody>
+                {(hData.arbiters || []).map((a) => (
+                  <ReliabilityRow
+                    key={a.key}
+                    o={a}
+                    rowKey={`${windowLabel}|key|${a.key}`}
+                    colSpan={7}
+                    lead={(
+                      <>
+                        <td><AlertDot alert={alertsByOp[a.operator?.toLowerCase()]} /><code>{shortAddr(a.operator)}</code></td>
+                        <td title={a.key}><code>{a.jobId ? `${a.jobId.slice(0, 10)}…` : '—'}</code></td>
+                      </>
+                    )}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <h3 className="table-title">By operator</h3>
+          <div className="stats-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Operator</th>
+                  <th className="tooltip-header" title="Arbiters (registered Job IDs) this operator backs now">Arbiters</th>
+                  {RELIABILITY_HEAD(hData)}
+                </tr>
+              </thead>
+              <tbody>
+                {hData.operators.map((o) => (
+                  <ReliabilityRow
+                    key={o.operator}
+                    o={o}
+                    rowKey={`${windowLabel}|op|${o.operator}`}
+                    colSpan={7}
+                    lead={(
+                      <>
+                        <td><AlertDot alert={alertsByOp[o.operator?.toLowerCase()]} /><code>{shortAddr(o.operator)}</code></td>
+                        <td>{o.arbiters == null ? '—' : o.arbiters}</td>
+                      </>
+                    )}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       ) : (
         <div className="empty-state"><Server size={32} /><p>No oracle activity in the window</p></div>
       )}
@@ -261,7 +327,7 @@ const renderReliabilitySection = (windowLabel, hData, hLoading, hError, alertsBy
 );
 
 // ---- Response Timing section (per-window). Commit time = seconds from the
-// request landing on-chain to the operator's commit; reveal time = seconds from
+// jury draw (JuryDrawn) to the operator's commit; reveal time = seconds from
 // the reveal request dispatched to the slot to the operator's reveal. Both come
 // from block deltas (Base: fixed 2s blocks), so they are exact to the block.
 const TIMING_COLORS = { commit: '#2a78d6', reveal: '#eb6834' };
@@ -301,7 +367,7 @@ const overallTiming = (timing) => {
 
 // Tick step (seconds) giving roughly 4–8 ticks across the axis.
 const niceTickStep = (maxSeconds) => {
-  const steps = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600];
+  const steps = [5, 10, 15, 30, 60, 120, 900, 600, 900, 1800, 3600];
   for (const st of steps) if (maxSeconds / st <= 8) return st;
   return 3600 * Math.ceil(maxSeconds / 3600 / 8);
 };
@@ -572,7 +638,7 @@ function TimingDailyChart({ daily, generatedAt }) {
 
 const renderTimingSection = (windowLabel, hData, hLoading, hError) => (
   <section className="analytics-section">
-    <h2 title="How quickly each operator responds. Commit time = seconds from the evaluation request landing on-chain to this operator's commit. Reveal time = seconds from the reveal request being dispatched to the operator's reveal. Measured in whole blocks (2s each on Base)."><Clock size={20} className="inline-icon" /> Response Timing · {windowLabel}</h2>
+    <h2 title="How quickly each operator responds. Commit time = seconds from the jury draw (JuryDrawn) to this operator's commit. Reveal time = seconds from the reveal request being dispatched to the operator's reveal. Measured in whole blocks (2s each on Base)."><Clock size={20} className="inline-icon" /> Response Timing · {windowLabel}</h2>
     <div className="section-content">
       {hLoading && !hData ? (
         <div className="loading"><div className="spinner"></div><p>Scanning aggregator events…</p></div>
@@ -589,8 +655,8 @@ const renderTimingSection = (windowLabel, hData, hLoading, hError) => (
               <thead>
                 <tr>
                   <th>Operator</th>
-                  <th className="tooltip-header" title="Commits with a measurable time (the request was inside the window)">Commits</th>
-                  <th className="tooltip-header" title="Seconds from the request landing on-chain to this operator's commit: average · min · max">Commit time (avg · min · max)</th>
+                  <th className="tooltip-header" title="Commits with a measurable time (the jury draw was inside the window)">Commits</th>
+                  <th className="tooltip-header" title="Seconds from the jury draw (JuryDrawn) to this operator's commit: average · min · max">Commit time (avg · min · max)</th>
                   <th className="tooltip-header" title="Reveals with a measurable time (the reveal request was inside the window)">Reveals</th>
                   <th className="tooltip-header" title="Seconds from the reveal request dispatched to the slot to this operator's reveal: average · min · max">Reveal time (avg · min · max)</th>
                 </tr>
@@ -622,7 +688,7 @@ const renderTimingSection = (windowLabel, hData, hLoading, hError) => (
           </div>
           <TimingCluster timing={hData.timing} />
           <p className="health-footnote">
-            Every commit and reveal in the window is one dot; its position is the operator's response time. Times are whole blocks (2s each on Base). Commit time is measured from the evaluation request; reveal time from the reveal request dispatched to that arbiter.
+            Every commit and reveal in the window is one dot; its position is the operator's response time. Times are whole blocks (2s each on Base). Commit time is measured from the jury draw; reveal time from the reveal request dispatched to that arbiter.
           </p>
           {hData.windowDays > 1 && <TimingDailyChart daily={hData.timing.daily} generatedAt={hData.generatedAt} />}
         </>
@@ -913,7 +979,9 @@ function Analytics() {
     datasets: [
       { label: 'Fulfilled', data: trend.map(d => d.fulfilled), backgroundColor: COLORS.active, stack: 's' },
       { label: 'Failed', data: trend.map(d => d.failed), backgroundColor: COLORS.blocked, stack: 's' },
-      { label: 'Likely malformed', data: trend.map(d => d.malformed || 0), backgroundColor: COLORS.inactive, stack: 's' }
+      { label: 'Likely malformed', data: trend.map(d => d.malformed || 0), backgroundColor: COLORS.inactive, stack: 's' },
+      { label: 'Not progressed', data: trend.map(d => d.notProgressed || 0), backgroundColor: COLORS.atRisk, stack: 's' },
+      { label: 'Not drawn', data: trend.map(d => d.notDrawn || 0), backgroundColor: COLORS.frozen, stack: 's' }
     ]
   } : null;
   const dailyChartOptions = {
@@ -990,13 +1058,9 @@ function Analytics() {
   const chartOwners = ownersData?.owners || [];
   const arbiterChartData = chartOwners.length ? {
     labels: chartOwners.map(o => (o.owner ? shortAddr(o.owner) : 'Unknown')),
-    datasets: [
-      { label: 'Active', data: chartOwners.map(o => o.active ?? 0), backgroundColor: COLORS.active },
-      { label: 'New', data: chartOwners.map(o => o.new ?? 0), backgroundColor: COLORS.new },
-      { label: 'Unresponsive', data: chartOwners.map(o => o.unresponsive ?? 0), backgroundColor: COLORS.unresponsive },
-      { label: 'Blocked', data: chartOwners.map(o => o.blocked ?? 0), backgroundColor: COLORS.blocked },
-      { label: 'Inactive', data: chartOwners.map(o => o.inactive ?? 0), backgroundColor: COLORS.inactive }
-    ]
+    datasets: STATUS_ORDER.map(({ key, label }) => ({
+      label, data: chartOwners.map(o => o[key] ?? 0), backgroundColor: COLORS[key]
+    }))
   } : null;
 
   const arbiterChartOptions = {
@@ -1138,7 +1202,7 @@ function Analytics() {
 
       {/* Arbiter Availability Section */}
       <section className="analytics-section">
-        <h2 title="Six non-blocked arbiter queries will be made, with duplicate selection if necessary, and four must respond."><Users size={20} className="inline-icon" /> Arbiter Availability</h2>
+        <h2 title={`Each request sets its own jury: K arbiters drawn${data?.system?.aggregatorConfig?.maxJury ? ` (at most ${data.system.aggregatorConfig.maxJury})` : ''}, M must commit and are promoted to reveal, and N reveals finalize the result. With fewer than K selectable arbiters the jury repeats arbiters; a draw fails only when none is selectable.`}><Users size={20} className="inline-icon" /> Arbiter Availability</h2>
         {!data?.arbiters?.verdiktaConnected && (
           <div className="info-banner">
             <AlertTriangle size={16} />
@@ -1155,26 +1219,12 @@ function Analytics() {
               <div className="chart-container chart-bar">
                 <Bar data={arbiterChartData} options={arbiterChartOptions} />
                 <div className="custom-legend">
-                  <span className="legend-item" title={ARBITER_STATUS_DESCRIPTIONS.Active}>
-                    <span className="legend-color" style={{ backgroundColor: COLORS.active }}></span>
-                    Active
-                  </span>
-                  <span className="legend-item" title={ARBITER_STATUS_DESCRIPTIONS.New}>
-                    <span className="legend-color" style={{ backgroundColor: COLORS.new }}></span>
-                    New
-                  </span>
-                  <span className="legend-item" title={ARBITER_STATUS_DESCRIPTIONS.Unresponsive}>
-                    <span className="legend-color" style={{ backgroundColor: COLORS.unresponsive }}></span>
-                    Unresponsive
-                  </span>
-                  <span className="legend-item" title={ARBITER_STATUS_DESCRIPTIONS.Blocked}>
-                    <span className="legend-color" style={{ backgroundColor: COLORS.blocked }}></span>
-                    Blocked
-                  </span>
-                  <span className="legend-item" title={ARBITER_STATUS_DESCRIPTIONS.Inactive}>
-                    <span className="legend-color" style={{ backgroundColor: COLORS.inactive }}></span>
-                    Inactive
-                  </span>
+                  {STATUS_ORDER.map(({ key, label }) => (
+                    <span key={key} className="legend-item" title={ARBITER_STATUS_DESCRIPTIONS[label]}>
+                      <span className="legend-color" style={{ backgroundColor: COLORS[key] }}></span>
+                      {label}
+                    </span>
+                  ))}
                 </div>
               </div>
             </>
@@ -1186,7 +1236,67 @@ function Analytics() {
           )}
           {data?.arbiters?.totalOracles != null && (
             <div className="stat-highlight">
-              <strong>{data.arbiters.totalOracles}</strong> total registered oracles
+              <strong>{data.arbiters.totalOracles}</strong> registered arbiters
+            </div>
+          )}
+          {Object.keys(data?.arbiters?.byClass || {}).length > 0 && (
+            <div className="stats-table">
+              <h3 className="table-title">By ClassID</h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th className="tooltip-header" title="The model class an arbiter registered for (arbiterClasses); a request names one">ClassID</th>
+                    <th>Arbiters</th>
+                    <th className="tooltip-header" title={`Arbiters a draw can pick now (active, new or at risk). The jury size K is per request (at most ${data.arbiters.maxJury ?? 'maxJury'}): a jury larger than this count repeats arbiters (slot k holds pick k mod m), so it is less independent; a draw fails (pool shortage, refunded) only when none is selectable.`}>Selectable</th>
+                    {STATUS_ORDER.map(({ key, label }) => (
+                      <th key={key} className="tooltip-header" title={ARBITER_STATUS_DESCRIPTIONS[label]}>{label}</th>
+                    ))}
+                    <th className="tooltip-header" title="The keeper's scansAll(cls): whether a draw walks the whole class list (it is no longer than maxScan). When it does not, whether a draw finds enough arbiters depends on the seed, so a beacon round whose draw fails sends its prepay to the arbiter pool instead of refunding it.">Full scan</th>
+                    <th className="tooltip-header" title="The class list's slots against the arbiters listed in it (the keeper's classStats). A draw visits at most maxScan slots, holes and idle arbiters included, so a list much longer than its arbiters, or longer than maxScan, gives thin juries. Exits close their own hole; anyone can close the rest (compact) and take idle arbiters out (evict).">Slots / listed</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {Object.values(data.arbiters.byClass)
+                    .sort((a, b) => Number(a.classId) - Number(b.classId))
+                    .map((c) => (
+                      <tr key={c.classId}>
+                        <td title={c.classDescription || undefined}>
+                          <strong>{c.classId}</strong>{c.className && c.className !== `Class ${c.classId}` ? ` · ${c.className}` : ''}
+                        </td>
+                        <td>{c.total}</td>
+                        <td
+                          style={{ color: c.short ? COLORS.blocked : COLORS.active, fontWeight: 600 }}
+                          title={c.short
+                            ? `No selectable arbiters: draws for class ${c.classId} fail (pool shortage)`
+                            : `A jury of more than ${c.selectable} repeats arbiters for class ${c.classId}`}
+                        >
+                          {c.selectable}{c.short ? ' · draws fail' : ''}
+                        </td>
+                        {STATUS_ORDER.map(({ key }) => (
+                          <td key={key} style={{ color: COLORS[key], fontWeight: 600 }}>{c[key] ?? 0}</td>
+                        ))}
+                        <td>{c.scansAll == null ? '—' : c.scansAll ? 'Yes' : 'No'}</td>
+                        {(() => {
+                          // the list's health (keeper classStats): slots a draw walks against the arbiters in it
+                          if (c.slots == null) return <td>—</td>;
+                          const empty = c.slots - c.listed;
+                          const over = data.arbiters.maxScan != null && c.slots > data.arbiters.maxScan;
+                          const warn = over || empty > Math.max(2, c.listed / 4);
+                          return (
+                            <td
+                              style={warn ? { color: COLORS.blocked, fontWeight: 600 } : undefined}
+                              title={`${c.slots} slots, ${c.listed} arbiters listed, ${c.ghosts} moved slot(s) waiting out their day. ` +
+                                (over ? `A draw visits at most ${data.arbiters.maxScan} slots, so it reaches only part of this class. ` : '') +
+                                (empty > 0 ? `${empty} slot(s) hold no arbiter: anyone can close them with the keeper's compact(${c.classId}, n).` : 'The list is dense.')}
+                            >
+                              {c.slots} / {c.listed}{warn ? ' ⚠' : ''}
+                            </td>
+                          );
+                        })()}
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>
@@ -1194,7 +1304,7 @@ function Analytics() {
 
       {/* Oracle Eval Success Rate Section */}
       <section className="analytics-section">
-        <h2 title="Share of oracle evaluation requests that completed successfully (a FulfillAIEvaluation event) over the look-back window. The rest failed or timed out without enough commits/reveals. Rounds where no arbiter committed at all are counted separately as likely malformed and excluded from the success rate."><Activity size={20} className="inline-icon" /> Oracle Eval Success Rate</h2>
+        <h2 title="Fulfilled rounds (a FulfillAIEvaluation event) as a share of the rounds the arbiters decided: fulfilled plus those that failed for too few commits or reveals, over the look-back window. Not in the rate: likely malformed rounds (no arbiter committed), rounds that had M commits but were never closed or promoted (no arbiter at fault; the committers share the prepay), rounds never drawn, and rounds still running."><Activity size={20} className="inline-icon" /> Oracle Eval Success Rate</h2>
         <div className="section-content">
           {healthLoading && !healthData ? (
             <div className="loading"><div className="spinner"></div><p>Scanning aggregator events…</p></div>
@@ -1221,17 +1331,57 @@ function Analytics() {
                 </div>
                 <div className="health-stat">
                   <span className="health-stat-value" style={{ color: COLORS.blocked }}>{healthData.success.unfulfilled}</span>
-                  <span className="health-stat-label">Failed / timed out</span>
+                  <span className="health-stat-label">Failed</span>
                 </div>
                 <div
                   className="health-stat"
-                  title="Requests where not a single selected arbiter committed. Every arbiter rejecting the same request usually means the request itself is unusable (e.g. a CID that isn't a valid archive or a manifest that fails validation), so these count as neither successes nor failures and no arbiter is blamed."
+                  title={`Requests where not a single drawn arbiter committed. Every arbiter rejecting the same request usually means the request itself is unusable (e.g. a CID that isn't a valid archive or a manifest that fails validation), so these count as neither successes nor failures. Nobody is charged for such a round.`}
                 >
                   <span className="health-stat-value" style={{ color: COLORS.inactive }}>{healthData.success.likelyMalformed ?? 0}</span>
                   <span className="health-stat-label">Likely malformed</span>
                 </div>
+                <div
+                  className="health-stat"
+                  title="Rounds that had at least M commits but whose commit window was never closed, or that were closed and never promoted. No arbiter is at fault and none is charged; the unspent prepay is shared equally by the slots that committed (CommitPayment), with only the indivisible rest to the arbiter pool. Not counted in the success rate."
+                >
+                  <span className="health-stat-value" style={{ color: COLORS.atRisk }}>{healthData.success.notProgressed ?? 0}</span>
+                  <span className="health-stat-label">Not progressed{healthData.success.toCommitters?.count ? ` (${Number(healthData.success.toCommitters.eth).toFixed(5)} ETH to committers)` : ''}</span>
+                </div>
+                <div
+                  className="health-stat"
+                  title={(() => {
+                    const b = healthData.success.notDrawnBy || {};
+                    return `Rounds that never reached the arbiters. Not counted in the success rate.\n` +
+                      `Pool shortage (fewer eligible arbiters than the jury size; refunded): ${b.poolShortage ?? 0}\n` +
+                      `Draw failed after the beacon stage, class list longer than the keeper's scan (arbiter pool): ${b.drawPool ?? 0}\n` +
+                      `Beacon quorum missed (arbiter pool): ${b.beaconQuorum ?? 0}\n` +
+                      `Cancelled undrawn (arbiter pool): ${b.cancelled ?? 0}`;
+                  })()}
+                >
+                  <span className="health-stat-value" style={{ color: COLORS.frozen }}>{healthData.success.notDrawn ?? 0}</span>
+                  <span className="health-stat-label">Not drawn</span>
+                </div>
+                <div
+                  className="health-stat"
+                  title="Rounds whose unspent prepay went to the arbiter pool instead of back to the requester (a refund would be a free re-roll): missed beacon quorum, a beacon draw failure when the keeper's walk does not cover the class list, or cancelled undrawn. The ETH is the RequesterRefunded amounts paid to address(0) plus RoundCancelled amounts, and the dust of never-promoted rounds. Nobody can withdraw the pool: each draw pays an eighth of it to a random registered arbiter."
+                >
+                  <span className="health-stat-value" style={{ color: COLORS.blocked }}>{healthData.success.toPool?.count ?? 0}</span>
+                  <span className="health-stat-label">To arbiter pool{Number(healthData.success.toPool?.eth) > 0 ? ` (${Number(healthData.success.toPool.eth).toFixed(5)} ETH)` : ''}</span>
+                </div>
+                <div
+                  className="health-stat"
+                  title={(() => {
+                    const pp = healthData.success.poolPaid;
+                    const lines = (pp?.byPayee || []).map((b) => `${b.payee}: ${Number(b.eth).toFixed(6)} ETH (${b.count})`);
+                    return 'Arbiter pool payouts in the window: each draw pays an eighth of the pool to one registered arbiter\'s owner, picked at random from the draw\'s seed (PoolPayment). This is arbiter income, claimable from ethOwed.' +
+                      (lines.length ? `\n${lines.join('\n')}` : '');
+                  })()}
+                >
+                  <span className="health-stat-value" style={{ color: COLORS.active }}>{healthData.success.poolPaid?.count ?? 0}</span>
+                  <span className="health-stat-label">Pool payouts{Number(healthData.success.poolPaid?.eth) > 0 ? ` (${Number(healthData.success.poolPaid.eth).toFixed(5)} ETH)` : ''}</span>
+                </div>
                 {dailyChartData && (
-                  <div className="health-chart" title={`Fulfilled (green) vs failed (red) vs likely malformed (grey) evaluations per day — last ${healthData.windowDays} days`}>
+                  <div className="health-chart" title={`Fulfilled (green) vs failed (red) vs likely malformed (grey) vs not progressed (amber) vs not drawn (blue) evaluations per day — last ${healthData.windowDays} days`}>
                     <div className="health-chart-canvas"><Bar data={dailyChartData} options={dailyChartOptions} /></div>
                     <span className="health-stat-label">{healthData.windowDays}-day trend</span>
                   </div>
@@ -1239,7 +1389,7 @@ function Analytics() {
               </div>
               <p className="health-footnote">
                 Last {healthData.windowDays} days (blocks {healthData.fromBlock.toLocaleString()}–{healthData.toBlock.toLocaleString()}).
-                {healthData.partial ? ` Partial scan — ${healthData.chunkErrors} of ${healthData.totalChunks} log queries failed, so some activity is missing.` : ''} Very recent requests may still be in progress.
+                {healthData.partial ? ` Partial scan — ${healthData.chunkErrors} of ${healthData.totalChunks} log queries failed, so some activity is missing.` : ''} {healthData.success.inProgress ? ` ${healthData.success.inProgress} round${healthData.success.inProgress === 1 ? ' is' : 's are'} still in progress and not yet counted.` : ''}
               </p>
             </>
           ) : (
@@ -1248,7 +1398,7 @@ function Analytics() {
         </div>
       </section>
 
-      {/* Operator Reliability — 14-day and 24-hour windows */}
+      {/* Arbiter Reliability — 14-day and 24-hour windows */}
       {renderReliabilitySection('Last 14 days', healthData, healthLoading, healthError, alertsByOp)}
       {renderReliabilitySection('Last 24 hours', health24Data, health24Loading, health24Error, alertsByOp)}
 
@@ -1328,10 +1478,9 @@ function Analytics() {
                   <tr>
                     <th>Owner</th>
                     <th>Arbiters</th>
-                    <th className="tooltip-header" title={ARBITER_STATUS_DESCRIPTIONS.Active}>Active</th>
-                    <th className="tooltip-header" title={ARBITER_STATUS_DESCRIPTIONS.New}>New</th>
-                    <th className="tooltip-header" title={ARBITER_STATUS_DESCRIPTIONS.Unresponsive}>Unresponsive</th>
-                    <th className="tooltip-header" title={ARBITER_STATUS_DESCRIPTIONS.Blocked}>Blocked</th>
+                    {STATUS_ORDER.map(({ key, label }) => (
+                      <th key={key} className="tooltip-header" title={ARBITER_STATUS_DESCRIPTIONS[label]}>{label}</th>
+                    ))}
                     <th className="tooltip-header" title="Average quality score across this owner's arbiters">Avg Quality</th>
                     <th className="tooltip-header" title="Average timeliness score across this owner's arbiters">Avg Timeliness</th>
                     <th className="tooltip-header" title="ETH currently claimable by this owner (ethOwed on the aggregator, aggregated across their operators)"><Coins size={13} className="inline-icon" /> Claimable ETH</th>
@@ -1350,10 +1499,9 @@ function Analytics() {
                         )}
                       </td>
                       <td><strong>{o.arbiters}</strong>{o.operators > 1 ? ` (${o.operators} operators)` : ''}</td>
-                      <td style={{ color: COLORS.active, fontWeight: 600 }}>{o.active ?? '-'}</td>
-                      <td style={{ color: COLORS.new, fontWeight: 600 }}>{o.new ?? '-'}</td>
-                      <td style={{ color: COLORS.unresponsive, fontWeight: 600 }}>{o.unresponsive ?? '-'}</td>
-                      <td style={{ color: COLORS.blocked, fontWeight: 600 }}>{o.blocked ?? '-'}</td>
+                      {STATUS_ORDER.map(({ key }) => (
+                        <td key={key} style={{ color: COLORS[key], fontWeight: 600 }}>{o[key] ?? '-'}</td>
+                      ))}
                       <td>{o.avgQualityScore}</td>
                       <td>{o.avgTimelinessScore}</td>
                       <td>{o.claimableEth ?? '—'}</td>
@@ -1485,30 +1633,27 @@ function Analytics() {
                   <span className="health-status healthy"><Zap size={16} /></span>
                   <span className="health-title">Aggregator Configuration</span>
                 </div>
+                <p className="config-note">
+                  Each request sets its own jury: how many arbiters are drawn (K), promoted to reveal (M),
+                  counted (N) and clustered for the bonus (P), and the round timeout. The values below are
+                  the aggregator's limits and settings that apply to every request.
+                </p>
                 <div className="health-details config-grid">
-                  <div className="config-item">
-                    <span className="config-label">Commit Polls (K)</span>
-                    <span className="config-value">{data.system.aggregatorConfig.commitOraclesToPoll}</span>
+                  <div className="config-item" title="maxJury(): the largest K a request may ask for (also capped by the keeper's shortlist)">
+                    <span className="config-label">Max jury (K)</span>
+                    <span className="config-value">{data.system.aggregatorConfig.maxJury ?? '—'}</span>
                   </div>
-                  <div className="config-item">
-                    <span className="config-label">Reveals (M)</span>
-                    <span className="config-value">{data.system.aggregatorConfig.oraclesToPoll}</span>
-                  </div>
-                  <div className="config-item">
-                    <span className="config-label">Required (N)</span>
-                    <span className="config-value">{data.system.aggregatorConfig.requiredResponses}</span>
-                  </div>
-                  <div className="config-item">
-                    <span className="config-label">Cluster (P)</span>
-                    <span className="config-value">{data.system.aggregatorConfig.clusterSize}</span>
+                  <div className="config-item" title="maxTimeout(): the longest round timeout a request may ask for (from the draw)">
+                    <span className="config-label">Max round timeout</span>
+                    <span className="config-value">{data.system.aggregatorConfig.maxTimeout ?? '—'}s</span>
                   </div>
                   <div className="config-item">
                     <span className="config-label">Bonus Multiplier</span>
                     <span className="config-value">{data.system.aggregatorConfig.bonusMultiplier}x</span>
                   </div>
                   <div className="config-item">
-                    <span className="config-label">Timeout</span>
-                    <span className="config-value">{data.system.aggregatorConfig.responseTimeoutSeconds}s</span>
+                    <span className="config-label">Commit window (T+)</span>
+                    <span className="config-value">{data.system.aggregatorConfig.tPlus ?? '—'}s</span>
                   </div>
                   <div className="config-item">
                     <span className="config-label">Max Oracle Fee</span>

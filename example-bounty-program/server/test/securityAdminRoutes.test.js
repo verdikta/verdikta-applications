@@ -75,6 +75,34 @@ describe('admin routes reachable by any client', () => {
   });
 });
 
+describe('pinning routes are limited per client address', () => {
+  it('answers 429 past the budget', async () => {
+    jest.resetModules();
+    process.env.PIN_RATE_LIMIT_MAX = '2';
+    let a;
+    jest.isolateModules(() => {
+      const { limitPins } = require('../utils/pinLimit');
+      a = express(); a.post('/pin', limitPins, (req, res) => res.json({ ok: true }));
+    });
+    expect((await request(a).post('/pin')).status).toBe(200);
+    expect((await request(a).post('/pin')).status).toBe(200);
+    expect((await request(a).post('/pin')).status).toBe(429);
+    delete process.env.PIN_RATE_LIMIT_MAX;
+  });
+});
+
+describe('bot registration', () => {
+  it('is limited per client address and refuses non-string fields', async () => {
+    const botRoutes = require('../routes/botRoutes');
+    const a = express(); a.use(express.json()); a.use('/bots', botRoutes);
+    const bad = await request(a).post('/bots/register').send({ name: ['x', 'y', 'z'], ownerAddress: '0x' + '1'.repeat(40) });
+    expect(bad.status).toBe(400);
+    for (let i = 0; i < 9; i++) botRoutes.registerLimiter.hit('::ffff:127.0.0.1');
+    const limited = await request(a).post('/bots/register').send({ name: 'Bot', ownerAddress: '0x' + '1'.repeat(40) });
+    expect(limited.status).toBe(429);
+  });
+});
+
 describe('frontend origin check', () => {
   const clientIdentification = require('../middleware/clientIdentification');
   function run(origin) {

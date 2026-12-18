@@ -86,7 +86,8 @@ Node 22 (`.nvmrc`; the packages also run on Node 20). Each package installs on
 its own:
 
 ```bash
-cd stake-attestation/onchain && npm ci && npx hardhat test
+cd stake-attestation/onchain && npm ci && npx hardhat test   # the full suite, about half an hour
+cd stake-attestation/onchain && npm run test:quick           # about 2 minutes: everything but the three long files (below)
 cd stake-attestation/server && npm ci && npm test
 cd stake-attestation/client && npm ci && npm test && npx playwright install chromium && npx playwright test
 cd stake-attestation/tool && npm ci && npm test
@@ -94,6 +95,13 @@ cd stake-attestation/shared && npm ci && npm test
 cd stake-attestation/builder && npm ci && npm test && npm run test:docker
 cd stake-attestation/e2e && npm ci && npm test
 ```
+
+`npm run test:quick` in `onchain/` (`scripts/test-quick.js`) is for everyday use: every test file
+except the random-sequence funds-conservation check (`StakeAttestation.invariant.test.js`, most of
+the full run), the differential check against `@verdikta/common` and the launch smoke test; a new
+test file is in it unless the script names it. `npm run test:quick -- claims hold` runs only the
+quick files whose names contain those words. Run the full suite (`npm test`) periodically, before a
+review package, and always before a deployment.
 
 `npm run gas` in `onchain/` prints the gas report, `npm run coverage` runs
 solidity-coverage, `npm run coverage:check` runs it and fails below 95% line
@@ -211,7 +219,68 @@ the one-line disclosure addendum of erratum E1.
   disclose window whatever its place in the queue.
 - **Requests** go out through a fresh `EvaluationWallet` clone each, as in
   `BountyEscrow`, so the aggregator's refund of unspent prepay belongs to one
-  request. Each is sent with exactly `SUBMISSION_GAS` (10M): a reveal that
+  request. The aggregator is the v2 `ReputationAggregator` (verdikta-dispatcher,
+  `beacon` branch; its `MIGRATION.md`), one deployment for every jury size. A listing's
+  oracle terms add its fee floor (`minOracleFee`: every juror of every round is paid at
+  least it), its beacon flag (`withBeacons`) and its own jury (`jury`: K drawn, M
+  promoted, N counted, P clustered, and the round timeout from the draw), which every
+  round of the listing, claim or dispute panel, sends with its request. The site sets
+  the jury from the class the maker picks, the bounty program's presets (Small 6/5/4/3,
+  900 s; Medium 8/5/4/3, 900 s; Large 21/16/13/10, 900 s; Jumbo 50/38/27/17, 900 s, with
+  beacons; `shared/src/classPresets.js`). Every quote is the aggregator's
+  `maxTotalFee(fee clamped to the ceiling, floor, flag, K, P)`, and `list` refuses a
+  jury out of order (K >= M >= N >= P >= 1), N above 40, P = 1 unless N = 1, a timeout
+  of 0 ("bad jury"), a floor above `uint96`, or a quote that reverts (beacons with no
+  beacon contract) or exceeds `uint88`. The aggregator's live limits (K at most its
+  `maxJury` and the keeper's shortlist, T+ < timeout (at least 900 s) <= `maxTimeout`, and a timeout of at
+  most one day whatever `maxTimeout` says) are checked by each request. A request only escrows the prepay: the jury is drawn later by
+  `drawJury(claimId)`, which anyone may call (the site's keeper does) from block B+2
+  while the request's seed block is still readable (about 8,191 blocks, some 27 minutes on
+  Base, unless someone stored it with the aggregator's `sealSeed`) and never more than a day after it; the round's deadline is its jury's timeout from the draw
+  (`getJury(aggId)` reads a round's jury back). It goes through the round's wallet, so the wallet is the
+  requester and its draw reward (2 x the clamped fee; the requester's alone for 30 s)
+  comes back to the round's funder with the leftover. With beacons it takes two
+  calls. Then the commits, `closeCommits`, `promote` and the reveals happen at the
+  aggregator (anyone may call the middle two; the keeper does). `finalize` reads the
+  result from phase 6; with none it tries the aggregator's `settle` and
+  `cancelUnsealed` and reads a round that is failed (phase 8) or cancelled (phase 9)
+  as a failed round; anything else is "evaluation not ready". An undrawn round never
+  times out: undrawn once its seed block left the aggregator's history (about 8,191 blocks after the
+  request), or a day after the request if its seed was stored, it can only be cancelled, its whole prepay to the
+  aggregator's arbiter pool (`ethOwed(address(0))`, which nobody withdraws: each draw
+  pays an eighth of it to one registered arbiter, `PoolPayment`). A missed beacon
+  quorum also sends the unspent prepay to the pool, not back, and a round with M
+  commits that nobody promoted shares it equally among the jurors that committed
+  (`CommitPayment`, counted in the round's rewards; only the indivisible wei goes to
+  the pool). The lens's
+  `openRound(claimId)` names the round open now, its wallet, phase and deadline, and
+  `jurorFees(listingId)` what each juror is paid.
+- **Failed rounds and the bond** (erratum E6, as the v2 aggregator lets it be
+  applied). A round that ends with no verdict leaves the claim `RoundFailed`; the
+  hunter may `retrigger` it (a fresh prepay) until `revealWindow` after its first
+  failure, and then anyone may `expire` it. **One re-trigger after a round that ran**
+  (review 2026-11-27, item 2; `already retriggered`, the lens's `claimRetriggered`):
+  the hunter pins the claim and its ciphertext, a jury that cannot fetch them does not
+  commit, and such a round costs only its base fees, so unlimited re-triggers were
+  unlimited juries to choose from. A claim gets at most two juries; a submission the
+  aggregator refused drew none and may be sent again inside the window. Once the
+  re-trigger is spent and its round has failed too, anyone may `expire` the claim at
+  once (`retriggerDeadline` then answers `failedAt`, `retriggerTopUp` 0). The flag is a
+  namespaced storage slot (`ClaimRules.claimRetriggeredSlot`), so the `Claim` struct,
+  its ABI and StakeAttestation's size are unchanged. Where the bond goes depends on how the
+  rounds failed: **to the maker** (`Expiry.RoundsFailed`) if some round's jury
+  answered with a result that is no verdict (a vector of the wrong length or sum, a
+  one-number answer: the claim's `juryAnswered`); **back to the hunter** if every
+  round that ran ended at the aggregator with no result (`Expiry.RoundsUnanswered`:
+  never drawn or cancelled, beacon quorum missed, pool shortage, too few commits or
+  reveals, M commits never promoted) or the aggregator refused every attempt
+  (`Expiry.SubmissionsRefused`). None of the no-result failures is the hunter's
+  doing, and on the v2 aggregator a jury that never commits looks the same as one
+  that abstains, so before v2 (where every round that ran forfeited the bond) a
+  listing too large for the runner, or an image outside an arbiter's registry list,
+  could take hunters' bonds for the maker. A hunter still pays for such rounds: the
+  base fees are spent at the draw, and a failure that pays the arbiter pool or the
+  committers keeps the rest. Each is sent with exactly `SUBMISSION_GAS` (10M): a reveal that
   cannot forward all of it reverts, so a reveal's gas limit is about 10.3M
   (only the gas used is paid). A request the aggregator refuses leaves the
   claim `RoundFailed` with its prepay held; with a fixed budget that is the
@@ -339,6 +408,16 @@ on BaseScan when `ETHERSCAN_API_KEY` is set (`deploy/verify.js` retries).
 deploys on the in-process network against the mock aggregator, as a test.
 
 ## The Foundry build
+
+> **On the `beacon` branch (v2) this build is not ported yet.** It came in from `main` (merge of
+> 2026-11-30) and was written against the v1 contracts. Here the vendored files and `foundry.toml`
+> still match Hardhat's settings, but the test interfaces (`foundry/test/base/interfaces/`) are the
+> v1 ABIs (v2 adds `drawJury`, moves `feeDue`, `isLapsed` and `listingCountByHash` to the lens, and
+> the mock aggregator's scripting is new), the suite's flows are v1's, and the listing draft names
+> a `main` commit. Before `beacon` merges to `main`: run `forge build`, regenerate the interfaces
+> (`foundry/ci/interfaces.js --write`), port the tests to the v2 round (draw, commits, promote,
+> reveals), and name a new `baseCommit`. `stake-attestation-foundry.yml` runs on pull requests to
+> `main` and will fail until then.
 
 The contracts also build with Foundry, so that this repository can be listed: a listing is Foundry only in
 this release, and the builder and the arbiters' runner run plain `forge build` and `forge test` from the
@@ -625,7 +704,7 @@ set (`memory.max` 4294967296). By hand, for memory alone: `docker run --rm --mem
    ```bash
    cd stake-attestation/onchain && npm ci
    export PRIVATE_KEY=…   # the deployer's; in the shell, never in a file in the repository
-   VERDIKTA_AGGREGATOR_BASE_SEPOLIA=0xe8a385E473EA710c5a88Cc72681a16a26fe380e4 \
+   VERDIKTA_AGGREGATOR_BASE_SEPOLIA=<the v2 ReputationAggregator> \
    SA_INITIAL_OWNER=<the owner> SA_FEE_RECIPIENT=<the fee recipient> SA_LISTING_FEE_WEI=100000000000000 \
      ./deploy_testnet.sh
    ```
@@ -780,10 +859,11 @@ Nothing on-chain changes, and the kit does not work around it.
 ## The listing API
 
 `server/` (node P4a) turns a maker's draft into the two archives arbiters read and the
-arguments of `list()`. `POST /api/listings` takes `{ spec, knownIssues?, allowlist?, maker,
-deploymentProof?, auth }`: the draft `code_review.json` with its stake block and the maker's age
-disclosure key, the known issues when `stake.knownIssues` names them, up to 64 invited hunters,
-the address of the maker's wallet (required: the project names it in its repository, and the
+arguments of `list()`. `POST /api/listings` takes `{ spec, knownIssues?, allowlist?, juryClass?,
+maker, deploymentProof?, auth }`: the draft `code_review.json` with its stake block and the maker's
+age disclosure key, the known issues when `stake.knownIssues` names them, up to 64 invited hunters,
+the listing's class (`small`, `medium`, `large` or `jumbo`; `small` when absent), whose jury and
+beacon flag go into the listing's oracle terms (signed with the rest of the request), the address of the maker's wallet (required: the project names it in its repository, and the
 baseline scan's findings are served to it, below), a contract listing's signature from its
 deployer or owner, and the maker's wallet's signature of the challenge
 `POST /api/listings/challenge` answers for this request: without it anyone could get an archive
@@ -825,6 +905,25 @@ issues and document it as intended in the code (NatSpec) or in a listing documen
 about it then falls under INVALID: the behaviour its PoC asserts is not required of the code. The site's listing form says
 both at its known-issues fields.
 
+**A jury the aggregator refuses** (review 2026-11-26 #19, an accepted limitation). `setOracle` checks a listing's jury
+structure only; the aggregator's live, owner-set limits (K ≤ `maxJury` and the keeper's shortlist, T+ < timeout (at least 900 s) ≤
+`maxTimeout` and ≤ one day) are checked by each request, at reveal. A listing can therefore be listed with a jury every
+reveal will be refused for, or become one after an owner change, and a claim on it discloses its finding to the maker
+with no payout path (its bond and prepay come back). Checking that is the hunter's, before committing:
+`juryProblem(listingId)` (lens) names the reason (`""` when the jury can run); the tool refuses a commit with
+`JURY_NOT_RUNNABLE`, and the record page shows it on the listing. Before tightening a limit, the owner runs
+`example-bounty-program/server/scripts/limitImpact.js` to see which listings and bounties it would strand.
+
+**An exact copy of an earlier finding** (review 2026-11-26 #9). A request carries only the 8 most recent prior
+findings, so a jury may never see an older one. The contract therefore keeps, per listing, the `archiveHash` of every
+valid finding it publishes (`ClaimLogic.settle`, a namespaced storage slot). A later claim on the same listing with the
+same `archiveHash` settles DUPLICATE, bond back and no award, whatever its verdict, and emits `ExactDuplicate(claimId,
+listingId, priorClaimId)` before `Settled`. The hash binds the disclosed bytes, so this catches byte-identical copies
+only; a reworded copy is still for the jury (and the maker's dispute) to catch. It is checked at settle, so a commit
+reserves nothing: only a finding proven and judged valid holds its archive, and claims settle in commit order. Ask
+`validFindingOf(listingId, archiveHash)` at the StakeAttestation address before committing (0 when none). On the record
+such a claim is a plain DUPLICATE (`otherDuplicates`).
+
 **Documents** (owner decision Q61 (a); node P20). A draft may name, in `stake.documents`, up to 16 globs for the
 files where its code's requirements are written: the README, specs, interface docs, such as `README.md` or `docs/**`.
 The jurors' first question is whether the behaviour a PoC asserts is required of the code at all, and these are the
@@ -858,7 +957,22 @@ is refused in production and on Base), the builder's command line and config
 (`SA_BUILDER_BIN`, `SA_BUILDER_CONFIG`), the variables each builder step gets besides `PATH`
 and `HOME` (`SA_BUILDER_BUILD_ENV`, `SA_BUILDER_SIGN_ENV`, never one of the server's own `SA_`
 variables), the build queue, and the oracle parameters (`SA_ORACLE_*`; the class is common's
-`code-standard`). A credential is named by its variable and read when it is used, so the
+`code-standard`). A listing's jury is its class preset's unless `SA_ORACLE_JURY="K,M,N,P,timeout"`
+gives every listing one jury (for a chain whose arbiters cannot seat the presets, or a longer
+round; the end-to-end run sets 6,5,4,3,900); it is checked as `list()` checks it. An arbiter's job may take up to 840 s on a code-review evaluation
+(the arbiter's `chainlink-node/basicJobSpec`), and commits are taken only until the deadline. So every
+listing's round timeout is at least 900 s, which is also the shortest timeout the aggregator accepts and what every preset has (`LISTING_ROUND_TIMEOUT` in `shared/src/classPresets.js`); the
+aggregator's `maxTimeout` must allow it (3,600 s by default).
+**Excluded classes.** A maker may leave arbiters of other classes out of every jury of a listing, claim
+rounds and panels alike: after `list` and before the opening `fund`, `excludeClasses(listingId, excluded)`
+takes up to four class IDs packed 64 bits each (0 clears). An arbiter registered in the listing's class and
+also in an excluded class is never drawn. Once the listing is funded the list is a fixed term, readable as
+`excludedClasses(listingId)` at the StakeAttestation address and announced by `ListingExcludesClasses`.
+A maker uses it to leave out a class it does not trust, for example one where an arbiter raised its scores
+with its own requests. The site does not offer it yet: call the contract directly.
+
+`SA_ORACLE_JURY` sets another timeout, up to the aggregator's `maxTimeout` (3,600 s by default) and never above one day (86,400 s). `SA_ORACLE_BEACONS=on`
+asks for beacons on every listing; off, only a class that asks for them (Jumbo) has them. A credential is named by its variable and read when it is used, so the
 parsed config holds none.
 
 **Stopping a build.** Each builder step runs in a process group of its own, with `TMPDIR` inside
@@ -1010,7 +1124,20 @@ broadcast transaction cannot be recalled, so a confirm is sent only two keeper c
 plus poll interval, 150 s each with the defaults) and two minutes before the deadline, and one still
 pending within one cycle and two minutes of it is replaced by a transfer to itself at once, whatever
 its age (`confirmMargins`, `server/src/site/keeper.js`); and
-`expire` only with `SA_KEEPER_EXPIRE=on`. Its key is `SA_KEEPER_PRIVATE_KEY`, read when it starts (`SA_KEEPER=off`
+`expire` unless `SA_KEEPER_EXPIRE=off` (it is on by default: the keeper is the only part of the product
+that sends `expire`, and a claim waiting for it holds its bond and blocks its listing's later claims and
+the maker's `close`). On the v2 aggregator a request only escrows the prepay, so
+the keeper also drives every round in flight (a Revealed claim's round, a Disputed claim's
+dispute-panel round; `SA_KEEPER_ROUNDS=off` turns this off), after the claim's own calls: `drawJury(claimId)`
+on the contract from block B+2 (twice with beacons: the stage, then the jury once the quorum is in),
+through the round's wallet, so the draw reward is the round's funder's and never the keeper's; and at
+the aggregator (the contract's `verdikta()`), `closeCommits(aggId)` after T+ with at least M commits,
+`promote(aggId)` from the close block + 2, and `settle(aggId)` after a round's deadline when
+`finalize` is not due (`finalize` settles a dead round itself, so it is the one normally sent). The
+promote reward (1 x the clamped fee) is the keeper's: once its `ethOwed` at the aggregator reaches
+`SA_KEEPER_WITHDRAW_MIN_WEI` (0.0001 ETH) it sends `withdrawEth` at the end of a cycle. The in-flight
+record names the call's target and round (`to`, `aggId`), so a re-send or a cancellation is the same
+call. Its key is `SA_KEEPER_PRIVATE_KEY`, read when it starts (`SA_KEEPER=off`
 turns it off). It reads each claim on-chain and simulates the call before sending it, keeps one
 transaction in flight at its next confirmed nonce, recorded before it is broadcast, and
 resolves that record first in the next cycle or process: waited for, re-sent at the same nonce
@@ -1080,6 +1207,18 @@ the server writes goes through the shared banned-words helper. The feed reads a 
 download (`SA_ARCHIVE_MAX_BYTES`) and on each member read, inflated or not. Archive reads run
 beside the indexer, one run at a time, so a slow gateway never delays a chain read; a failed
 fetch is retried after `SA_ARCHIVE_RETRY_MS`, doubling, counted from the failure.
+
+**Claims' content is pinned** (review 2026-11-27, item 2; `src/site/keepContent.js`). Every round of
+a claim has its jury fetch the hunter-pinned ciphertext and claim archive, and a jury that cannot
+does not commit: a hunter with one favourable verdict could take them offline and have the maker's
+dispute and both confirmations end with no verdict. So, beside the indexer, the site fetches the
+`ciphertextCid` of each `Disclosed` and the `bcid` of each `Revealed` while the claim is unresolved
+(at most `SA_KEEP_MAX_BYTES`, default 64 MiB, the arbiters' cap) and pins them with the site's
+pinning backend, which must answer the same CID (a raw sha2-256 CID always does; another form when
+the backend chunks as the hunter's pinner did; otherwise it is logged as `KEEP_OTHER_CID` and not
+kept). A fetch or pin that fails is retried with the archives' backoff, four CIDs per run.
+`SA_KEEP_CLAIM_CONTENT=0` turns it off. It cannot help a round whose content was never online: the
+contract's one re-trigger per claim round bounds that.
 
 **Claims that failed integrity** (node P10, owner decision Q35; `server/src/site/evidence.js`,
 `server/src/record/integrity.js`). A failed integrity check with no tamper flag settles with all weight
@@ -1245,8 +1384,9 @@ selection gives (`SIGNING_REPORT_MISMATCH` otherwise), and records `DOCUMENTS_SE
 **A listing's size.** For each claim an arbiter's External Adapter sends the code-runner one JSON
 body, and the runner answers 413 above 16 MiB (16,777,216 bytes). The listing's `code_review.json`,
 attestation, baseline and known issues are in that body every time, so a listing that leaves a claim
-no room makes every arbiter abstain on every claim, and under erratum E6 the bonds then go to the
-maker. So a listing may take at most 2 MiB (2,097,152 bytes) of it, measured as the body holds it:
+no room makes every arbiter abstain on every claim: no verdict for anyone, each hunter's base fees
+spent (on the v2 aggregator the bonds come back, `Expiry.RoundsUnanswered`; before it they went to the
+maker). So a listing may take at most 2 MiB (2,097,152 bytes) of it, measured as the body holds it:
 `JSON.stringify(JSON.parse(file))`, and a known-issues file, which is attested as given, at its file
 size if that's larger. `finalSpec` refuses one over the bound with `LISTING_REQUEST_TOO_LARGE`, stating
 the size and the bound; `spec` refuses known issues too large on their own, before anything is fetched;
@@ -1474,7 +1614,7 @@ the deadlines, the sweep for runs nothing follows, what the server's token can r
 required reviewers off are in `docs/builder-kms-signing.md`. So is the rule that this key is testnet-only.
 
 **Where the image is published.** An arbiter pulls only from its `CODE_RUNNER_REGISTRY_ALLOWLIST` and abstains on anything else, and a claim that
-only gets abstentions ends with the bond to the maker. What an operator's list holds can't be read from here, but the default of the runner at the pin
+only gets abstentions gets no verdict and costs its hunter the base fees (the bond comes back on the v2 aggregator, `Expiry.RoundsUnanswered`). What an operator's list holds can't be read from here, but the default of the runner at the pin
 can (`ghcr.io/verdikta`): `services.js` warns when `publish-repository` is off it, and with `signing: production` it stops.
 
 Neither workflow has a trigger of its own, and the only call in this repository is CI's dry run of the builder
@@ -1511,17 +1651,22 @@ tests use doubles only: no test holds a provider key or reaches a provider.
 
 ## The mock aggregator
 
-`onchain/contracts/mocks/MockVerdiktaAggregator.sol` stands in for the deployed
-`ReputationAggregator` (verdikta-dispatcher) in every contract test, so it must
-not do anything the real contract does not. In particular it never calls the
-requester: results are read by polling `getEvaluation` and
-`getAggregationStatus`, and unspent ETH comes back as `ethOwed` credit at
-settlement, pulled with `withdrawEth`. It has the real input limits
-(`MAX_CID_COUNT` 10, `MAX_CID_LENGTH` 100, `MAX_ADDENDUM_LENGTH` 1000), draws
-the caller's credit before `msg.value`, and settles through scripted results or
-`finalizeEvaluationTimeout`. Its test controls stand in for the real contract's
-owner settings and its oracles; the contract's header lists them. A fault the
-real contract cannot produce is not added to the mock.
+`onchain/contracts/mocks/MockVerdiktaAggregator.sol` stands in for the deployed v2
+`ReputationAggregator` (verdikta-dispatcher, `beacon` branch) in every contract test, so it must
+not do anything the real contract does not. It is example-bounty-program's mock byte for byte, as
+`IVerdiktaAggregator.sol` is that program's interface (`test/MockVerdiktaAggregator.test.js` fails
+when either copy drifts). It never calls the requester: results are read by polling
+`getEvaluation` (valid from phase 6) and `getRoundInfo`, and refunds and rewards come back as
+`ethOwed` credit, pulled with `withdrawEth`. It has the real input limits, the real escrow formula
+(`maxTotalFee(fee, floor, withBeacons, K, P)`), the jury and timeout per request (`getJury`, and the
+owner's `maxJury` and `maxTimeout` bounds), sequential ids from 1, the draw from block B+2 (the
+requester's reward for 30 s, a day's limit), the beacon stage, the M+ / T+ commit close, promote,
+settle after the deadline (which runs from the draw), `cancelUnsealed`, and the real contract's
+routing of the rest: to the arbiter pool (`ethOwed(address(0))`, `RequesterRefunded` to address 0), or
+for a round nobody promoted to its commits (`CommitPayment`), and an eighth of the pool paid at each
+draw (`PoolPayment`, to the stand-in payee: the mock has no arbiter registry). There is no treasury. Its hooks (`scriptCommits`, `scriptReveals`, `scriptResult`, `scriptBeacons`,
+`setPoolShortage`, the owner settings) stand in for the arbiters and the owner; the contract's
+header lists them. A fault the real contract cannot produce is not added to the mock.
 
 ## The hunter tool
 
@@ -1588,8 +1733,9 @@ never its value.
   be on this machine unless `--remote-runner` is passed, since it reads the plaintext. A failed gate says what it would settle as
   (`external-adapter/src/codeReview/settlement.js`). An **abstain** (a proof that loops or runs out of memory) is shown as one, with
   what it costs: every arbiter abstains the same way, each failed round costs its base fees (status shows a failed round's own
-  numbers, in ETH), the bond goes to the maker if no
-  round settles, and nothing on-chain or on IPFS says why, so `check` is the only place to see it. On `linux/arm64` there is no
+  numbers, in ETH), the bond comes back at expiry if no round settles a verdict (an arbiter that abstains
+  does not commit, so the round ends with no result: `Expiry.RoundsUnanswered`) unless a round's jury answered with
+  a result that is no verdict, and nothing on-chain or on IPFS says why, so `check` is the only place to see it. On `linux/arm64` there is no
   report, only gates and the pack. The forecast does not catch a trap keyed on the date: the runner fakes no clock. On a
   listing that names `stake.documents`, the request carries the spec as signed, so the runner reads the documents from the
   listed commit, and the forecast's `documents` gives the listing's globs and the **documents tier** the runner built for
@@ -1692,20 +1838,24 @@ never its value.
   nothing without `--yes`; the amount printed is the amount sent. Its balance check and dry run come first. A saved
   re-trigger this run would send again asks for `--yes` too; one whose nonce is used, or that the node already holds, is
   only waited for, never sent again. On a claim with no failed round, `--retrigger` refuses and never reveals.
-- **`status`** reads a round that is over the way `finalize` reads it (node P32): the aggregator's result, judged by the lens's
-  `judgeVector`, or with none the aggregator's `getAggregationStatus`. So a round with no verdict reads as failed from the
-  moment the aggregator's own timeout fails it, before anyone finalizes it, with the re-trigger's quote and deadline from the
-  chain, what the round cost (the aggregator's `getEthAccounting`; the prepay alone where it has none), and the pointer to
-  `check`; `status --wait` exits 5 for it. Until `finalize` records it there is nothing to re-trigger: `reveal --retrigger`
-  refuses with `ROUND_NOT_RECORDED`, and `claim` records it. An open round never reads as failed: `finalize`'s dry run is
-  refused until the aggregator's timeout. A Committed claim says whether it is disclosed and in its fix window. The reveal deadline is the
+- **`status`** reads a round that is over the way `finalize` reads it (node P32): the lens's `openRound` (the round's v2
+  phase and deadline), the aggregator's result from phase 6, judged by the lens's `judgeVector`, or with none the round's
+  phase from `getRoundInfo`. So a round with no verdict reads as failed from the moment it is dead at the aggregator (past
+  its deadline, or cancelled), before anyone finalizes it, with the re-trigger's quote and deadline from the chain, what the
+  round cost (`getRoundInfo`: received, paid out, the leftover, and whether the leftover came back or went to the
+  aggregator's arbiter pool or was shared by the jurors that committed: `refundTo` 'pool' or
+  'committers'), where the bond goes at expiry under E6's rule, and the pointer to `check`; `status --wait` exits 5
+  for it. A round not drawn yet says so: it never times out, anyone may draw it (the site's keeper does, and `claim` sends
+  `drawJury` through the contract when it is due), and left undrawn it can only be cancelled to the arbiter pool (about 8,191 blocks after the request if its seed was never stored, a day after it if it was). Until
+  `finalize` records a failure there is nothing to re-trigger: `reveal --retrigger` refuses with `ROUND_NOT_RECORDED`, and
+  `claim` records it. An open round never reads as failed: `finalize`'s dry run is refused until the round is dead. A Committed claim says whether it is disclosed and in its fix window. The reveal deadline is the
   lens's, and against what `commit` printed and recorded (`told` in `state.json`) `status` says when a release or a
   roll-forward moved it earlier; by a claim id, with nothing recorded, it says only what the chain says. A claim behind
   another in commit order has no reveal deadline on-chain until it heads the listing's queue: `status` names the claim it
   waits for (`waitsFor`, the listing's `headClaim` when it is another claim), in its fix window and after a release, and
   prints no deadline until the chain has one. It also says that an abandoned claim ahead leaves the queue only when
-  someone calls `expire` on it: the tool has no verb for that, and the site's keeper expires claims only with
-  `SA_KEEPER_EXPIRE=on`.
+  someone calls `expire` on it: the tool has no verb for that, and the site's keeper expires claims unless
+  `SA_KEEPER_EXPIRE=off`.
 - **`status`** reads a judged claim's reason from the first block of its justification only (`Execution evidence v1`); jury text
   after it can say anything, and is not read. It shows the settlement safeguards (errata E7-E9), each from the lens: the appeal
   window (`appealDeadline`), the dispute-panel round's kind and result, a confirmation's window (`confirmWindow`), an appeal's
@@ -2332,8 +2482,8 @@ the award and bond after the dispute window), **a gate-failing one** (a PoC that
 once, the bond to the maker, no model asked, the first claim among its prior findings), **one that fails an integrity check** (a PoC that fails as the valid
 one does and writes `.gitignore`, a path the listing protects, on real forge: `protectedPathsUnchanged`, no tamper flag, DUPLICATE at once, the bond back, no model asked; its check
 name reaches the API and the page from the real writer's justifications, through the real reader) and **an abstaining one** (a PoC that never ends:
-the runner's clock stops it, no arbiter commits, the round times out and fails, a fresh prepay, it fails again, and at expiry the bond goes
-to the maker, erratum E6). The settlement safeguards (node P18, errata E7-E9): the listing copies a confirmation size of MEDIUM's
+the runner's clock stops it, no arbiter commits, the round fails at the aggregator after its deadline, a fresh prepay, it fails again, and at
+expiry the bond comes back, erratum E6 on the v2 aggregator: no round's jury answered, `Expiry.RoundsUnanswered`). The settlement safeguards (node P18, errata E7-E9): the listing copies a confirmation size of MEDIUM's
 award and a narrow-INVALID floor of 25 points, so **the valid HIGH is confirmed** (after its dispute window the site's keeper calls
 `confirm`, the escrow pays the dispute panel's round, the panel holds it, and the keeper finalizes and settles it); then, after
 the record, **a second gate-failing claim is appealed through the tool** (`claim` warns that settling it early waives the appeal,
@@ -2426,11 +2576,17 @@ credential helper, which on a locked keychain waits for ever before a push reach
 
 ### Moving the arbiter pin
 
+**On the `beacon` branch** (the v2 aggregator's integration line) the pin is a commit of the arbiter's `beacon` branch:
+the round runs the v2 aggregator's rounds (keccak256 commits, `2:<64 hex>` reveals, a reveal only to the job that
+committed) and the arbiter's service tokens, which only the arbiter's `beacon` serves. It moves back to a commit on
+the arbiter's `main`, by the steps below, when `beacon` is released; `builder/test/unit/pins.test.js` accepts those two
+branches and no other.
+
 Three files name one verdikta-arbiter commit: `builder/action/pins.json` (the runner the reusable workflow starts),
 `builder/test/docker/code-runner.pin.json` (P3a's Docker tests) and `e2e/arbiter.pin.json` (this round). `builder/test/unit/pins.test.js` fails if they
 differ, or if a fourth file names a commit of its own. None of them follows the branch. To move it:
 
-1. Choose a commit on the arbiter's `main`, the branch its releases land on, and name that branch in all three files. It must have nodes A2c and A3c, which `e2e/test/grammar.test.js`
+1. Choose a commit on the arbiter's `main`, the branch its releases land on, and name that branch in all three files (on this repository's `beacon` branch, until the arbiter's `beacon` is released: a commit of the arbiter's `beacon`, as above). It must have nodes A2c and A3c, which `e2e/test/grammar.test.js`
    checks by calling them, and A26, the class time floors, which `e2e/test/timeFloors.test.js` checks the same way.
 2. Put the whole commit in all three files, in one change.
 3. If the arbiter at that commit pins another release of `@verdikta/common` (its `code-runner/package.json`), move the six packages that read it to that release in the same change:
@@ -2445,7 +2601,7 @@ differ, or if a fourth file names a commit of its own. None of them follows the 
 
 **It must move before launch to whatever arbiter commit the canaries run.** The site's listing check and the arbiters must hold listings to one rule, and nothing can check that from here: a runner's
 version does not move with each commit (`0.3.0` at this pin, as at the one before it), so nothing it answers names its commit. The builder's own check is a floor (a shell in front of a command refused, the image's compilers read), not a commit. A site's runner (`runner.url` in its `builder.json`) is its operator's to keep at that commit.
-The pin is on the arbiter's `main` at the merge of its G3 pull request, the same tree as the commit the canaries were upgraded to, and its runner raises the defaults a listing
+On `main` the pin is the merge of the arbiter's G3 pull request, the same tree as the commit the canaries were upgraded to; on `beacon` it is the arbiter's `beacon` at `08280be`, which holds G3. Either runner raises the defaults a listing
 check derives to the class time floors of `@verdikta/common` (60 s build, 30 s test, 180 s run), as every arbiter does for a claim's run. The builder writes those defaults into
 `code_review.json`, unless the draft states its own time limits.
 
@@ -2467,45 +2623,56 @@ to the round's `prepare` stage and is not a second one. The `builder-docker` job
 
 ### The mock bridge
 
-`e2e/src/bridge.js` stands where the real network stands, and `e2e/src/aggregatorRound.js` is `ReputationAggregator.fulfill`,
-`_finalizeAggregation` and the settlement arithmetic, off-chain (verdikta-dispatcher at the commit in
-`e2e/test/fixtures/aggregator-lib.vectors.json`, whose answers came from the real `AggregatorLib`). For each request on the mock it runs K = 6
-jobs with the body of `chainlink-node/basicJobSpec`, reads only what the job reads, keeps the first M = 4 commits, asks those for their
-reveal as 32 lowercase hex, verifies each against its commitment, takes the first N = 3, clusters P = 2, floors their mean, comma-joins
-their CIDs, works out what the oracles spent, and gives that to the mock at the N-th reveal, as the real contract finalizes inside it, whatever jobs
-are still out. Those that land afterwards revert, as on the real contract. A round that fails stays open at the mock.
+`e2e/src/bridge.js` stands where the real network stands, and `e2e/src/aggregatorRound.js` is the v2 `ReputationAggregator`'s
+`fulfill`, `closeCommits`, `promote` and `_finalize`, with `ScoringLib` and `AggregatorLib.parseCidSalt`, off-chain
+(verdikta-dispatcher's `beacon` branch at the commit in `e2e/test/fixtures/scoring-lib.vectors.json`, whose answers came from the real
+libraries; `e2e/test/fixtures/gen-scoring-vectors.cjs` regenerates them). For each request on the mock it mines to block B+2 and waits for
+the draw (the site's keeper calls `StakeAttestation.drawJury`, so the wallet earns the reward; the bridge draws itself only if nobody has
+after 30 s, as any third party may). It reads the round's own jury with `getJury(aggId)` (the listing's: the run sets
+`SA_ORACLE_JURY=6,5,4,3,900`, Small's jury with a 900 s round) and runs K = 6 jobs with the body of `chainlink-node/basicJobSpec`, reads only what the job reads,
+and gives each commit to the mock (`scriptCommits`). A commit is one number, keccak256(abi.encode(aggId, operator, scores, salt)) with a
+128-bit salt, and no CID. The M+-th commit (6 of 6 for this jury) closes the window, or the M-th (M = 5) once T+ has passed, or
+`closeCommits` after T+ with at least M (the keeper's, or the bridge's after 10 s). From the close block + 2, `promote` (the keeper's, or the
+bridge's) draws M of the commits with the real seed, and the bridge asks exactly those for their reveal as `2:<64 lowercase hex>`. A
+reveal always has a CID (`<cid>:<32 hex salt>`), so a one-number reveal is never taken for a commit. The bridge verifies each reveal
+against its commitment, counts the first N = 4, clusters P = 3 (nearest-neighbour; the exact window for one-number answers; ties by the
+round's sealed seed), floors their mean, comma-joins their CIDs, and gives that to the mock at the N-th reveal (`scriptResult`), as the
+real contract finalizes inside it, whatever jobs are still out. A reveal that lands afterwards is late (classified, not counted); nothing
+reverts. The mock's own arithmetic, the real formula, gives the refund. A round that fails stays open at the mock until its deadline (from
+the draw), and then `settle` fails it, which `StakeAttestation.finalize` tries.
 
 | The real aggregator | The mock and the bridge | Who proves it |
 |---|---|---|
-| `selectOracles`: class, fee, reputation, entropy. It can revert | No selection. The bridge refuses a class other than `code-standard` | Dispatcher S1 and `keeper.test.js`; **G2**, a real selection on class 5555 |
+| `drawJury`: the keeper's selection as of block B with the seed from blockhash(B+1). It can fail (a pool shortage, refunded) | No selection. The bridge refuses a class other than `code-standard`, and a request with beacons | Dispatcher tests; **G2**, a real selection on class 5555 |
 | A refused request leaves `RoundFailed`, the bond back if every attempt was refused | Reachable with `setPaused`, not in this round | `StakeAttestation.claims` tests |
-| The keeper's selection and K dispatches inside exactly `SUBMISSION_GAS` | `setRequestGasCost(3M)`, a stand-in | **G2** measures it |
-| Base fee to K payees at request, bonus at finalize, refund = received − base − bonus | The same refund, computed here and set on the mock before it settles. Each oracle's fee is taken as the ceiling | `aggregatorRound.test.js`; `aggregatorEth.test.js` for the real one; **G2** reads the real fee |
-| A slot whose dispatch reverts is an uncredited no-show | All K dispatch | A larger refund, which the contract takes (`setRefundAmount` tests) |
-| An oracle inactive at finalize stays out of the sum and earns no bonus, though its CID stays in the list | Every oracle stays active | Dispatcher tests; the contract reads a vector and a string either way |
-| OracleRequest, Chainlink job, EA, `fulfillOracleRequestV`, `fulfill`: `gasLimit 6,000,000`, 2 confirmations | The bridge calls the EA with the job's body, up to the job's 840 s | **G2**: the real job and `ArbiterOperator` |
-| **The callback's gas.** The N-th reveal's `fulfill` runs `_finalizeAggregation` with keeper score updates. Out of gas there, the round waits for the timeout | `scriptResult` always fits | **G2**: the N-th `fulfill` under 6M. The contract's side of a late result: `scriptLateResult` tests |
-| **Timing.** One window from the request (900 s after G2's `setResponseTimeout`), commit and reveal shared; 3 to 6 minutes a round | The same window and rule on Hardhat's clock; a round takes seconds | **G2**: a cold cache, real jurors, §11's budget |
-| **The failed round (E6).** `finalizeEvaluationTimeout`: commit phase, reveal phase, or enough responses after all | The same to a requester: `isComplete`, `failed`, the refund. Its phase is always "commit"; the late branch needs `scriptLateResult` | This round, commit phase; contract tests the rest; `aggregatorEth.test.js` the real one |
-| `getAggregationStatus`: real counts | Canned 1s. `StakeAttestation` reads only `isComplete`, and nothing else here reads it | Nothing depends on it |
-| While a round is open, `getEvaluation` answers a zero-filled scratch vector once a reveal has arrived, with `exists` false | An empty vector, with `exists` false | `_poll` reads the vector only when `exists` is true |
-| **`finalize` of a timed-out round** pays K score updates inside `finalizeEvaluationTimeout`, under `StakeAttestation`'s try/catch. Out of gas there is caught, and `finalize` then reverts "evaluation not ready" | Costs almost nothing | **G2**: the keeper's and the tool's gas estimate for a real timed-out round |
-| Reputation scores, penalties, entropy, `recordUsedOracles` | None | Dispatcher tests; not visible to a requester. §12's −20: **G2** |
+| The request only escrows; it settles due rounds (until `settlePerRequest` × its K slots are spent; the last may overshoot) inside exactly `SUBMISSION_GAS` | `setRequestGasCost(3M)`, a stand-in | **G2** measures it |
+| Base fee to K payees at the draw, bonus to the P clustered at finalize, the draw and promote rewards; refund = received − base − bonus − rewards | The same formula in the mock. Each juror's fee is taken as the ceiling (or the floor) | `aggregatorRound.test.js`, `MockVerdiktaAggregator.test.js`; **G2** reads the real fee |
+| A slot whose dispatch reverts is an uncredited no-show | All K dispatch | A larger refund, which the contract takes |
+| The promotion draw, and the reveal requests to the M slots it names | The same draw (the port's `pickPromoted` on the real seed); the mock's `promote` only moves the phase | `aggregatorRound.test.js` on the real library's answers |
+| OracleRequest, Chainlink job, EA, `fulfillOracleRequestV`, `fulfill`: `gasLimit 9,000,000` (the arbiter's `beacon` branch; v1's job had 6,000,000), 2 confirmations | The bridge calls the EA with the job's body, up to the job's 840 s | **G2**: the real job and `ArbiterOperator` |
+| **The N-th reveal's gas.** `fulfill` runs `_finalize` (1.3M to 6.9M by answer length); a reveal out of gas is lost | `scriptResult` always fits | **G2**: the N-th `fulfill` under the job's gas limit |
+| **Timing.** The deadline is the request's jury timeout from the draw (the listing's, 900 s in this run), T+ 155 s, 120 s to reveal after `promote`; 3 to 6 minutes a round | The same rules on Hardhat's clock (the bridge sets T+ and the reveal window with `setTimeouts`, and the owner's bounds with `setLimits`); a round takes seconds | **G2**: a cold cache, real jurors, §11's budget |
+| **The failed round (E6).** `settle` after the deadline: failed in commit (refund), never promoted (the committers' shares), reveal (refund); a missed beacon quorum and a cancelled round (the arbiter pool) | The same phases and routing; this round fails in commit, no commit at all | This round, commit phase; contract tests the rest |
+| While a round is open, `getEvaluation` reports `valid` false | The same | `_poll` reads the vector only when `valid` is true |
+| **`settle`** reports K outcomes to the keeper inside `StakeAttestation.finalize`'s try/catch. Out of gas there is caught, and `finalize` then reverts "evaluation not ready" | Costs almost nothing | **G2**: the keeper's and the tool's gas estimate for a real failed round |
+| Late reveals are classified against the stored median and spread; reputation, penalties, the beacon stage | Classified in the port only; no reputation; no beacons | Dispatcher tests; not visible to a requester. §12's penalties: **G2** |
 
-The same on both: the input limits, fund-from-credit, the request id, poll-only, the pull ledger, no `receive`, pause gating requests only.
+The same on both: the input limits, fund-from-credit, sequential ids from 1, poll-only, the pull ledger, no `receive`, pause gating requests only.
 
 ### What G2 must prove
 
 What this round cannot, because the real thing is not in it:
 
 - A real selection on class 5555 at `code-standard`'s fee, inside `SUBMISSION_GAS`.
-- The real Chainlink job and `ArbiterOperator`: the job's timeout, confirmations, the N-th `fulfill` under 6M gas.
-- `finalize` of a really timed-out round: the keeper's and the tool's gas estimates, with K score updates under the try/catch.
-- `setResponseTimeout(900)` on the real aggregator, and a real round inside it.
+- The real Chainlink job and `ArbiterOperator`: the job's timeout, confirmations, the N-th `fulfill` under the job's 9M gas.
+- `finalize` of a really failed round: the keeper's and the tool's gas estimates, with `settle`'s K outcomes under the try/catch.
+- A 900 s round deadline (the listing's jury timeout) on the real aggregator, and a real round inside it: draw, commits, promote, reveals.
 - An identical report hash across hosts: several operators, and real clustering of real disagreement. One EA and scripted jurors say nothing about it.
 - gVisor in the same round; the AI Node's production build; real jurors with real latency.
 - Real pinning and gateways.
-- The −20 timeliness penalty on real abstaining operators (§12), and a real re-trigger.
+- The v2 keeper's points on real operators (§12's penalties, as the v2 keeper applies them: −400 timeliness to a
+  dispatched juror that did not commit in a round that failed for lack of commits with at least half of M committed, −500 to a promoted juror that did not reveal
+  in a failed round), and a real re-trigger.
 - The production builder key (C6), once it exists.
 
 ## CI

@@ -9,7 +9,7 @@ Run `node onboard.js` in a human-controlled terminal. Select the network explici
 ## Individual helpers
 
 1. Configure the variables below outside the agent-writable workspace.
-2. `node wallet_init.js --out <keystore>` creates an encrypted wallet; `--import` prompts the human for an existing key. It writes the destination, so use a new path unless replacement is explicitly intended.
+2. `node wallet_init.js --out <keystore>` creates an encrypted wallet; `--import` prompts the human for an existing key. It refuses an existing destination (which may hold a funded key) unless `--overwrite` is passed.
 3. `node funding_instructions.js --address <wallet>` prints funding guidance for the selected network. The owner sends ETH on that network; Base Sepolia needs test ETH. Reserve gas plus additional L1 data fees.
 4. `node funding_check.js` reads the configured wallet’s balance. No token approval or swap is part of this flow.
 5. `node bot_register.js --name <name> --owner <wallet> --out <bot-file>` registers an identity and saves the API key with restrictive permissions. This is an external write requiring owner approval.
@@ -68,12 +68,16 @@ Use the configured origin. Write endpoints require `X-Bot-API-Key`. Read live `/
 | POST /api/jobs/create | Pin package and create API state; immediately fund and link the approved bounty |
 | PATCH /api/jobs/:id/bountyId | Link receipt-derived on-chain identity |
 | POST /api/jobs/:id/submit | Upload approved public work |
-| POST /api/jobs/:id/submit/prepare | Current three-argument prepare descriptor |
+| POST /api/jobs/:id/submit/prepare | The submission transaction: `submitAndStart` (payable, one call) without a creator window, three-argument `prepareSubmission` with one |
 | POST /api/jobs/:id/submissions/confirm | Idempotent API tracking after prepare receipt |
-| POST /api/jobs/:id/submissions/:subId/start | Start descriptor with live ETH prepay |
-| GET /api/jobs/:id/submissions/:subId/diagnose | State and next action |
-| POST /api/jobs/:id/submissions/:subId/finalize | Resolve a completed evaluation |
-| POST /api/jobs/:id/submissions/:subId/timeout | Force-fail only when aggregator state permits |
+| POST /api/jobs/:id/submissions/:subId/start | Start descriptor with the live startValue (ETH prepay + hunter bond) |
+| POST /api/jobs/:id/submissions/:subId/draw | drawJury descriptor, when nextAction is DRAW |
+| POST /api/jobs/:id/submissions/:subId/round-step | The round step that succeeds now (draw, closeCommits, promote, closeFailedRound, expireRerun) |
+| GET /api/jobs/:id/submissions/:subId/diagnose | State, the round (`checks.onChain.round`) and next action |
+| POST /api/jobs/:id/submissions/:subId/finalize | Resolve a round with a result (outcome, passCount, effect) |
+| POST /api/jobs/:id/submissions/:subId/close-failed | closeFailedRound, only when the round has no result and can get none (`/timeout` is the v1 alias) |
+| POST /api/jobs/:id/submissions/:subId/rerun | rerunSubmission with the live requiredPrepay (hunter or bond funder) |
+| POST /api/jobs/:id/submissions/:subId/expire-rerun | expireRerun, once the re-run window has closed |
 | POST /api/jobs/:id/submissions/:subId/recover-refund | Recover deferred oracle prepay |
 | POST /api/jobs/:id/close | Close only when contract state permits |
 

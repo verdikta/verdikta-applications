@@ -2,34 +2,36 @@
  * Arbiter score spread: how far apart the arbiters' scores are for the same
  * submission in the same evaluation round.
  *
- * For every bounty submission evaluated by the ReputationAggregator, the round
- * sends reveal requests to the first M=4 arbiters that committed. The
- * aggregator finalizes on the N=3rd valid reveal, and a 4th reveal that lands
- * later is rejected by the aggregator. The operator transaction still
- * succeeds, though, so its scores are on chain in the operator's calldata.
- * This module recovers all 3 or 4 reveals per round:
+ * v2 aggregator: a finalized round (phase 6 final or 7 settled) keeps every
+ * counted reveal's raw scores on chain, read with getOutcomeScores(aggId, o), in
+ * reveal order (r.order). A round has exactly N counted reveals (the N-th
+ * finalizes it: 4 / 13 / 27 for the small / medium / large juries). The
+ * RevealReceived(aggId, slot, late=false) events give that order as slots, and
+ * getSlot(aggId, slot) the arbiter (operator and key; the keeper's jobIdOf(key)
+ * names its Chainlink job). Every counted reveal was checked against its commit.
+ * A late reveal (after finalization) stores only its quality code, never its
+ * scores, so it is counted (lateReveals) but not in the spread.
  *
- *   1. Aggregator logs for the round (topic-filtered by aggId) give the polled
- *      slots, their commit hashes and the reveal-request transaction.
- *   2. That transaction's receipt pairs each ChainlinkRequested(id) with the
- *      RevealRequestDispatched(aggId, slot) emitted right after it, giving the
- *      reveal requestId for each slot.
- *   3. The operator's OracleResponse(requestId) log points at the fulfill tx;
- *      its calldata holds (requestId, scores, "justificationCid:salt").
- *   4. Each reveal is checked against its commit exactly as the aggregator
- *      does: bytes16(sha256(abi.encode(operator, scores, salt))) must equal the
- *      slot's commit hash. Reveals that fail the check are excluded.
+ * Metric: the FUND score, the one the escrow judges (BountyRules.judge): index 1
+ * of a two-outcome [DONT_FUND, FUND] result, divided by 10,000 (0..100). Any other
+ * shape, a one-number result included, is "no result" to the escrow (a re-run), so
+ * it is counted under badShape and has no spread.
+ * A round's spread is the sample standard deviation of those scores across its
+ * counted reveals. The pooled sd across rounds, sqrt(sum (n-1) var / sum (n-1)),
+ * is the per-response noise and is the headline number.
  *
- * Metric: scores become shares of 100 (s = 100 * v / sum(v)). A round's spread
- * is the sample standard deviation of those shares across its reveals (for
- * two-outcome bounties, the sd of the "accept" share). The pooled sd across
- * rounds, sqrt(sum (n-1) var / sum (n-1)), is the per-response noise and is
- * the headline number. Same method as verdikta-dispatcher
- * reputationBasedAggregator/scripts/arbiter-noise.js.
+ * The cluster (the P nearest reveals, which set the aggregate and earn the bonus)
+ * is read from the round's BonusPayment events, never recomputed: with zero fees
+ * no bonus is paid and the cluster is unknown.
  *
- * Settled rounds never change, so they are cached in
- * data/<network>/scoreSpread.json and fetched once; a background pass picks
- * up new rounds. Readers never wait on RPC.
+ * Pass count: the reveals whose FUND score is at or above threshold x 10,000; the
+ * bounty's quota Q and forfeit line R turn it into pass / soft fail / hard fail.
+ *
+ * v2 round ids are sequential per aggregator, so rounds are cached under
+ * "<jobId>:<aggId>" (one aggregator serves every bounty). Every re-run round of a
+ * submission is kept (submission.aggIds). Finalized and dead rounds never change,
+ * so they are cached in data/<network>/scoreSpread.json and fetched once; a
+ * background pass picks up new rounds. Readers never wait on RPC.
  */
 
 const fs = require('fs').promises;
@@ -37,31 +39,29 @@ const path = require('path');
 const { ethers } = require('ethers');
 const { config } = require('../config');
 const logger = require('./logger');
+const { AGGREGATOR_ABI } = require('./aggregatorAbi');
 
 const NETWORK = config.network || 'base-sepolia';
 const STATE_FILE = path.join(__dirname, `../data/${NETWORK}/scoreSpread.json`);
-const STATE_VERSION = 1;
+const STATE_VERSION = 4;   // 4: only [DONT_FUND, FUND] results are judged; 3: FUND scores, cluster from BonusPayment, late reveals, arbiter keys
 
 const LOOKBACK_DAYS = parseFloat(process.env.SCORE_SPREAD_LOOKBACK_DAYS) || 30; // rounds collected
 const MAX_REPORT_DAYS = LOOKBACK_DAYS;
-// A round's reveals (including a late 4th) land within minutes of the request.
-// Rounds younger than this are re-read on the next pass; older ones are final.
+// An id the aggregator has no round for, this long after the submission, is never coming.
 const SETTLE_SECONDS = 60 * 60;
-// Windows are in seconds and converted with the block time measured near the
-// round: Base Sepolia's block time changed (2 s -> 0.2 s), so a count of blocks
-// means different spans of time on different dates and networks.
-const EVENT_WINDOW_SECONDS = 30 * 60; // after the request: commits, reveals, a late 4th reveal
-const PRE_REQUEST_SECONDS = 60;       // slack before the located request block
+// Reveals land before the round's deadline; the log scan runs from the request block to
+// the deadline plus this slack, converted with the measured block time.
+const EVENT_SLACK_SECONDS = 10 * 60;
 const LOG_CHUNK_BLOCKS = 9000;        // keyless/public RPCs reject eth_getLogs over 10,000 blocks
 const ROUND_PARALLEL = 3;
 // Round sd at or below AGREE_SD: the arbiters agree. Above OUTLIER_SD: one or more
-// arbiters disagree (often one outlier, which the closest-pair rule drops).
-// Both sit at the goal, SD 3, so every round either meets it or counts as an outlier.
+// arbiters disagree. Both sit at the goal, SD 3, so every round either meets it or counts as an outlier.
 const AGREE_SD = 3;
 const OUTLIER_SD = 3;
 // An arbiter's score this far from the other arbiters' mean in the same round counts as far off.
 const FAR_GAP = 15;
-const ACCEPT_INDEX = 1;            // BountyEscrow: scores[0] = reject, scores[1] = accept
+const SCORE_SCALE = 1_000_000;     // BountyRules.SCORE_SCALE
+const SCORE_DIVISOR = 10_000;      // BountyRules.SCORE_DIVISOR: threshold (0..100) x this = raw score
 
 const lc = (s) => String(s || '').toLowerCase();
 // Creator-approved submissions never go to the arbiters and carry a zero aggId.
@@ -72,55 +72,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ABIs
 // ------------------------------------------------------------
 
-const AGG_IFACE = new ethers.Interface([
-  'function getAggregationStatus(bytes32 aggId) view returns (bool isComplete, bool failed, bool commitPhaseComplete, uint256 commitExpected, uint256 commitReceived, uint256 responseCount, uint256 requiredN, uint256 clusterP, address requester, uint256 startTimestamp)',
-  'event RequestAIEvaluation(bytes32 indexed aggRequestId, string[] cids)',
-  'event OracleSelected(bytes32 indexed aggRequestId, uint256 indexed pollIndex, address oracle, bytes32 jobId)',
-  'event CommitReceived(bytes32 indexed aggRequestId, uint256 pollIndex, address operator, bytes16 commitHash)',
-  'event RevealRequestDispatched(bytes32 indexed aggRequestId, uint256 pollIndex, bytes16 commitHash)',
-  'event NewOracleResponseRecorded(bytes32 requestId, uint256 pollIndex, bytes32 indexed aggRequestId, address operator)',
-  'event FulfillAIEvaluation(bytes32 indexed aggRequestId, uint256[] likelihoods, string justificationCID)',
-  'event ChainlinkRequested(bytes32 indexed id)'
-]);
-const ROUND_EVENTS = ['RequestAIEvaluation', 'OracleSelected', 'CommitReceived', 'RevealRequestDispatched',
-  'NewOracleResponseRecorded', 'FulfillAIEvaluation'];
-
-// ArbiterOperator.fulfillOracleRequestV, or the stock Chainlink Operator's
-// fulfillOracleRequest2 (same arguments). data = abi(bytes32, uint256[], string)
-// for ReputationAggregator.fulfill.
-const OPERATOR_IFACE = new ethers.Interface([
-  'function fulfillOracleRequestV(bytes32 requestId,uint256 payment,address callbackAddress,bytes4 callbackFunctionId,uint256 expiration,bytes data)',
-  'function fulfillOracleRequest2(bytes32 requestId,uint256 payment,address callbackAddress,bytes4 callbackFunctionId,uint256 expiration,bytes data)',
-  'event OracleResponse(bytes32 indexed requestId)'
-]);
-const CODER = ethers.AbiCoder.defaultAbiCoder();
-
-// ------------------------------------------------------------
-// Reveal decoding and commit check (pure)
-// ------------------------------------------------------------
-
-function decodeOperatorFulfill(txData) {
-  let dec = null;
-  for (const fn of ['fulfillOracleRequestV', 'fulfillOracleRequest2']) {
-    try { dec = OPERATOR_IFACE.decodeFunctionData(fn, txData); break; } catch { /* try the next one */ }
-  }
-  if (!dec) throw new Error('not an operator fulfill call');
-  const [rid, scores, cid] = CODER.decode(['bytes32', 'uint256[]', 'string'], dec.data);
-  return { requestId: lc(rid), callback: lc(dec.callbackAddress), scores: scores.map((x) => x.toString()), cid };
-}
-
-/** Split an arbiter reveal "cid:20hexsalt" into { cid, salt }, or null if malformed. */
-function parseCidSalt(packed) {
-  const i = packed.lastIndexOf(':');
-  if (i <= 0 || packed.length - i - 1 !== 20 || !/^[0-9a-fA-F]{20}$/.test(packed.slice(i + 1))) return null;
-  return { cid: packed.slice(0, i), salt: BigInt('0x' + packed.slice(i + 1)) };
-}
-
-/** The aggregator's commit check: bytes16(sha256(abi.encode(operator, scores, salt))). */
-function revealCommitHash(operator, scores, salt) {
-  const enc = CODER.encode(['address', 'uint256[]', 'uint256'], [operator, scores.map(BigInt), salt]);
-  return lc(ethers.sha256(enc).slice(0, 34));
-}
+const AGG_IFACE = new ethers.Interface(AGGREGATOR_ABI);
+const KEEPER_IFACE = new ethers.Interface(['function jobIdOf(bytes32 key) view returns (bytes32)']);
+const FINAL_PHASES = new Set([6, 7]);  // final, settled: scores readable and fixed
+const DEAD_PHASES = new Set([8, 9]);   // failed, cancelled: no scores, ever
 
 // ------------------------------------------------------------
 // Statistics (pure)
@@ -151,69 +106,42 @@ function jobIdText(jobId) {
 }
 const round2 = (x) => (Number.isFinite(x) ? Math.round(x * 100) / 100 : null);
 
+/** A raw FUND score (0..1,000,000) on the threshold's 0..100 scale. */
+const fundScore = (raw) => Number(raw) / SCORE_DIVISOR;
+
 /**
- * Spread of one round's verified reveals. Each reveal is { scores: string[] }.
- * Reveals whose vector length differs from the round's most common length are
- * dropped (the aggregator normalizes to the modal length the same way).
- * Returns null when fewer than two usable reveals remain.
+ * Spread of one round's scores (0..100 each). Returns null when fewer than two remain.
  */
-function roundSpread(reveals) {
-  let vs = reveals
-    .map((r) => ({ ...r, vec: (r.scores || []).map(Number) }))
-    .filter((r) => r.vec.length >= 2 && r.vec.every(Number.isFinite) && r.vec.reduce((a, b) => a + b, 0) > 0);
-  if (vs.length < 2) return null;
-  const lens = {};
-  for (const v of vs) lens[v.vec.length] = (lens[v.vec.length] || 0) + 1;
-  const L = Number(Object.entries(lens).sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0]);
-  vs = vs.filter((v) => v.vec.length === L);
-  if (vs.length < 2) return null;
-  const shares = vs.map((v) => { const s = v.vec.reduce((a, b) => a + b, 0); return v.vec.map((x) => (100 * x) / s); });
-  const byOutcome = [...Array(L).keys()].map((c) => shares.map((s) => s[c]));
-  const varAll = mean(byOutcome.map(variance)); // equals the accept-share variance for 2 outcomes
-  const idx = Math.min(ACCEPT_INDEX, L - 1);
-  const accept = byOutcome[idx];
-  const med = quantile(accept, 0.5);
+function roundSpread(scores) {
+  const xs = (scores || []).map(Number).filter(Number.isFinite);
+  if (xs.length < 2) return null;
+  const v = variance(xs);
+  const med = quantile(xs, 0.5);
   return {
-    n: vs.length,
-    var: varAll,
-    sd: Math.sqrt(varAll),
-    accept,                      // per reveal, same order as the usable reveals
-    used: vs.map((v) => v.slot),
-    mean: mean(accept),
+    n: xs.length,
+    var: v,
+    sd: Math.sqrt(v),
+    mean: mean(xs),
     median: med,
-    range: Math.max(...accept) - Math.min(...accept),
-    maxDev: Math.max(...accept.map((s) => Math.abs(s - med)))
+    range: Math.max(...xs) - Math.min(...xs),
+    maxDev: Math.max(...xs.map((s) => Math.abs(s - med)))
   };
 }
 
 /**
- * Spread of a round's counted reveals with unclustered outliers removed.
- * The aggregator (AggregatorLib.findBestCluster, cluster size P = 2) sets the score
- * from the closest pair of counted reveals by squared distance between raw score
- * vectors (first strict minimum in reveal order). Any other counted reveal is kept
- * unless its accept score is more than FAR_GAP from the pair's mean; the spread is
- * then computed over what is kept (the pair alone: var = Δ²/2 on 1 degree of freedom).
- * Measuring the closest pair alone would be biased low (it is the tightest of three
- * pairs), so a reveal that agrees with the pair stays in. `reveals` must be in reveal
- * order. Returns { n, var, sd, dropped } or null when fewer than two usable reveals.
+ * The escrow's Q-of-N rule (BountyRules.judge) over a round's raw FUND scores: count the scores at or
+ * above threshold x 10,000; pass at quota Q, soft fail at the forfeit line R, else hard fail.
+ * Outcome is null when the quota is unknown.
  */
-function clusteredSpread(reveals) {
-  const all = roundSpread(reveals);
-  if (!all) return null;
-  const used = new Set(all.used);
-  const usable = reveals.filter((r) => used.has(r.slot)); // same order as all.accept
-  const vecs = usable.map((r) => r.scores.map(Number));
-  let best = null;
-  for (let i = 0; i < usable.length - 1; i++) {
-    for (let j = i + 1; j < usable.length; j++) {
-      const d = vecs[i].reduce((acc, v, k) => acc + (v - vecs[j][k]) ** 2, 0);
-      if (!best || d < best.d) best = { d, i, j };
-    }
-  }
-  const pairMean = (all.accept[best.i] + all.accept[best.j]) / 2;
-  const kept = usable.filter((_, k) => k === best.i || k === best.j || Math.abs(all.accept[k] - pairMean) <= FAR_GAP);
-  const sp = kept.length === usable.length ? all : roundSpread(kept);
-  return { n: sp.n, var: sp.var, sd: sp.sd, dropped: usable.length - kept.length };
+function judgeRound(rawFund, threshold, quota, forfeitLine) {
+  if (threshold == null) return { passCount: null, outcome: null };
+  const t = Number(threshold) * SCORE_DIVISOR;
+  const passCount = rawFund.filter((s) => Number(s) >= t && Number(s) <= SCORE_SCALE).length;
+  if (quota == null) return { passCount, outcome: null };
+  const q = Number(quota);
+  const r = Number(forfeitLine ?? q);
+  const outcome = passCount >= q ? 'pass' : passCount >= r ? 'soft_fail' : 'hard_fail';
+  return { passCount, outcome };
 }
 
 /** Pooled per-response sd plus distribution of round sds over [{ n, var }]. */
@@ -234,13 +162,39 @@ function pooled(rs) {
   };
 }
 
+/** Every round id a submission ran (re-runs included), oldest first. */
+function submissionRoundIds(sub) {
+  const ids = [];
+  for (const id of [...(Array.isArray(sub?.aggIds) ? sub.aggIds : []), sub?.verdiktaAggId]) {
+    const v = lc(id);
+    if (isRoundId(v) && !ids.includes(v)) ids.push(v);
+  }
+  return ids;
+}
+
+/** A jury { K, M, N, P, timeout } as numbers, or null (records from before item 15 stored an index). */
+function juryOf(j) {
+  if (!j || typeof j !== 'object' || !(Number(j.K) > 0)) return null;
+  return { K: Number(j.K), M: Number(j.M), N: Number(j.N), P: Number(j.P), timeout: Number(j.timeout) };
+}
+
+/** The bounty's Q-of-N settings and jury, when the job record has them. */
+function decisionOf(job) {
+  const d = job?.decisionSettings;
+  const jury = juryOf(d?.jury);
+  // outcomes: the answer shape the bounty asks for (BountyEscrow.createBounty): 2, or 1 for a one-number bounty
+  const outcomes = Number(d?.outcomes) === 1 ? 1 : 2;
+  if (!d || d.quota == null) return { quota: null, forfeitLine: null, jury, outcomes };
+  return { quota: Number(d.quota), forfeitLine: Number(d.forfeitLine ?? d.quota), jury, outcomes };
+}
+
 // ------------------------------------------------------------
 // Report (pure): join cached rounds with bounty/submission data
 // ------------------------------------------------------------
 
 /**
- * @param state  cached { rounds: { aggId: record } }
- * @param jobs   bounty jobs (with submissions[].verdiktaAggId)
+ * @param state  cached { rounds: { "<jobId>:<aggId>": record } }
+ * @param jobs   bounty jobs (with submissions[].verdiktaAggId and, for re-runs, submissions[].aggIds)
  * @param opts   { days = 14, now = seconds }
  */
 function buildReport(state, jobs, { days = 14, now = Math.floor(Date.now() / 1000) } = {}) {
@@ -249,73 +203,80 @@ function buildReport(state, jobs, { days = 14, now = Math.floor(Date.now() / 100
   const rounds = state?.rounds || {};
 
   const samples = [];
-  const coverage = { submissions: 0, pending: 0, notFound: 0, tooFewReveals: 0, failedCommitCheck: 0, undecodable: 0 };
+  const coverage = { submissions: 0, rounds: 0, pending: 0, notFound: 0, noResult: 0, badShape: 0, tooFewReveals: 0, lateReveals: 0 };
   for (const job of jobs || []) {
+    const { quota, forfeitLine, jury } = decisionOf(job);
     for (const sub of job.submissions || []) {
-      const aggId = lc(sub.verdiktaAggId);
-      if (!isRoundId(aggId)) continue;
-      const rec = rounds[aggId];
-      const ts = rec?.startTs || sub.submittedAt || 0;
-      if (ts < from || ts > now) continue;
-      coverage.submissions++;
-      if (!rec) { coverage.pending++; continue; }
-      if (rec.notFound) { coverage.notFound++; continue; }
-      coverage.failedCommitCheck += rec.reveals.filter((r) => r.hashOk === false).length;
-      coverage.undecodable += rec.reveals.filter((r) => r.decodeError).length;
-      const verified = rec.reveals.filter((r) => r.hashOk === true && r.scores);
-      const sp = roundSpread(verified);
-      if (!sp) { coverage.tooFewReveals++; continue; }
-      const countedReveals = verified.filter((r) => r.counted);
-      const counted = roundSpread(countedReveals);
-      const clustered = clusteredSpread([...countedReveals].sort((a, b) => (a.block || 0) - (b.block || 0) || a.slot - b.slot));
-      const acceptBySlot = Object.fromEntries(sp.used.map((slot, i) => [slot, sp.accept[i]]));
-      samples.push({
-        jobId: job.jobId,
-        title: job.title || null,
-        threshold: job.threshold ?? null,
-        submissionId: sub.submissionId,
-        hunter: sub.hunter || null,
-        status: sub.onChainStatus || sub.status || null,
-        finalScore: rec.finalAccept ?? sub.acceptance ?? null,
-        aggId,
-        ts,
-        n: sp.n,
-        sd: round2(sp.sd),
-        var: sp.var,
-        countedN: counted ? counted.n : 0,
-        countedSd: counted ? round2(counted.sd) : null,
-        countedVar: counted ? counted.var : null,
-        clusteredN: clustered ? clustered.n : 0,
-        clusteredSd: clustered ? round2(clustered.sd) : null,
-        clusteredVar: clustered ? clustered.var : null,
-        clusteredDropped: clustered ? clustered.dropped : 0,
-        median: round2(sp.median),
-        range: round2(sp.range),
-        maxDev: round2(sp.maxDev),
-        reveals: verified
-          .filter((r) => acceptBySlot[r.slot] != null)
-          .sort((a, b) => a.block - b.block || a.slot - b.slot)
-          .map((r) => ({
+      const ids = submissionRoundIds(sub);
+      let counted = false;
+      ids.forEach((aggId, k) => {
+        const rec = rounds[roundKey(job.jobId, aggId)];
+        const ts = rec?.startTs || sub.submittedAt || 0;
+        if (ts < from || ts > now) return;
+        if (!counted) { coverage.submissions++; counted = true; }
+        coverage.rounds++;
+        if (!rec) { coverage.pending++; return; }
+        if (rec.notFound) { coverage.notFound++; return; }
+        coverage.lateReveals += (rec.late || []).length;
+        if (!rec.finalized) { if (rec.settled) coverage.noResult++; return; }
+        // a result is the escrow's only in the bounty's own shape (2 values, or 1 on a one-number bounty)
+        if (rec.badShape || (rec.outcomes != null && rec.outcomes !== decisionOf(job).outcomes)) { coverage.badShape++; return; }
+        const reveals = rec.reveals || [];
+        const sp = roundSpread(reveals.map((r) => fundScore(r.fund)));
+        if (!sp) { coverage.tooFewReveals++; return; }
+        const cluster = Array.isArray(rec.cluster) && rec.cluster.length ? new Set(rec.cluster) : null;
+        const cl = cluster ? roundSpread(reveals.filter((r) => cluster.has(r.slot)).map((r) => fundScore(r.fund))) : null;
+        const { passCount, outcome } = judgeRound(reveals.map((r) => r.fund), job.threshold, quota, forfeitLine);
+        const latest = k === ids.length - 1;
+        samples.push({
+          jobId: job.jobId,
+          title: job.title || null,
+          threshold: job.threshold ?? null,
+          quota,
+          forfeitLine,
+          // the round's own jury (getJury), else the bounty's
+          jury: juryOf(rec.jury) || jury,
+          submissionId: sub.submissionId,
+          round: k + 1,
+          rounds: ids.length,
+          hunter: sub.hunter || null,
+          // the submission's status describes its latest round only
+          status: latest ? (sub.onChainStatus || sub.status || null) : null,
+          finalScore: rec.finalAccept ?? null,
+          passCount,
+          outcome,
+          aggId,
+          ts,
+          n: sp.n,
+          sd: round2(sp.sd),
+          var: sp.var,
+          clusterKnown: !!cluster,
+          clusterN: cl ? cl.n : (cluster ? cluster.size : 0),
+          clusterSd: cl ? round2(cl.sd) : null,
+          clusterVar: cl ? cl.var : null,
+          lateReveals: (rec.late || []).length,
+          median: round2(sp.median),
+          range: round2(sp.range),
+          maxDev: round2(sp.maxDev),
+          reveals: reveals.map((r) => ({
             slot: r.slot,
             operator: r.operator,
+            key: r.key || null,
             jobId: jobIdText(r.jobId),
-            accept: round2(acceptBySlot[r.slot]),
-            counted: !!r.counted,
-            justificationCid: r.cid || null,
+            accept: round2(fundScore(r.fund)),
+            inCluster: cluster ? cluster.has(r.slot) : null,
             block: r.block
           }))
+        });
       });
     }
   }
   samples.sort((a, b) => b.sd - a.sd || b.ts - a.ts);
 
-  // mode: all verified reveals (default), 'counted' (the aggregator's 3), or
-  // 'clustered' (counted, minus a reveal far from the clustered pair).
+  // mode: every counted reveal (default) or 'cluster' (the bonus-paid P, where known).
   const strip = (rs, mode) => rs
-    .filter((s) => (mode === 'counted' ? s.countedVar != null : mode === 'clustered' ? s.clusteredVar != null : true))
-    .map((s) => (mode === 'counted' ? { n: s.countedN, var: s.countedVar }
-      : mode === 'clustered' ? { n: s.clusteredN, var: s.clusteredVar }
-        : { n: s.n, var: s.var }));
+    .filter((s) => (mode === 'cluster' ? s.clusterVar != null : true))
+    .map((s) => (mode === 'cluster' ? { n: s.clusterN, var: s.clusterVar } : { n: s.n, var: s.var }));
 
   // Daily buckets measured back from `now` (newest = daysAgo 0), like the arbiters
   // site's Response Timing chart.
@@ -325,9 +286,9 @@ function buildReport(state, jobs, { days = 14, now = Math.floor(Date.now() / 100
     const lo = hi - 86400;
     const day = samples.filter((s) => s.ts > lo && s.ts <= hi);
     const p = pooled(strip(day));
-    const c = pooled(strip(day, 'clustered'));
+    const c = pooled(strip(day, 'cluster'));
     daily.push({ daysAgo: d, rounds: p.rounds, pooledSd: p.pooledSd, medianRoundSd: p.medianRoundSd, p90RoundSd: p.p90RoundSd,
-      clusteredPooledSd: c.pooledSd });
+      clusterPooledSd: c.pooledSd });
   }
 
   // First half vs second half of the window: is the spread coming down?
@@ -340,38 +301,48 @@ function buildReport(state, jobs, { days = 14, now = Math.floor(Date.now() / 100
 
   const byBounty = new Map();
   for (const s of samples) {
-    if (!byBounty.has(s.jobId)) byBounty.set(s.jobId, { jobId: s.jobId, title: s.title, threshold: s.threshold, list: [] });
+    if (!byBounty.has(s.jobId)) byBounty.set(s.jobId, { jobId: s.jobId, title: s.title, threshold: s.threshold, quota: s.quota, list: [] });
     byBounty.get(s.jobId).list.push(s);
   }
   const bounties = [...byBounty.values()].map((b) => ({
-    jobId: b.jobId, title: b.title, threshold: b.threshold, ...pooled(strip(b.list)),
+    jobId: b.jobId, title: b.title, threshold: b.threshold, quota: b.quota, ...pooled(strip(b.list)),
     lastTs: Math.max(...b.list.map((s) => s.ts))
   })).sort((a, b) => b.pooledSd - a.pooledSd || b.rounds - a.rounds);
 
-  // Per arbiter (operator + jobId): how far each of its scores sits from the mean
-  // of the OTHER arbiters in the same round. A consistent sign is a lean (the
-  // arbiter scores persistently high or low); a large mean |gap| is noise.
+  // Per arbiter (keeper key): how far each of its scores sits from the mean of the
+  // OTHER arbiters in the same round. A consistent sign is a lean (the arbiter scores
+  // persistently high or low); a large mean |gap| is noise.
   const arb = new Map();
   for (const s of samples) {
     const total = s.reveals.reduce((acc, r) => acc + r.accept, 0);
     for (const r of s.reveals) {
       const gap = r.accept - (total - r.accept) / (s.reveals.length - 1);
-      const key = `${r.operator}:${r.jobId || ''}`;
-      if (!arb.has(key)) arb.set(key, { operator: r.operator, jobId: r.jobId, gaps: [], rounds: [] });
+      const key = r.key || `${r.operator}:${r.jobId || ''}`;
+      if (!arb.has(key)) arb.set(key, { key: r.key, operator: r.operator, jobId: r.jobId, gaps: [], rounds: [], inCluster: 0, clusterKnown: 0 });
       const a = arb.get(key);
       a.gaps.push(gap);
-      a.rounds.push({ jobId: s.jobId, submissionId: s.submissionId, gap: round2(gap) });
+      a.rounds.push({ jobId: s.jobId, submissionId: s.submissionId, round: s.round, gap: round2(gap) });
+      if (r.inCluster != null) { a.clusterKnown++; if (r.inCluster) a.inCluster++; }
     }
   }
   const arbiters = [...arb.values()].map((a) => ({
+    key: a.key,
     operator: a.operator,
     jobId: a.jobId,
     reveals: a.gaps.length,
     meanGap: round2(mean(a.gaps)),
     meanAbsGap: round2(mean(a.gaps.map(Math.abs))),
     farFrac: round2(a.gaps.filter((g) => Math.abs(g) > FAR_GAP).length / a.gaps.length),
+    clusterFrac: a.clusterKnown ? round2(a.inCluster / a.clusterKnown) : null,
     worst: [...a.rounds].sort((x, y) => Math.abs(y.gap) - Math.abs(x.gap))[0]
   })).sort((x, y) => y.meanAbsGap - x.meanAbsGap || y.reveals - x.reveals);
+
+  // Rounds by their jury's N (the counted reveals: 4 for Small and Medium, 13 Large, 27 Jumbo).
+  const revealCounts = {};
+  for (const s of samples) revealCounts[s.n] = (revealCounts[s.n] || 0) + 1;
+
+  const outcomes = { pass: 0, soft_fail: 0, hard_fail: 0, unknown: 0 };
+  for (const s of samples) outcomes[s.outcome || 'unknown']++;
 
   return {
     windowDays,
@@ -379,25 +350,60 @@ function buildReport(state, jobs, { days = 14, now = Math.floor(Date.now() / 100
     to: now,
     thresholds: { agreeSd: AGREE_SD, outlierSd: OUTLIER_SD, farGap: FAR_GAP },
     summary: pooled(strip(samples)),
-    summaryCounted: pooled(strip(samples, 'counted')),
-    summaryClustered: {
-      ...pooled(strip(samples, 'clustered')),
-      droppedRounds: samples.filter((s) => s.clusteredDropped > 0).length
+    summaryCluster: {
+      ...pooled(strip(samples, 'cluster')),
+      unknownRounds: samples.filter((s) => !s.clusterKnown).length
     },
-    revealCounts: {
-      three: samples.filter((s) => s.n === 3).length,
-      four: samples.filter((s) => s.n === 4).length,
-      other: samples.filter((s) => s.n !== 3 && s.n !== 4).length
-    },
+    revealCounts,
+    outcomes,
     halves,
     daily,
     bounties,
     arbiters,
-    samples: samples.map(({ var: _v, countedVar: _cv, clusteredVar: _clv, ...s }) => s),
+    samples: samples.map(({ var: _v, clusterVar: _cv, ...s }) => s),
     coverage,
     lastRunAt: state?.lastRunAt || null,
     lastError: state?.lastError || null
   };
+}
+
+/**
+ * Round-level v2 facts over every cached round (the collector's look-back): how rounds ended,
+ * beacon stages, prepay forfeited to the arbiter pool, never-promoted rounds' prepay shared by their
+ * committers, the pool's payouts at draws, and late reveals (scored, not counted). A record cached
+ * before the arbiter pool carries the old cache field toTreasuryWei (not an event field), read as the pool's.
+ */
+function summarizeRounds(state) {
+  const out = { rounds: 0, finalized: 0, failed: 0, cancelled: 0, beaconRounds: 0, poolRounds: 0,
+    toPoolWei: '0', committerRounds: 0, toCommittersWei: '0', poolPayouts: 0, poolPaidWei: '0',
+    lateReveals: 0, roundsWithLate: 0, lookbackDays: LOOKBACK_DAYS };
+  let wei = 0n;
+  let committersWei = 0n;
+  let poolPaidWei = 0n;
+  for (const r of Object.values(state?.rounds || {})) {
+    if (r.notFound || !r.settled) continue;
+    out.rounds++;
+    if (r.finalized) out.finalized++;
+    else if (r.phase === 9) out.cancelled++;
+    else if (r.phase === 8) out.failed++;
+    if (r.beacons > 0) out.beaconRounds++;
+    const t = BigInt(r.toPoolWei ?? r.toTreasuryWei ?? '0');
+    if (t > 0n) { out.poolRounds++; wei += t; }
+    const c = BigInt(r.toCommittersWei || '0');
+    if (c > 0n) { out.committerRounds++; committersWei += c; }
+    const pp = BigInt(r.poolPaidWei || '0');
+    if (pp > 0n) { out.poolPayouts++; poolPaidWei += pp; }
+    const late = (r.late || []).length;
+    out.lateReveals += late;
+    if (late) out.roundsWithLate++;
+  }
+  out.toPoolWei = wei.toString();
+  out.toPoolEth = ethers.formatEther(wei);
+  out.toCommittersWei = committersWei.toString();
+  out.toCommittersEth = ethers.formatEther(committersWei);
+  out.poolPaidWei = poolPaidWei.toString();
+  out.poolPaidEth = ethers.formatEther(poolPaidWei);
+  return out;
 }
 
 // ------------------------------------------------------------
@@ -422,168 +428,160 @@ async function getLogsChunked(provider, filter, fromBlock, toBlock) {
   return out;
 }
 
-async function blockTimestamp(ctx, n) {
-  ctx.tsCache = ctx.tsCache || new Map();
-  if (!ctx.tsCache.has(n)) {
-    const b = await withRetry(() => ctx.provider.getBlock(n));
-    if (!b) throw new Error(`block ${n} not returned by the RPC`);
-    ctx.tsCache.set(n, Number(b.timestamp));
+const roundKey = (jobId, aggId) => `${jobId}:${lc(aggId)}`;
+
+async function ifaceCall(ctx, iface, to, fn, args) {
+  const data = await withRetry(() => ctx.provider.call({ to, data: iface.encodeFunctionData(fn, args) }));
+  return iface.decodeFunctionResult(fn, data);
+}
+const aggCall = (ctx, aggAddr, fn, args) => ifaceCall(ctx, AGG_IFACE, aggAddr, fn, args);
+
+/** The keeper's jobIdOf(key) (static per key; memoized on ctx). Null when unreadable. */
+async function jobIdOfKey(ctx, aggAddr, key) {
+  ctx.jobIds = ctx.jobIds || {};
+  ctx.keepers = ctx.keepers || {};
+  if (ctx.jobIds[key] !== undefined) return ctx.jobIds[key];
+  try {
+    if (!ctx.keepers[aggAddr]) ctx.keepers[aggAddr] = lc((await aggCall(ctx, aggAddr, 'keeper', []))[0]);
+    ctx.jobIds[key] = (await ifaceCall(ctx, KEEPER_IFACE, ctx.keepers[aggAddr], 'jobIdOf', [key]))[0];
+  } catch {
+    ctx.jobIds[key] = null;
   }
-  return ctx.tsCache.get(n);
+  return ctx.jobIds[key];
 }
 
 /**
- * The block mined at (or just before) unix time `ts`, and the block time around it.
- * Starts from a constant-block-time guess and corrects it with real block
- * timestamps. Each step is a secant step using the local block time, kept inside a
- * bracket [lo, hi] known to contain the answer; a step that would leave the bracket
- * bisects instead. So a block-time change inside the look-back (Base Sepolia went
- * from 2 s to 0.2 s) cannot make the search oscillate. Usually 2-3 steps.
- */
-async function locateBlock(ctx, ts) {
-  const { head, headTs } = ctx;
-  let lo = 0;
-  let hi = head;
-  if (ts >= headTs) return { block: head, blockTime: ctx.blockTime };
-  let n = Math.max(1, Math.min(head - 1, head - Math.round((headTs - ts) / ctx.blockTime)));
-  let bt = ctx.blockTime;
-  for (let i = 0; i < 48; i++) {
-    const t = await blockTimestamp(ctx, n);
-    const back = Math.max(0, n - 300);
-    const tBack = await blockTimestamp(ctx, back);
-    if (n > back && t > tBack) bt = (t - tBack) / (n - back);
-    const diff = ts - t;
-    if (Math.abs(diff) <= Math.max(2, bt)) break;
-    if (diff > 0) lo = n; else hi = n;
-    if (hi - lo <= 1) { n = lo; break; }
-    let next = n + Math.round(diff / bt);
-    if (next <= lo || next >= hi) next = Math.floor((lo + hi) / 2);
-    n = next;
-  }
-  return { block: n, blockTime: bt };
-}
-
-/**
- * Read one round's reveals. ctx = { provider, aggregator (address), head, headTs, blockTime }.
+ * Read one round's counted reveals. ctx = { provider, head, headTs, blockTime }.
  * `hintTs` (the submission time) decides when an unknown aggId is final.
  * Returns a record suitable for the cache. RPC failures throw, so a round is
  * never cached half-read; it is retried on the next pass.
  */
-async function fetchRound(ctx, aggId, hintTs = 0) {
+async function fetchRound(ctx, aggregator, aggId, hintTs = 0) {
   const { provider, head, headTs } = ctx;
-  const aggAddr = lc(ctx.aggregator);
+  const aggAddr = lc(aggregator);
   aggId = lc(aggId);
-
-  const statusData = await withRetry(() => provider.call({
-    to: aggAddr, data: AGG_IFACE.encodeFunctionData('getAggregationStatus', [aggId])
-  }));
-  const status = AGG_IFACE.decodeFunctionResult('getAggregationStatus', statusData);
-  const startTs = Number(status.startTimestamp);
   const fetchedAt = Math.floor(Date.now() / 1000);
-  if (!(startTs > 0)) {
-    return { aggId, notFound: true, fetchedAt, settled: hintTs > 0 && headTs - hintTs > SETTLE_SECONDS, reveals: [] };
+
+  const info = await aggCall(ctx, aggAddr, 'getRoundInfo', [aggId]);
+  const phase = Number(info.phase);
+  if (phase === 0) {
+    return { aggId, aggregator: aggAddr, notFound: true, fetchedAt, settled: hintTs > 0 && headTs - hintTs > SETTLE_SECONDS, reveals: [] };
+  }
+  const startTs = Number(info.requestTime);
+  const reqBlock = Number(info.requestBlock);
+  // The round's jury, as requested (one aggregator serves every jury size). Null when unreadable.
+  let jury = null;
+  try {
+    const [K, M, N, P, timeout] = (await aggCall(ctx, aggAddr, 'getJury', [aggId])).map(Number);
+    if (K > 0) jury = { K, M, N, P, timeout };
+  } catch { /* not cached by it: the scores still are */ }
+  const base = { aggId, aggregator: aggAddr, phase, startTs, reqBlock, fetchedAt, jury };
+  if (!FINAL_PHASES.has(phase)) {
+    // Still running (re-read next pass), or dead with no scores (final).
+    if (!DEAD_PHASES.has(phase)) return { ...base, finalized: false, finalAccept: null, settled: false, reveals: [] };
+    return { ...base, finalized: false, finalAccept: null, settled: true, reveals: [], ...(await roundMoney(ctx, aggAddr, aggId, info, phase)) };
   }
 
-  const at = await locateBlock(ctx, startTs);
-  const windowBlocks = Math.ceil(EVENT_WINDOW_SECONDS / at.blockTime);
-  const fromBlock = Math.max(0, at.block - Math.ceil(PRE_REQUEST_SECONDS / at.blockTime));
-  const toBlock = Math.min(head, at.block + windowBlocks);
-  const topics = [ROUND_EVENTS.map((n) => AGG_IFACE.getEvent(n).topicHash), aggId];
-  const logs = await getLogsChunked(provider, { address: aggAddr, topics }, fromBlock, toBlock);
-  logs.sort((a, b) => a.blockNumber - b.blockNumber || a.index - b.index);
-
-  const selected = {};
-  const commits = {};
-  const revealTxs = new Set();
-  const countedIds = new Set();
-  let reqBlock = null;
-  let finalAccept = null;
-  let finalized = false;
-  for (const log of logs) {
-    const ev = AGG_IFACE.parseLog(log);
-    if (!ev) continue;
-    const a = ev.args;
-    switch (ev.name) {
-      case 'RequestAIEvaluation': reqBlock = log.blockNumber; break;
-      case 'OracleSelected': selected[Number(a.pollIndex)] = { oracle: lc(a.oracle), jobId: lc(a.jobId) }; break;
-      case 'CommitReceived': commits[Number(a.pollIndex)] = lc(a.commitHash); break;
-      case 'RevealRequestDispatched': revealTxs.add(log.transactionHash); break;
-      case 'NewOracleResponseRecorded': countedIds.add(lc(a.requestId)); break;
-      case 'FulfillAIEvaluation': {
-        finalized = true;
-        const lk = a.likelihoods.map(Number);
-        const sum = lk.reduce((x, y) => x + y, 0);
-        if (lk.length > ACCEPT_INDEX && sum > 0) finalAccept = round2((100 * lk[ACCEPT_INDEX]) / sum);
-        break;
-      }
-      default: break;
-    }
+  // BountyRules.judge counts a [DONT_FUND, FUND] result, or the FUND score alone on a one-number
+  // bounty; any other shape has no FUND score. Whether the shape is the BOUNTY's is the report's to
+  // check (buildReport, against the job's decision settings): this record only keeps what was there.
+  const ev = await aggCall(ctx, aggAddr, 'getEvaluation', [aggId]);
+  const len = ev.aggregated.length;
+  const badShape = len !== 1 && len !== 2;
+  const fundIdx = len - 1;
+  if (badShape) {
+    return { ...base, finalized: true, finalAccept: null, outcomes: len, badShape, settled: true, arbitersKnown: false,
+      cluster: null, late: [], reveals: [], ...(await roundMoney(ctx, aggAddr, aggId, info, phase)) };
   }
-  // The aggregator has this round (startTs > 0), so its request event exists; not
-  // finding it means the window missed. Throw so the round is retried, not cached.
-  if (reqBlock == null) throw new Error(`request event not found in blocks ${fromBlock}-${toBlock}`);
+  const finalAccept = round2(fundScore(ev.aggregated[fundIdx]));
+  const os = await aggCall(ctx, aggAddr, 'getOutcomeScores', [aggId, fundIdx]);
+  const fund = os.valid ? os.scores.map((x) => x.toString()) : [];
+  const n = fund.length;
 
-  // Pair each reveal dispatch with its operator requestId: dispatchOracleRequest emits
-  // ChainlinkRequested(id), then the aggregator emits RevealRequestDispatched(aggId, slot).
-  const slotByRequest = new Map();
-  let revealReqBlock = null;
-  for (const txHash of revealTxs) {
-    const rc = await withRetry(() => provider.getTransactionReceipt(txHash));
-    if (!rc) continue;
-    revealReqBlock = revealReqBlock == null ? rc.blockNumber : Math.min(revealReqBlock, rc.blockNumber);
-    const pending = [];
-    for (const log of [...rc.logs].sort((x, y) => x.index - y.index)) {
-      if (lc(log.address) !== aggAddr) continue;
-      let ev;
-      try { ev = AGG_IFACE.parseLog(log); } catch { ev = null; }
-      if (!ev) continue;
-      if (ev.name === 'ChainlinkRequested') pending.push(lc(ev.args.id));
-      else if (ev.name === 'RevealRequestDispatched' && lc(ev.args.aggRequestId) === aggId) {
-        const rid = pending.pop();
-        if (rid) slotByRequest.set(rid, Number(ev.args.pollIndex));
-      }
-    }
+  // Reveal order -> slots (counted RevealReceived), late reveals, and the cluster (BonusPayment).
+  const deadline = Number(info.deadline) || startTs;
+  const span = Math.max(0, deadline - startTs) + EVENT_SLACK_SECONDS;
+  const toBlock = Math.min(head, reqBlock + Math.ceil(span / ctx.blockTime));
+  const scan = async (name) => {
+    const logs = await getLogsChunked(provider, { address: aggAddr, topics: [AGG_IFACE.getEvent(name).topicHash, aggId] }, reqBlock, toBlock);
+    return logs.sort((a, b) => a.blockNumber - b.blockNumber || a.index - b.index)
+      .map((log) => ({ log, e: AGG_IFACE.parseLog(log) })).filter((x) => x.e);
+  };
+  const [revealLogs, bonusLogs] = [await scan('RevealReceived'), await scan('BonusPayment')];
+  const order = [];
+  const late = [];
+  for (const { log, e } of revealLogs) {
+    if (e.args.late) late.push({ slot: Number(e.args.pollIndex), qcode: Number(e.args.qcode), block: log.blockNumber });
+    else order.push({ slot: Number(e.args.pollIndex), block: log.blockNumber });
   }
+  // No BonusPayment (zero fees, or bonusMultiplier 0): the cluster is unknown, not empty.
+  const cluster = bonusLogs.length ? [...new Set(bonusLogs.map(({ e }) => Number(e.args.pollIndex)))] : null;
 
+  // The scores are authoritative; if the scan missed reveals, keep them without an arbiter.
+  const known = order.length === n;
   const reveals = [];
-  if (slotByRequest.size) {
-    const operators = [...new Set([...slotByRequest.values()].map((s) => selected[s]?.oracle).filter(Boolean))];
-    const respTopic = OPERATOR_IFACE.getEvent('OracleResponse').topicHash;
-    const respLogs = operators.length ? await getLogsChunked(provider, {
-      address: operators,
-      topics: [respTopic, [...slotByRequest.keys()]]
-    }, revealReqBlock, Math.min(head, revealReqBlock + windowBlocks)) : [];
-    for (const l of respLogs) {
-      const rid = lc(l.topics[1]);
-      const slot = slotByRequest.get(rid);
-      if (slot == null) continue;
-      const rec = {
-        slot, requestId: rid, operator: lc(l.address), jobId: selected[slot]?.jobId || null,
-        block: l.blockNumber, counted: countedIds.has(rid)
-      };
-      const tx = await withRetry(() => provider.getTransaction(l.transactionHash));
-      if (!tx) throw new Error(`fulfill tx ${l.transactionHash} not returned by the RPC`);
-      try {
-        const dec = decodeOperatorFulfill(tx.data);
-        if (dec.requestId !== rid) throw new Error('requestId mismatch');
-        if (dec.callback !== aggAddr) throw new Error('callback is not this aggregator');
-        rec.scores = dec.scores;
-        const cs = parseCidSalt(dec.cid);
-        rec.cid = cs ? cs.cid : null;
-        const commit = commits[slot];
-        rec.hashOk = !cs ? false : (commit ? revealCommitHash(rec.operator, dec.scores, cs.salt) === commit : null);
-      } catch (e) {
-        rec.decodeError = String(e.shortMessage || e.message).slice(0, 120);
-      }
-      reveals.push(rec);
+  for (let i = 0; i < n; i++) {
+    const at = known ? order[i] : { slot: null, block: null };
+    let operator = null;
+    let key = null;
+    let jobId = null;
+    if (known) {
+      const sl = (await aggCall(ctx, aggAddr, 'getSlot', [aggId, at.slot]))[0];
+      operator = lc(sl.oracle);
+      key = lc(sl.key);
+      jobId = await jobIdOfKey(ctx, aggAddr, sl.key);
     }
+    reveals.push({ slot: at.slot, operator, key, jobId, block: at.block, fund: fund[i] });
   }
 
+  return { ...base, finalized: true, finalAccept, outcomes: len, badShape, settled: true, arbitersKnown: known,
+    cluster: known ? cluster : null, late, reveals, ...(await roundMoney(ctx, aggAddr, aggId, info, phase)) };
+}
+
+/**
+ * Where an ended round's unspent prepay went, and whether it ran a beacon stage (analytics' v2
+ * section). A finalized round refunds the requester; a cancelled one (phase 9) sends everything
+ * received to the arbiter pool (RoundCancelled); a failed one (phase 8) emits RequesterRefunded, whose
+ * payee is address(0), the arbiter pool, for a missed beacon quorum, a failed draw after beacons when
+ * the walk does not scan the whole class, and the indivisible rest of a round with M commits never
+ * closed or promoted, whose prepay is otherwise shared by its committers (CommitPayment). A drawn
+ * round's draw also paid an eighth of the pool to a random registered arbiter (PoolPayment).
+ * Returns { beacons, failPhase, refundedWei, toPoolWei, toCommittersWei, poolPaidWei }
+ * (null: the event was not found).
+ */
+async function roundMoney(ctx, aggAddr, aggId, info, phase) {
+  if (phase === 9) {
+    return { beacons: null, failPhase: null, refundedWei: '0', toPoolWei: info.received.toString(),
+      toCommittersWei: '0', poolPaidWei: '0' };
+  }
+  // A failed round's refund comes when it is settled, possibly well after the deadline (or, for a
+  // failed draw, within the draw's 1-day limit): scan a day past either.
+  const startTs = Number(info.requestTime);
+  const reqBlock = Number(info.requestBlock);
+  const end = Math.max(Number(info.deadline) || startTs, startTs) + (phase === 8 ? 86400 : 0) + EVENT_SLACK_SECONDS;
+  const toBlock = Math.min(ctx.head, reqBlock + Math.ceil((end - startTs) / ctx.blockTime));
+  const scan = async (name) => (await getLogsChunked(ctx.provider,
+    { address: aggAddr, topics: [AGG_IFACE.getEvent(name).topicHash, aggId] }, reqBlock, toBlock))
+    .map((log) => AGG_IFACE.parseLog(log)).filter(Boolean);
+  const beaconLogs = await scan('BeaconStageStarted');
+  const beacons = beaconLogs.length ? Number(beaconLogs[0].args.beacons) : 0;
+  const sum = (logs) => logs.reduce((a, e) => a + e.args.amount, 0n).toString();
+  const poolPaidWei = sum(await scan('PoolPayment'));
+  if (phase !== 8) return { beacons, failPhase: null, refundedWei: null, toPoolWei: '0', toCommittersWei: '0', poolPaidWei };
+  const [refunds, fails, shares] = [await scan('RequesterRefunded'), await scan('EvaluationFailed'), await scan('CommitPayment')];
+  let refunded = 0n;
+  let toPool = 0n;
+  for (const e of refunds) {
+    if (lc(e.args.requester) === ethers.ZeroAddress) toPool += e.args.amount;
+    else refunded += e.args.amount;
+  }
   return {
-    aggId, startTs, reqBlock, finalized, finalAccept, fetchedAt,
-    revealRequests: slotByRequest.size,
-    settled: headTs - startTs > SETTLE_SECONDS,
-    reveals
+    beacons,
+    failPhase: fails.length ? Number(fails[0].args.phase) : null,
+    refundedWei: refunded.toString(),
+    toPoolWei: toPool.toString(),
+    toCommittersWei: sum(shares),
+    poolPaidWei
   };
 }
 
@@ -628,7 +626,7 @@ async function mapLimit(items, limit, fn) {
  * One incremental pass: fetch every round in the look-back that is not cached
  * yet or was not settled when last read. `targets` = [{ aggId, ts }].
  */
-async function runCollection(targets, provider, aggregator, { file = STATE_FILE, now = Math.floor(Date.now() / 1000) } = {}) {
+async function runCollection(targets, provider, { file = STATE_FILE, now = Math.floor(Date.now() / 1000) } = {}) {
   if (status.running) return { skipped: true };
   Object.assign(status, { running: true, done: 0, total: 0, startedAt: Date.now() });
   const state = await readState(file);
@@ -636,22 +634,22 @@ async function runCollection(targets, provider, aggregator, { file = STATE_FILE,
   try {
     const from = now - LOOKBACK_DAYS * 86400;
     const byId = new Map(targets
-      .filter((t) => isRoundId(t.aggId) && (t.ts || 0) >= from)
-      .map((t) => [lc(t.aggId), t]));
-    // Re-read rounds cached before the request-event check existed (reqBlock missing).
-    const final = (r) => r?.settled && (r.notFound || r.reqBlock != null);
+      .filter((t) => isRoundId(t.aggId) && (t.ts || 0) >= from && t.aggregator)
+      .map((t) => [roundKey(t.jobId, t.aggId), t]));
+    const final = (r) => r?.settled;
     const todo = [...byId.keys()].filter((id) => !final(state.rounds[id]));
     status.total = todo.length;
     if (todo.length) {
       const head = await withRetry(() => provider.getBlockNumber());
       const [hb, pb] = await Promise.all([head, head - 1000].map((n) => withRetry(() => provider.getBlock(n))));
-      const ctx = { provider, aggregator, head, headTs: hb.timestamp, blockTime: (hb.timestamp - pb.timestamp) / 1000 || 2 };
-      await mapLimit(todo, ROUND_PARALLEL, async (aggId) => {
+      const ctx = { provider, head, headTs: hb.timestamp, blockTime: (hb.timestamp - pb.timestamp) / 1000 || 2 };
+      await mapLimit(todo, ROUND_PARALLEL, async (key) => {
+        const t = byId.get(key);
         try {
-          state.rounds[aggId] = await fetchRound(ctx, aggId, byId.get(aggId).ts);
+          state.rounds[key] = await fetchRound(ctx, t.aggregator, t.aggId, t.ts);
         } catch (err) {
           failures++;
-          logger.warn('[scoreSpread] round fetch failed', { aggId, msg: (err.shortMessage || err.message || '').slice(0, 120) });
+          logger.warn('[scoreSpread] round fetch failed', { key, msg: (err.shortMessage || err.message || '').slice(0, 120) });
         }
         status.done++;
       });
@@ -683,8 +681,8 @@ async function runCollection(targets, provider, aggregator, { file = STATE_FILE,
 let timer = null;
 
 /**
- * @param getTargets  async () => [{ aggId, ts }] for every evaluated submission
- * @param getService  () => VerdiktaService (provider + aggregator address) or null
+ * @param getTargets  async () => [{ jobId, aggId, ts, aggregator }] for every round of every evaluated submission
+ * @param getService  () => VerdiktaService (its provider) or null
  */
 function startScoreSpreadService(getTargets, getService) {
   if (process.env.SCORE_SPREAD_ENABLED === 'false') {
@@ -697,7 +695,7 @@ function startScoreSpreadService(getTargets, getService) {
     if (!svc) return;
     try {
       const t0 = Date.now();
-      const res = await runCollection(await getTargets(), svc.provider, svc.aggregatorAddress);
+      const res = await runCollection(await getTargets(), svc.provider);
       if (!res.skipped && res.fetched) logger.info('[scoreSpread] collection complete', { fetched: res.fetched, ms: Date.now() - t0 });
     } catch (err) {
       logger.error('[scoreSpread] collection failed', { msg: err.shortMessage || err.message });
@@ -718,18 +716,16 @@ module.exports = {
   runCollection,
   fetchRound,
   buildReport,
+  summarizeRounds,
   readState,
   getStatus,
   MAX_REPORT_DAYS,
   // exported for tests
   roundSpread,
-  clusteredSpread,
+  judgeRound,
+  submissionRoundIds,
   pooled,
-  locateBlock,
-  decodeOperatorFulfill,
-  parseCidSalt,
-  revealCommitHash,
+  roundKey,
   jobIdText,
-  OPERATOR_IFACE,
   STATE_FILE
 };

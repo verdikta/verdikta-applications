@@ -258,6 +258,15 @@ async function describeFunder(rpc, address) {
  */
 async function scanTransfers(rpc, fromTopics, toTopics, from, to, onProgress) {
   const found = [];
+  // An empty address list matches nothing. Sent to a node it would mean "any address"
+  // (eth_getLogs reads [] at a topic position as a wildcard), and the scan would collect every
+  // token transfer on the chain: a server with no hunters yet ran out of memory on it
+  // (Base Sepolia, 2026-12-11). The range counts as scanned, so a hunter seen later is
+  // backfilled from its own first block.
+  if (!fromTopics.length || !toTopics.length) {
+    if (onProgress && from <= to) await onProgress(to, found);
+    return found;
+  }
   let chunk = MAX_LOG_CHUNK;
   let start = from;
   while (start <= to) {

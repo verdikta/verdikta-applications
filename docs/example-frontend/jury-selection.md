@@ -5,9 +5,25 @@ The Jury Selection page allows you to configure the AI models that will evaluate
 ## Overview
 
 This page displays your query's possible outcomes and lets you configure:
+- **Arbiter jury size** - How many arbiters the aggregator draws for each request, and the round timeout
 - **Number of iterations** - How many times the evaluation process runs
 - **Jury composition** - Which AI models participate and their roles
 - **Model parameters** - Runs per model and relative weights
+
+## Arbiter Jury Size
+
+Every request carries its own jury, the four numbers K/M/N/P and a timeout: K arbiters are drawn, M of those that commit are promoted to reveal, the first N reveals are counted, and the result is the average of the tightest cluster of P. The timeout is how long the round may run after the draw. One aggregator serves every size; the setting is kept in your browser.
+
+| Setting | K / M / N / P | Timeout | Beacons |
+|---|---|---|---|
+| Small (default) | 6 / 5 / 4 / 3 | 900 s | off |
+| Medium | 8 / 5 / 4 / 3 | 900 s | off |
+| Large | 21 / 16 / 13 / 10 | 900 s | off |
+| Jumbo | 50 / 38 / 27 / 17 | 900 s | on |
+
+These are the bounty program's class presets. A bigger jury is harder to sway but costs more: the prepayment is max(fee, floor) × (K + 3 × P [+ 2 beacons]) plus the draw and promote rewards, and the draw uses more gas. Jumbo also runs a beacon stage before the draw (one more `drawJury` from your wallet). If fewer than K arbiters are eligible, the jury repeats arbiters; only a class with none fails the draw. The aggregator refuses a jury above its `maxJury()` (50 by default) or a timeout outside `tPlus()` < timeout ≤ `maxTimeout()` (155 s and 3,600 s by default) or above one day (86,400 s, whatever `maxTimeout()` says) with `BadJury`.
+
+With beacons, the draw is seeded not only by a block hash but also by fresh values from 2 of 4 arbiters picked as beacons (each answers a health call with its next hash-chain value). The first `drawJury` starts this stage and the second draws once 2 values are in (the stage waits at most 120 seconds). If fewer than 2 arrive within 120 seconds the round ends without a result and most of the prepayment goes to the arbiter pool (see [Run Query](run-query.md#5-if-the-round-misses-its-deadline)).
 
 ## Number of Iterations
 

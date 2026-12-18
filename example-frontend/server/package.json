@@ -4,8 +4,8 @@
   "description": "",
   "main": "server.js",
   "scripts": {
-    "test": "node --test",
-    "prestart": "node scripts/check-verdikta-updates.js",
+    "test": "node --test test/*.test.js",
+    "check-common": "node scripts/check-verdikta-updates.js",
     "start": "node server.js",
     "dev": "nodemon server.js"
   },
@@ -13,7 +13,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "@verdikta/common": "^1.6.0",
+    "@verdikta/common": "1.10.0-beacon.2",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "ethers": "^6.16.0",

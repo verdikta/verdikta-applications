@@ -1,3 +1,4 @@
+import './_v2-deployment.js'; // synthetic v2 escrow: deployments.json holds placeholders until the deploy
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
@@ -56,7 +57,7 @@ test('submit_to_bounty refuses to upload a failing work-order result and uploads
   const { description, good, bad } = await workOrder('review-v1');
   const resultFile = `${dir}/result.json`, evidence = `${dir}/evidence.md`;
   await writeFile(evidence, '# evidence');
-  const bounty = { evaluationCid: cid, targetHunter: creator };
+  const bounty = { evaluationCid: cid, targetHunter: creator, creatorAssessmentWindowSize: 3600n };
   const transaction = { to: d.address, chainId: d.chainId, value: '0', data: iface.encodeFunctionData('prepareSubmission', [7, cid, hunterCid]) };
   function harness(args) {
     const sent = [];
@@ -69,7 +70,7 @@ test('submit_to_bounty refuses to upload a failing work-order result and uploads
     return { lib, sent };
   }
   let uploads = 0;
-  const env = { baseUrl: 'https://mock.invalid', pause: async () => {}, contract: () => ({ getBounty: async () => bounty, isAcceptingSubmissions: async () => true, getSubmission: async () => ({ hunter: creator, hunterCid }), nextAction: async () => 'AWAIT_CREATOR', requiredPrepay: async () => 123n }),
+  const env = { baseUrl: 'https://mock.invalid', pause: async () => {}, contract: () => ({ getBounty: async () => bounty, isAcceptingSubmissions: async () => true, excludedClasses: async () => 0n, juryProblem: async () => '', getSubmission: async () => ({ hunter: creator, hunterCid }), nextAction: async () => 'AWAIT_CREATOR', requiredPrepay: async () => 123n }),
     fetchApi: async url => {
       if (url.endsWith('/7')) return json({ job: { jobId: 7, onChain: true, evaluationCid: cid, description } });
       if (url.endsWith('/validate')) return json({ valid: true });

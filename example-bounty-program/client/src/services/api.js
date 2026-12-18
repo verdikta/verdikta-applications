@@ -431,10 +431,26 @@ async uploadRubric(rubricJson, classId = 128) {
    * @param {string|number} submissionId
    * @param {string} [posterAddress] - Creator wallet (optional; required for creator-mode access)
    */
-  async getSubmissionDownload(jobId, submissionId, posterAddress) {
-    const qs = posterAddress ? `?posterAddress=${posterAddress}` : '';
+  async getSubmissionDownload(jobId, submissionId, posterAddress, proof) {
+    // `proof` = { message, signature }: the creator's signature over the retrieval message. Only with
+    // it does the server record the retrieval (and start the 7-day countdown); see
+    // utils/signedActions.js downloadSubmission.
+    const params = {};
+    if (posterAddress) params.posterAddress = posterAddress;
+    if (proof?.message && proof?.signature) {
+      params.message = proof.message;
+      params.signature = proof.signature;
+    }
     const response = await api.get(
-      `/api/poster/jobs/${jobId}/submissions/${submissionId}/download${qs}`
+      `/api/poster/jobs/${jobId}/submissions/${submissionId}/download`, { params }
+    );
+    return response.data;
+  },
+
+  /** The message the creator signs to record a retrieval: `{ bountyId, submissionId, creator, message, timestamp, validForSeconds }`. */
+  async getRetrievalSignPayload(jobId, submissionId) {
+    const response = await api.get(
+      `/api/poster/jobs/${jobId}/submissions/${submissionId}/download/sign-payload`
     );
     return response.data;
   },
@@ -702,11 +718,15 @@ async uploadRubric(rubricJson, classId = 128) {
   // ============================================================
 
   /**
-   * Get full aggregation history for an aggId
+   * Get the history of one v2 aggregator round
    * @param {string} aggId - The aggregation ID (0x + 64 hex chars)
+   * @param {{aggregator?: string}} [where] - the aggregator's address, optional: the server reads
+   *   the escrow's one aggregator (it serves every jury size) and refuses any other.
    */
-  async getAggHistory(aggId) {
-    const response = await api.get(`/api/verdikta/agg-history/${aggId}`, { timeout: 60000 });
+  async getAggHistory(aggId, where = {}) {
+    const params = {};
+    if (where.aggregator) params.aggregator = where.aggregator;
+    const response = await api.get(`/api/verdikta/agg-history/${aggId}`, { params, timeout: 60000 });
     return response.data;
   },
 

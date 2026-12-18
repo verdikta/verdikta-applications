@@ -6,6 +6,7 @@
  */
 
 const logger = require('./logger');
+const { readEntryText, openZip, InvalidZipError, assertNotKnownBadZip } = require('./safeZip');
 const { unlistedClassWarning, classMapVersion } = require('./classPolicy');
 const { PRIMARY_QUERY_MAX_CHARS } = require('@verdikta/common');
 
@@ -38,7 +39,8 @@ const IssueType = {
   RUBRIC_FETCH_FAILED: 'RUBRIC_FETCH_FAILED', // Grading rubric could not be fetched (transient)
   MISSING_BCIDS: 'MISSING_BCIDS',             // manifest.json missing bCIDs
   NOT_ON_CHAIN: 'NOT_ON_CHAIN',               // Bounty does not exist on-chain
-  CHAIN_STATUS: 'CHAIN_STATUS'                // On-chain status issue (not open, expired, etc.)
+  CHAIN_STATUS: 'CHAIN_STATUS',               // On-chain status issue (not open, expired, etc.)
+  JURY_NOT_RUNNABLE: 'JURY_NOT_RUNNABLE'      // The aggregator's live limits refuse the bounty's jury (lens juryProblem)
 };
 
 /**
@@ -50,7 +52,8 @@ const IssueType = {
  *  - INVALID_CLASS / MODEL_UNAVAILABLE reflect the @verdikta/common class
  *    registry, not the package; classes are permissionless, so a registry entry
  *    does not decide whether arbiters can serve a bounty.
- *  - CHAIN_STATUS / NOT_ON_CHAIN are checked by the routes against the contract.
+ *  - CHAIN_STATUS / NOT_ON_CHAIN / JURY_NOT_RUNNABLE are checked by the routes against the contract
+ *    (the jury's against the aggregator's live limits, which the owner may change).
  */
 const GATING_ISSUE_TYPES = new Set([
   IssueType.INVALID_FORMAT,
@@ -169,6 +172,19 @@ async function validateBounty({ evaluationCid, classId, ipfsClient, classMap }) 
     return { valid: false, issues };
   }
 
+  // A package refused a short while ago (safeZip.js) is not fetched and read again.
+  const refused = (err) => ({
+    type: IssueType.INVALID_FORMAT,
+    severity: IssueSeverity.ERROR,
+    message: `Evaluation package is not a ZIP archive this server or the arbiters open: ${err.message}`
+  });
+  try {
+    assertNotKnownBadZip(evaluationCid);
+  } catch (err) {
+    issues.push(refused(err));
+    return { valid: false, issues };
+  }
+
   // Step 1: Try to fetch the evaluation package from IPFS
   let content;
   try {
@@ -211,8 +227,7 @@ async function validateBounty({ evaluationCid, classId, ipfsClient, classMap }) 
   let manifest = null;
 
   try {
-    const AdmZip = require('adm-zip');
-    const zip = new AdmZip(contentBuffer);
+    const zip = openZip(contentBuffer, { cid: evaluationCid });
     const entries = zip.getEntries();
 
     // Look for manifest.json first (new Verdikta format)
@@ -222,7 +237,7 @@ async function validateBounty({ evaluationCid, classId, ipfsClient, classMap }) 
 
     if (manifestEntry) {
       try {
-        const manifestText = zip.readAsText(manifestEntry);
+        const manifestText = readEntryText(manifestEntry);
         manifest = JSON.parse(manifestText);
 
         // Extract jury configuration from manifest.juryParameters.AI_NODES
@@ -279,7 +294,7 @@ async function validateBounty({ evaluationCid, classId, ipfsClient, classMap }) 
 
         if (primaryEntry) {
           try {
-            const primaryQuery = JSON.parse(zip.readAsText(primaryEntry));
+            const primaryQuery = JSON.parse(readEntryText(primaryEntry));
 
             // Check for WRONG format: {title, description, outcomes}
             // Oracles require: {query, references, outcomes}
@@ -305,11 +320,11 @@ async function validateBounty({ evaluationCid, classId, ipfsClient, classMap }) 
             }
 
             // Check for required "outcomes" field
-            if (!primaryQuery.outcomes || !Array.isArray(primaryQuery.outcomes) || primaryQuery.outcomes.length < 2) {
+            if (!primaryQuery.outcomes || !Array.isArray(primaryQuery.outcomes) || primaryQuery.outcomes.length < 1) {
               issues.push({
                 type: IssueType.INVALID_PRIMARY_QUERY,
                 severity: IssueSeverity.ERROR,
-                message: 'primary_query.json missing or invalid "outcomes" field (must be an array, e.g. ["DONT_FUND", "FUND"]).'
+                message: 'primary_query.json missing or invalid "outcomes" field (must be an array: ["DONT_FUND", "FUND"], or ["FUND"] for a one-number bounty).'
               });
             }
 
@@ -371,7 +386,7 @@ async function validateBounty({ evaluationCid, classId, ipfsClient, classMap }) 
 
       if (rubricEntry) {
         try {
-          const rubricContent = zip.readAsText(rubricEntry);
+          const rubricContent = readEntryText(rubricEntry);
           rubric = JSON.parse(rubricContent);
 
           // Legacy format may have jury in rubric
@@ -396,6 +411,10 @@ async function validateBounty({ evaluationCid, classId, ipfsClient, classMap }) 
       }
     }
   } catch (err) {
+    if (err instanceof InvalidZipError) {
+      issues.push(refused(err));
+      return { valid: false, issues };
+    }
     issues.push({
       type: IssueType.INVALID_RUBRIC,
       severity: IssueSeverity.ERROR,
@@ -517,7 +536,21 @@ function quickFormatCheck(content) {
   };
 }
 
+/**
+ * The validate-time issue for a bounty whose jury the aggregator refuses (review 2026-11-26 #19),
+ * or null when `problem` (the lens's juryProblem) is empty. An ERROR: no submission can run.
+ */
+function juryIssue(problem) {
+  if (!problem) return null;
+  return {
+    type: IssueType.JURY_NOT_RUNNABLE,
+    severity: IssueSeverity.ERROR,
+    message: `The aggregator refuses this bounty's jury under its current limits (${problem}): every start would revert, so no submission can be evaluated.`,
+  };
+}
+
 module.exports = {
+  juryIssue,
   validateBounty,
   quickFormatCheck,
   isZipFile,

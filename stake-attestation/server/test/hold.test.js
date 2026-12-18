@@ -47,11 +47,13 @@ const onHold = (t) => `stake on hold since ${dayOf(t)}`;
 const RECORD_KEYS = [
   'artifactHash', 'block', 'record', 'labels', 'history', 'integrity', 'fresh', 'staleReason', 'artifact', 'fork', 'control', 'documents',
   'notCounted', 'badge', 'sameRepository',
+  'knownIssueCount', // second review 2026-12-09: added, as the fields before it were
 ];
 const FEED_ENTRY_KEYS = [
   'listingId', 'artifactHash', 'artifact', 'maker', 'image', 'scope', 'documents', 'archive', 'awards', 'lowestClassCounted', 'bondWei',
   'windows', 'openedAt', 'fundedUntil', 'daysOpen', 'claimsSoFar', 'escrowRemainingWei', 'owedWei', 'valueAtRiskUsd', 'invited', 'labels',
   'listingCid', 'disputeCid', 'disclosureKey', 'control', 'disclosureRecipient', 'sameRepository', 'pendingClaims', 'headClaim',
+  'knownIssueCount', // second review 2026-12-09
 ];
 const LABEL_KEYS_BEFORE = ['stake', 'invited', 'lapsed', 'live', 'topAwardWei', 'valueAtRiskUsd', 'stakeUsd', 'error'];
 const RELATED_KEYS_BEFORE = ['listingId', 'artifactHash', 'artifact', 'state', 'lapsed', 'counted', 'page'];
@@ -319,7 +321,11 @@ describe('a held listing, as the site reports it', () => {
       assert.equal(b.message, onHold(t));
       assert.deepEqual(b.lines, [onHold(t)], 'one line: no proof is stated of a stake that takes no commit');
       assert.equal(/while staked|no finding/.test(b.svg), false);
-      assert.deepEqual((await record(l)).badge, { state: 'ended', message: onHold(t), listingId: id(l), class: null });
+      // beside them, of the listing shown: its settled duplicates and its known issues (second review 2026-12-09)
+      const { duplicates, knownIssueCount, ...said } = (await record(l)).badge;
+      assert.deepEqual(said, { state: 'ended', message: onHold(t), listingId: id(l), class: null });
+      assert.equal(duplicates, 0);
+      assert.equal(typeof knownIssueCount, 'number');
     }
     assert.match(onHold(T.held), /^stake on hold since \d{4}-\d{2}-\d{2}$/);
     // a hold that ended: how the stake ended, as before

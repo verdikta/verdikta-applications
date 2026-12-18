@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Mutual wagers: two directed bounties used as a bet, on a game (the website's Mutual Wager template, mutual-wager-v3)
-// or on a YES/NO question (its Question Wager template, mutual-wager-v5; v4 bounties already posted still work). The same six verbs in every agent runtime;
+// Mutual wagers: two directed bounties used as a bet, on a game (the website's Mutual Wager template, mutual-wager-v6)
+// or on a YES/NO question (its Question Wager template, mutual-wager-v7; v3, v4 and v5 bounties already posted are still
+// checked and claimed, never answered). The same six verbs in every agent runtime;
 // bodies, checks and claims are the website's shared code (_mutual-wager.cjs). The terms pick the kind.
 //
 //   node wager.js propose --input proposal.json                      preview the first bounty and its approval line
@@ -27,7 +28,7 @@ import path from 'node:path';
 import { Contract, getAddress, parseEther } from 'ethers';
 import { isMain } from './_cli.js';
 import { defaultSecretsDir, ensureDir } from './_paths.js';
-import { abi, deployments, reviewedApiOrigin } from './_transaction-guards.js';
+import { abi, deployments, reviewedApiOrigin, escrowDeployment } from './_transaction-guards.js';
 import { runCreate } from './create_bounty.js';
 import { runRecover } from './recover_funds.js';
 import { runSubmit } from './submit_to_bounty.js';
@@ -59,7 +60,7 @@ function parseArgs(argv) {
   }
   return { positional, opt: (n) => values[n]?.[0] ?? null, all: (n) => values[n] || [], flag: (n) => Boolean(values[n]) };
 }
-// A record's kind is the rubric its own terms name: 'game' (mutual-wager-v3) or 'question' (mutual-wager-v5, or v4).
+// A record's kind is the rubric its own terms name: 'game' (mutual-wager-v6, or v3) or 'question' (mutual-wager-v7, or v5, v4).
 const termsOf = (record) => W.shared.parseMutualWagerTerms(record.description);
 const kindOfRecord = (record) => W.kindOf(termsOf(record));
 const QUESTION_CLAIM_FLAGS = ['answer', 'value', 'as-of'];
@@ -73,7 +74,9 @@ const plainBounty = (b) => ({
   createdAt: String(b.createdAt), submissionDeadline: String(b.submissionDeadline), status: String(b.status), winner: b.winner, targetHunter: b.targetHunter,
   creatorDeterminationPayment: String(b.creatorDeterminationPayment), arbiterDeterminationPayment: String(b.arbiterDeterminationPayment),
   creatorAssessmentWindowSize: String(b.creatorAssessmentWindowSize),
-  oracle: { maxOracleFee: String(b.oracle.maxOracleFee), alpha: String(b.oracle.alpha), estimatedBaseCost: String(b.oracle.estimatedBaseCost), maxFeeBasedScaling: String(b.oracle.maxFeeBasedScaling) },
+  oracle: { maxOracleFee: String(b.oracle.maxOracleFee), alpha: String(b.oracle.alpha), estimatedBaseCost: String(b.oracle.estimatedBaseCost), maxFeeBasedScaling: String(b.oracle.maxFeeBasedScaling), minOracleFee: String(b.oracle.minOracleFee), withBeacons: Boolean(b.oracle.withBeacons) },
+  juryK: String(b.juryK), juryM: String(b.juryM), juryN: String(b.juryN), juryP: String(b.juryP), juryTimeout: String(b.juryTimeout),
+  quota: String(b.quota), forfeitLine: String(b.forfeitLine), bond: String(b.bond),
 });
 
 export async function runWager(lib, {
@@ -85,7 +88,7 @@ export async function runWager(lib, {
   if (!['propose', 'answer', 'check', 'status', 'claim', 'close'].includes(verb)) throw new Error(USAGE);
   const network = lib.getNetwork();
   const origin = reviewedApiOrigin(network, process.env.VERDIKTA_BOUNTIES_BASE_URL);
-  const ctx = W.siteContext({ network, origin, deployment: deployments[network] });
+  const ctx = W.siteContext({ network, origin, deployment: escrowDeployment(network) });
   const stateDir = path.join(secretsDir, 'wagers');
   let apiKey;
 
@@ -132,8 +135,13 @@ export async function runWager(lib, {
     const oracle = { ...W.WAGER_DEFAULTS.oracle, ...(custom.oracle || {}) };
     if (!jury.length || jury.some((n) => !String(n.provider ?? '').trim() || !String(n.model ?? '').trim() || !Number.isFinite(n.weight) || n.weight <= 0 || !Number.isInteger(n.runs) || n.runs < 1 || n.runs > 10)
       || Math.abs(jury.reduce((sum, n) => sum + n.weight, 0) - 1) > 0.001) throw new Error(`${file}: jury needs provider, model, a weight (weights sum to 1) and runs 1-10 for every node`);
-    if (!W.shared.parseOracleLine(`${W.shared.formatOracle(oracle)}.`)) throw new Error(`${file}: oracle needs maxOracleFeeEth, estimatedBaseCostEth (decimal ETH), maxFeeBasedScaling and alpha`);
-    return { ...W.WAGER_DEFAULTS, classId: Number(custom.classId ?? W.WAGER_DEFAULTS.classId), jury, oracle };
+    if (!W.shared.parseOracleLine(`${W.shared.formatOracle(oracle, { full: true })}.`) || typeof oracle.withBeacons !== 'boolean') throw new Error(`${file}: oracle needs maxOracleFeeEth, estimatedBaseCostEth, minOracleFeeEth (decimal ETH), maxFeeBasedScaling and alpha, and withBeacons true or false`);
+    // The v2 decision settings the terms will name (jury { K, M, N, P, timeout }, pass quota Q, forfeit line R); a wager has no bond.
+    const d = custom.decision, given = d !== null && typeof d === 'object';
+    const decision = d === undefined ? W.WAGER_DEFAULTS.decision : given ? { jury: d.jury, quota: d.quota, forfeitLine: d.forfeitLine } : d;
+    const why = W.shared.wagerDecisionProblem(given ? { ...decision, bond: d.bond ?? d.bondWei } : decision);
+    if (why) throw new Error(`${file}: ${why}`);
+    return { ...W.WAGER_DEFAULTS, classId: Number(custom.classId ?? W.WAGER_DEFAULTS.classId), jury, oracle, decision };
   }
 
   // ---- local state: ~/.config/verdikta-bounties/wagers/<first 16 hex of the terms hash>/ ----
@@ -442,7 +450,7 @@ export async function runWager(lib, {
       const start = W.unix(r.start);
       // Past the deadline, claims still pending on your bounty block the close until they are finalized or failed.
       const pending = deadlinePassed && !['AWARDED', 'CLOSED'].includes(mineStatus?.status) ? await escrowRead((e) => e.pendingSubmissionIds(r.bountyId)).then((l) => l.length, () => null) : null;
-      const closeStep = `node wager.js close ${r.termsSha256.slice(0, 8)}${pending ? ` (it first finalizes or fails the ${pending} claim${pending === 1 ? '' : 's'} still pending on your bounty #${r.bountyId}, gas only; a claim that passed or is still being evaluated stops it)` : ''}`;
+      const closeStep = `node wager.js close ${r.termsSha256.slice(0, 8)}${pending ? ` (it first clears the ${pending} claim${pending === 1 ? '' : 's'} still pending on your bounty #${r.bountyId}, gas only; a claim that passed or is still being evaluated stops it)` : ''}`;
       let next;
       if (mineStatus?.status === 'AWARDED') next = `Your bounty #${r.bountyId} paid the opponent: the jury found the other side won.`;
       else if (mineStatus?.status === 'CLOSED') next = `Your bounty #${r.bountyId} is closed and its stake refunded.`;
@@ -487,7 +495,8 @@ export async function runWager(lib, {
       const sub = await rpcSubmission(n, id), s = W.SUBMISSION_STATUS[Number(sub.status)];
       if (!sameAddress(sub.hunter, me)) throw new Error(`Submission ${id} on bounty #${n} is not this wallet's; inspect ${submissionPath}`);
       if (s === 'Prepared') throw new Error(`This wager's claim was already submitted as submission ${id}, but its evaluation was not started. Continue it with: ${resume}`);
-      if (s === 'PendingVerdikta') throw new Error(`This wager's claim was already submitted as submission ${id} and is being evaluated. After the jury: node claim_bounty.js --jobId ${n} --submissionId ${id}. A new claim is possible only if it fails`);
+      if (s === 'PendingVerdikta') throw new Error(`This wager's claim was already submitted as submission ${id} and is being evaluated. Move its round on and finalize it, one step per run: node claim_bounty.js --jobId ${n} --submissionId ${id}. A new claim is possible only if it fails`);
+      if (s === 'AwaitingRerun') throw new Error(`This wager's claim, submission ${id}, soft-failed or got no result and awaits a re-run until ${W.isoOf(sub.rerunDeadline)}. Re-running it costs a new evaluation prepay, so it is the owner's decision: node claim_bounty.js --jobId ${n} --submissionId ${id} --rerun. Otherwise let it expire (node claim_bounty.js ... once its nextAction is EXPIRE_RERUN); a new claim is possible after it fails`);
       if (s !== 'Failed') throw new Error(`This wager's claim was already submitted as submission ${id} and is ${s ?? `in state ${sub.status}`}`);
       outcome = { result: 'FAILED', acceptance: Number(sub.acceptance), rejection: Number(sub.rejection) };
     }
@@ -551,7 +560,7 @@ export async function runWager(lib, {
     const saved = await fs.readFile(submissionPath, 'utf8').then(JSON.parse, () => ({}));
     record.claim = { bounty: claimedNumber, attempt, claimSha256, approvalLine: approval.line, submissionId: saved.submissionId ?? null, submittedAt: isoNow() };
     await saveRecord(record);
-    say(`Claim submitted to bounty #${claimedNumber}${saved.submissionId != null ? ` as submission ${saved.submissionId}` : ''}. The jury takes about 5-10 minutes; then node claim_bounty.js --jobId ${claimedNumber} --submissionId <id> finalizes the payout.`);
+    say(`Claim submitted to bounty #${claimedNumber}${saved.submissionId != null ? ` as submission ${saved.submissionId}` : ''}. The round is drawn and promoted (the site's keeper usually does it; node claim_bounty.js --jobId ${claimedNumber} --submissionId <id> sends the next step), the jury answers, then the same command finalizes it: a pass pays out, a soft fail or no result may re-run (--rerun, a new prepay).`);
   }
 
   async function close() {
@@ -562,7 +571,7 @@ export async function runWager(lib, {
     if (!b || !sameAddress(b.creator, me)) throw new Error(`Bounty #${record.bountyId} is not this wallet's`);
     if (b.status !== '0') throw new Error(`Bounty #${record.bountyId} is already ${b.status === '1' ? 'paid out' : 'closed'}`);
     if (now() < Number(b.submissionDeadline)) throw new Error(`Bounty #${record.bountyId} can be closed after its deadline ${W.isoOf(b.submissionDeadline)}`);
-    say(`Closing your bounty #${record.bountyId} returns its ${record.stake} ETH stake to this wallet. Claims still pending on it are finalized or failed first (gas only, covered by this close); a claim that passed or is still being evaluated stops it.`);
+    say(`Closing your bounty #${record.bountyId} returns its ${record.stake} ETH stake to this wallet. Claims still pending on it are cleared first (finalizeSubmission for a result that does not pass, closeFailedRound for a round with no result, expireRerun for a re-run that can no longer happen; gas only, covered by this close); a claim that passed or is still being evaluated stops it.`);
     const receipt = await recover(lib, { close: String(record.bountyId) });
     if (receipt) { Object.assign(record, { closedAt: new Date(now() * 1000).toISOString(), closeTx: receipt.hash }); await saveRecord(record); say(`Closed: transaction ${receipt.hash}`); }
   }

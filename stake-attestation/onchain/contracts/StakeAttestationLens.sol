@@ -5,6 +5,17 @@ import {IVerdiktaAggregator} from "./interfaces/IVerdiktaAggregator.sol";
 import {StakeAttestation} from "./StakeAttestation.sol";
 import {ClaimRules} from "./libraries/ClaimRules.sol";
 
+/// @dev The aggregator's live jury limits beyond IVerdiktaAggregator (T+ and the keeper), and the
+///      keeper's shortlist. Read with try/catch: an aggregator without them (a test mock) skips
+///      that bound.
+interface IAggregatorLimits {
+    function tPlus() external view returns (uint40);
+    function keeper() external view returns (address);
+}
+interface IKeeperShortlist {
+    function shortlistSize() external view returns (uint16);
+}
+
 /// @title StakeAttestationLens
 /// @notice StakeAttestation's derived, read-only views, kept in a separate contract so the main
 ///         contract's runtime bytecode stays under the EIP-170 limit as later nodes add
@@ -34,6 +45,47 @@ contract StakeAttestationLens {
     ///      reason instead of empty revert data.
     fallback() external {
         revert("unknown function");
+    }
+
+    /// @notice The largest sum a jury's averaged vector may have and be a verdict (the smallest is
+    ///         the escrow's MIN_SCORE_SUM): 1% above SCORE_SCALE. Here, not on the escrow, for its size.
+    uint256 public constant MAX_SCORE_SUM = ClaimRules.MAX_SCORE_SUM;
+
+    /// @notice The claimId of the listing's earlier valid finding with this archive hash, or 0
+    ///         (review 2026-11-26 #9): a claim of the same archive settles DUPLICATE. A hunter's
+    ///         tool can check it before committing. The one lens read of raw host storage (the
+    ///         namespaced slot ClaimRules.validArchiveSlot names, not the contract's layout), so it
+    ///         answers only AT THE StakeAttestation ADDRESS (way 1), where this code runs on the
+    ///         host's storage; called directly it reverts rather than answer 0.
+    function validFindingOf(uint256 listingId, bytes32 archiveHash) external view returns (uint256 claimId) {
+        require(address(this) == address(host), "call at the StakeAttestation address");
+        bytes32 slot = ClaimRules.validArchiveSlot(listingId, archiveHash);
+        assembly ("memory-safe") { claimId := sload(slot) }
+    }
+
+    /// @notice The classes every round of the listing excludes (StakeAttestation.excludeClasses):
+    ///         up to four class ids, 64 bits each, 0 = none. Reads a namespaced slot of the host's
+    ///         storage, so it answers only at the StakeAttestation address, as validFindingOf does.
+    function excludedClasses(uint256 listingId) external view returns (uint256 excluded) {
+        require(address(this) == address(host), "call at the StakeAttestation address");
+        bytes32 slot = ClaimRules.excludedClassesSlot(listingId);
+        assembly ("memory-safe") { excluded := sload(slot) }
+    }
+
+    /// @notice Whether the claim's one re-trigger after a round that ran has been used (review
+    ///         2026-11-27, item 2; ClaimLogic.retrigger). Reads the namespaced slot
+    ///         ClaimRules.claimRetriggeredSlot names, which is the host's storage: at the
+    ///         StakeAttestation address directly, otherwise through it.
+    function claimRetriggered(uint256 claimId) public view returns (bool used) {
+        if (address(this) != address(host)) return StakeAttestationLens(address(host)).claimRetriggered(claimId);
+        bytes32 slot = ClaimRules.claimRetriggeredSlot(claimId);
+        assembly ("memory-safe") { used := sload(slot) }
+    }
+
+    /// @dev A RoundFailed claim with no re-trigger left: the one after a round that ran is spent
+    ///      and its last attempt was a round too (a refused submission, requestId 0, may be sent again).
+    function _retriggerSpent(uint256 claimId, StakeAttestation.Claim memory c) private view returns (bool) {
+        return c.requestId != bytes32(0) && claimRetriggered(claimId);
     }
 
     /// @notice A claim's state as of now. The stored state, except that a Committed claim whose
@@ -70,11 +122,39 @@ contract StakeAttestationLens {
     }
 
     /// @notice What commit() takes now: the listing's bond plus the aggregator's live
-    ///         maxTotalFee for the listing's (clamped) oracle fee. More is accepted and kept as
+    ///         maxTotalFee for the listing's (clamped) oracle fee, fee floor and beacon flag
+    ///         (ClaimRules.roundFee). More is accepted and kept as
     ///         prepay; it funds the evaluation and its unspent part comes back.
     function commitPrice(uint256 listingId) external view returns (uint256) {
         StakeAttestation.Listing memory l = host.getListing(listingId);
         return l.bondWei + _liveFee(l);
+    }
+
+    /// @notice What each juror of a listing's rounds is paid at most now (ClaimRules.jurorFee): the
+    ///         listing's fee clamped to the aggregator's live ceiling, raised to its fee floor; a
+    ///         claim round's and a dispute-panel round's.
+    function jurorFees(uint256 listingId) external view returns (uint256 claimRound, uint256 disputeRound) {
+        StakeAttestation.OracleParams memory o = host.getListing(listingId).oracle;
+        uint256 ceiling = verdikta.maxOracleFee();
+        return (
+            ClaimRules.jurorFee(o.maxOracleFee, ceiling, o.minOracleFee),
+            ClaimRules.jurorFee(o.disputeMaxOracleFee, ceiling, o.minOracleFee)
+        );
+    }
+
+    /// @notice The aggregator round a claim has open now, for a keeper or tool that drives it
+    ///         without the aggregator's ABI: the claim round while Revealed, the dispute-panel
+    ///         round while Disputed (requestId 0 otherwise), and its getRoundInfo phase (1 draw, 2
+    ///         beacons, 3 commit, 4 closing, 5 reveal, 6 final, 7 settled, 8 failed, 9 cancelled)
+    ///         and deadline (0 until the draw; the aggregator's settle is due after it).
+    function openRound(uint256 claimId)
+        external view returns (bytes32 requestId, address wallet, uint8 phase, uint256 deadline)
+    {
+        StakeAttestation.Claim memory c = host.getClaim(claimId);
+        if (c.state == StakeAttestation.ClaimState.Revealed) (requestId, wallet) = (c.requestId, c.evalWallet);
+        else if (c.state == StakeAttestation.ClaimState.Disputed) (requestId, wallet) = (c.disputeRequestId, c.disputeWallet);
+        else return (requestId, wallet, 0, 0);
+        (phase, , , , , , , , deadline, , , ) = verdikta.getRoundInfo(requestId);
     }
 
     /// @notice The ETH reveal() needs on top of the claim's prepay now (erratum E3): the live
@@ -158,7 +238,8 @@ contract StakeAttestationLens {
 
     /// @notice What dispute() takes now, what confirm() takes from the escrow (erratum E9), and
     ///         what appeal() and an appeal's retrigger take from the hunter (erratum E7): the
-    ///         aggregator's live maxTotalFee for the listing's (clamped) disputeMaxOracleFee. More
+    ///         aggregator's live maxTotalFee for the listing's (clamped) disputeMaxOracleFee, fee
+    ///         floor and beacon flag (ClaimRules.roundFee). More
     ///         is accepted by dispute() and appeal(); it funds the round's request and its unspent
     ///         part comes back to whoever paid it.
     function disputeFee(uint256 listingId) external view returns (uint256) {
@@ -179,14 +260,19 @@ contract StakeAttestationLens {
 
     /// @notice A RoundFailed claim's re-trigger window (erratum E6): the hunter may retrigger
     ///         before this time, and anyone may expire the claim from it on (the bond to the
-    ///         maker if a round ran, roundStarted; else back to the hunter). For a Judged claim
+    ///         maker if a round's jury answered with no verdict, juryAnswered; else back to the
+    ///         hunter: ClaimLogic.expire). For a Judged claim
     ///         whose appeal's round settled no verdict and whose one re-trigger is unused (erratum
     ///         E7), the end of that re-trigger's window, revealWindow from the round's end: from
     ///         it on, anyone may settle the INVALID. 0 otherwise.
     function retriggerDeadline(uint256 claimId) external view returns (uint256) {
         StakeAttestation.Claim memory c = host.getClaim(claimId);
         uint32 window = host.getListing(c.listingId).revealWindow;
-        if (c.state == StakeAttestation.ClaimState.RoundFailed) return ClaimRules.retriggerDeadline(c.failedAt, window);
+        if (c.state == StakeAttestation.ClaimState.RoundFailed) {
+            // the one re-trigger after a round that ran is spent: no re-trigger, expirable since it failed
+            if (_retriggerSpent(claimId, c)) return c.failedAt;
+            return ClaimRules.retriggerDeadline(c.failedAt, window);
+        }
         if (_appealRetriggerable(c)) return ClaimRules.retriggerDeadline(c.disputeEndedAt, window);
         return 0;
     }
@@ -200,9 +286,35 @@ contract StakeAttestationLens {
         StakeAttestation.Listing memory l = host.getListing(c.listingId);
         if (_appealRetriggerable(c)) return _disputeFee(l);
         if (c.state != StakeAttestation.ClaimState.RoundFailed) return 0;
+        if (_retriggerSpent(claimId, c)) return 0;
         uint256 held = c.requestId == bytes32(0) ? c.prepayWei : 0;
         uint256 live = _liveFee(l);
         return live > held ? live - held : 0;
+    }
+
+    /// @notice Why the aggregator would refuse a request with the listing's jury RIGHT NOW, or ""
+    ///         if it would accept it (review 2026-11-26 #19, an accepted limitation: setOracle checks
+    ///         only the jury's structure; the live limits are owner-set and checked by each request,
+    ///         so a hunter checks the listing's terms BEFORE committing, since disclosure follows the
+    ///         commit and a refused reveal pays nothing). Reasons: "timeout at or below tPlus", "timeout below 900 s",
+    ///         "timeout above maxTimeout", "timeout above one day", "K above maxJury", "K above the
+    ///         keeper's shortlist". The tool and the site refuse to commit while this is non-empty.
+    function juryProblem(uint256 listingId) external view returns (string memory) {
+        IVerdiktaAggregator.Jury memory j = host.getListing(listingId).oracle.jury;
+        uint256 t = j.timeout;
+        try IAggregatorLimits(address(verdikta)).tPlus() returns (uint40 tp) {
+            if (t <= tp) return "timeout at or below tPlus";
+        } catch {}
+        if (t < 900) return "timeout below 900 s";   // AggregatorLib.MIN_TIMEOUT, whatever T+ is
+        if (t > verdikta.maxTimeout()) return "timeout above maxTimeout";
+        if (t > 1 days) return "timeout above one day";
+        if (j.K > verdikta.maxJury()) return "K above maxJury";
+        try IAggregatorLimits(address(verdikta)).keeper() returns (address k) {
+            try IKeeperShortlist(k).shortlistSize() returns (uint16 sl) {
+                if (j.K > sl) return "K above the keeper's shortlist";
+            } catch {}
+        } catch {}
+        return "";
     }
 
     /// @notice Whether lateClaim (decision D6) takes a claim on the listing now: its stake ended,
@@ -294,10 +406,32 @@ contract StakeAttestationLens {
     }
 
     function _disputeFee(StakeAttestation.Listing memory l) private view returns (uint256) {
-        return verdikta.maxTotalFee(ClaimRules.effectiveFee(l.oracle.disputeMaxOracleFee, verdikta.maxOracleFee()));
+        return ClaimRules.roundFee(verdikta, l.oracle.disputeMaxOracleFee, l.oracle.minOracleFee, l.oracle.withBeacons, l.oracle.jury.K, l.oracle.jury.P);
     }
 
     function _liveFee(StakeAttestation.Listing memory l) private view returns (uint256) {
-        return verdikta.maxTotalFee(ClaimRules.effectiveFee(l.oracle.maxOracleFee, verdikta.maxOracleFee()));
+        return ClaimRules.roundFee(verdikta, l.oracle.maxOracleFee, l.oracle.minOracleFee, l.oracle.withBeacons, l.oracle.jury.K, l.oracle.jury.P);
     }
+
+    // ---------------------------------------------------------------- listing views moved from the host
+    // (EIP-170, when the maker's hold came in: P39 merged into the v2 contracts). Same answers as
+    // before, through the host's getters: getListing reverts "bad listingId" for an unknown id.
+
+    /// @notice How many listings an artifact hash has (listingsByHash's length).
+    function listingCountByHash(bytes32 artifactHash) external view returns (uint256) {
+        return host.listingsByHash(artifactHash).length;
+    }
+
+    /// @notice Whether the paid listing period has ended (false before the listing opens).
+    function isLapsed(uint256 listingId) external view returns (bool) {
+        uint64 until = host.getListing(listingId).fundedUntil;
+        return until != 0 && block.timestamp >= until;
+    }
+
+    /// @notice The fee the next fund() charges: the listing fee while Listed, else 0. Pass it
+    ///         as fund's expectedFeeWei.
+    function feeDue(uint256 listingId) external view returns (uint256) {
+        return host.getListing(listingId).state == StakeAttestation.ListingState.Listed ? host.listingFeeWei() : 0;
+    }
+
 }

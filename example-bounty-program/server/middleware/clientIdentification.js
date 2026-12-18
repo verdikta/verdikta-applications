@@ -8,33 +8,16 @@
  * - Unknown clients: Blocked (401)
  */
 
-const fs = require('fs');
-const path = require('path');
 const logger = require('../utils/logger');
 const { sendError, ErrorCodes } = require('../utils/apiErrors');
 const { config } = require('../config');
 const { createRateLimiter, clientAddress } = require('../utils/rateLimiter');
 
-// Bot registry file path
-const BOTS_FILE = path.join(__dirname, '..', 'data', 'bots.json');
-
-/**
- * Load bot registry from disk
- */
+// Bot registry: utils/botRegistry.js (one file per network, keys stored as hashes).
+const { getBotRegistry } = require('../utils/botRegistry');
 
 function sameOrigin(a, b) {
   try { return new URL(a).origin === new URL(b).origin; } catch { return false; }
-}
-
-function loadBots() {
-  try {
-    if (fs.existsSync(BOTS_FILE)) {
-      return JSON.parse(fs.readFileSync(BOTS_FILE, 'utf8'));
-    }
-  } catch (e) {
-    logger.error('Failed to load bots registry', e);
-  }
-  return { bots: [] };
 }
 
 // Paths that don't require authentication (bot registration, health checks, diagnostics, receipts, agent discovery)
@@ -127,13 +110,12 @@ function clientIdentification(req, res, next) {
   const clientKey = req.headers['x-client-key'] || req.headers['X-Client-Key'];
   const botApiKey = req.headers['x-bot-api-key'] || req.headers['X-Bot-API-Key'];
 
-  // Debug logging
-  logger.info('Client auth check', {
+  // Debug logging (debug, not info: it ran for every request, so it doubled the log volume an
+  // anonymous client can write; sec4-outside)
+  logger.debug('Client auth check', {
     path: req.path,
     hasClientKey: !!clientKey,
-    clientKeyValue: clientKey ? clientKey.substring(0, 8) + '...' : 'none',
     clientKeyMatch: clientKey === process.env.FRONTEND_CLIENT_KEY,
-    expectedKey: process.env.FRONTEND_CLIENT_KEY ? process.env.FRONTEND_CLIENT_KEY.substring(0, 8) + '...' : 'NOT SET',
     origin: origin || '(none)',
     allHeaders: Object.keys(req.headers).join(', '),
   });
@@ -160,9 +142,8 @@ function clientIdentification(req, res, next) {
 
   // Check for bot API key authentication
   if (botApiKey) {
-    const registry = loadBots();
-    const bot = registry.bots.find(b => b.apiKey === botApiKey && b.active);
-    if (bot) {
+    const bot = typeof botApiKey === 'string' ? getBotRegistry().findByKey(botApiKey) : null;
+    if (bot && bot.active) {
       req.clientType = 'bot';
       req.clientId = bot.id;
       req.botInfo = bot;

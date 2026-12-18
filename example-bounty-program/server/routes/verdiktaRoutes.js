@@ -9,8 +9,9 @@ const logger = require('../utils/logger');
 const { getVerdiktaService, isVerdiktaServiceAvailable } = require('../utils/verdiktaService');
 
 /**
- * GET /api/verdikta/agg-history/:aggId
- * Returns full oracle evaluation lifecycle for a given aggregation ID
+ * GET /api/verdikta/agg-history/:aggId[?aggregator=0x…]
+ * Returns the full lifecycle of one round on the escrow's aggregator (one serves every jury size;
+ * the round's jury comes from getJury). `aggregator`, when given, must be that aggregator.
  */
 router.get('/agg-history/:aggId', async (req, res) => {
   const { aggId } = req.params;
@@ -32,7 +33,22 @@ router.get('/agg-history/:aggId', async (req, res) => {
 
   try {
     const verdiktaService = getVerdiktaService();
-    const data = await verdiktaService.getAggHistory(aggId);
+    const where = {};
+    if (req.query.aggregator) {
+      if (!/^0x[0-9a-fA-F]{40}$/.test(String(req.query.aggregator))) {
+        return res.status(400).json({ error: 'Invalid aggregator address' });
+      }
+      where.aggregator = String(req.query.aggregator);
+    }
+    let data;
+    try {
+      data = await verdiktaService.getAggHistory(aggId, where);
+    } catch (whereErr) {
+      if (/escrow's aggregator/.test(whereErr.message)) {
+        return res.status(400).json({ error: 'Unknown aggregator', details: whereErr.message });
+      }
+      throw whereErr;
+    }
     return res.json({ success: true, data });
   } catch (error) {
     logger.error('[verdikta/agg-history] error', { aggId, msg: error.message });

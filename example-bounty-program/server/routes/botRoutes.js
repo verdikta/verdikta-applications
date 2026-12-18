@@ -9,38 +9,33 @@
 
 const express = require('express');
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
 const logger = require('../utils/logger');
 const { sendError, ErrorCodes } = require('../utils/apiErrors');
 
 const router = express.Router();
-const BOTS_FILE = path.join(__dirname, '..', 'data', 'bots.json');
+const { getBotRegistry, hashKey } = require('../utils/botRegistry');
 
-/**
- * Load bot registry from disk
- */
+/** Load bot registry from disk (utils/botRegistry.js: one file per network, keys stored hashed). */
 function loadBots() {
-  try {
-    if (fs.existsSync(BOTS_FILE)) {
-      return JSON.parse(fs.readFileSync(BOTS_FILE, 'utf8'));
-    }
-  } catch (e) {
-    logger.error('Failed to load bots registry', e);
-  }
-  return { bots: [] };
+  const registry = getBotRegistry().load();
+  return { ...registry, bots: [...registry.bots] };
 }
 
-/**
- * Save bot registry to disk
- */
+/** Save bot registry to disk (hashes only, mode 0600, atomic). */
 function saveBots(registry) {
-  const dir = path.dirname(BOTS_FILE);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  fs.writeFileSync(BOTS_FILE, JSON.stringify(registry, null, 2));
+  // Migrate first: this network's file must hold every bot of the shared legacy file before a
+  // write makes it the registry.
+  getBotRegistry().migrate();
+  getBotRegistry().save(registry);
 }
+
+// Registration is free and every keyed request reads this registry, so it is limited per
+// client address (it used to grow without bound: one request, one more bot forever).
+const { createRateLimiter, clientAddress } = require('../utils/rateLimiter');
+const registerLimiter = createRateLimiter({
+  windowMs: Number(process.env.BOT_REGISTER_WINDOW_MS) || 60 * 60 * 1000,
+  max: Number(process.env.BOT_REGISTER_MAX) || 10,
+});
 
 /**
  * Generate a secure API key for bots
@@ -58,7 +53,26 @@ function generateApiKey() {
  */
 router.post('/register', async (req, res) => {
   try {
-    const { name, ownerAddress, description } = req.body;
+    const limit = registerLimiter.hit(clientAddress(req));
+    if (!limit.allowed) {
+      res.set('Retry-After', String(limit.retryAfterSeconds));
+      return sendError(res, 429, {
+        code: ErrorCodes.RATE_LIMIT,
+        message: 'Too many bot registrations',
+        details: `Registrations are limited per client address. Retry in ${limit.retryAfterSeconds}s.`,
+        fix: 'Reuse the API key you already have; one key serves every request.',
+      });
+    }
+    const { name, ownerAddress, description } = req.body || {};
+    if ((name != null && typeof name !== 'string') || (ownerAddress != null && typeof ownerAddress !== 'string') ||
+        (description != null && (typeof description !== 'string' || description.length > 1000))) {
+      return sendError(res, 400, {
+        code: ErrorCodes.BOT_MISSING_FIELDS,
+        message: 'Invalid fields',
+        details: 'name and ownerAddress must be strings; description an optional string of at most 1000 characters',
+        fix: 'POST /api/bots/register with JSON body: { "name": "MyBot", "ownerAddress": "0x..." }',
+      });
+    }
 
     // Validate required fields
     if (!name || !ownerAddress) {
@@ -97,6 +111,7 @@ router.post('/register', async (req, res) => {
       });
     }
 
+    getBotRegistry().migrate();
     const registry = loadBots();
 
     // Generate unique bot ID and API key
@@ -108,7 +123,8 @@ router.post('/register', async (req, res) => {
       name,
       description: description || '',
       ownerAddress: ownerAddress.toLowerCase(),
-      apiKey,
+      // the key itself is returned once, below, and never stored
+      apiKeyHash: hashKey(apiKey),
       registeredAt: new Date().toISOString(),
       active: true,
     };
@@ -164,7 +180,7 @@ router.get('/:id', (req, res) => {
   }
 
   // Don't expose the API key
-  const { apiKey, ...publicInfo } = bot;
+  const { apiKey, apiKeyHash, ...publicInfo } = bot;
   res.json({ success: true, bot: publicInfo });
 });
 
@@ -204,3 +220,4 @@ router.delete('/:id', (req, res) => {
 });
 
 module.exports = router;
+module.exports.registerLimiter = registerLimiter;

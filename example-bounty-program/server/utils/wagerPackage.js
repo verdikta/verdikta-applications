@@ -15,7 +15,7 @@
  * now throws, so callers fail closed (503 / unknown state) and nothing is cached.
  */
 const crypto = require('crypto');
-const AdmZip = require('adm-zip');
+const { readEntry, openZip } = require('./safeZip');
 const wager = require('../../shared/mutualWager');
 const { evaluationPackageFiles } = require('./archiveGenerator');
 
@@ -51,15 +51,15 @@ async function verifyWagerPackage({ evaluationCid, description, ipfsClient }) {
 
   const buffer = await ipfsClient.fetchFromIPFS(evaluationCid);   // throws: caller fails closed
   let zip;
-  try { zip = new AdmZip(Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer)); zip.getEntries(); }
-  catch { problems.push('is not a ZIP archive'); return done(); }
+  try { zip = openZip(Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer), { cid: evaluationCid }); }
+  catch (e) { problems.push(e && e.reason && e.reason !== 'not-a-zip' ? `is not a package this server opens (${e.message})` : 'is not a ZIP archive'); return done(); }
 
   const files = zip.getEntries().filter((e) => !e.isDirectory).map((e) => e.entryName).sort();
   if (!sameJson(files, ['manifest.json', 'primary_query.json'])) { problems.push(`holds ${files.join(', ') || 'no files'}, not exactly manifest.json and primary_query.json`); return done(); }
   let manifest, primary;
   try {
-    manifest = JSON.parse(zip.getEntry('manifest.json').getData().toString('utf8'));
-    primary = JSON.parse(zip.getEntry('primary_query.json').getData().toString('utf8'));
+    manifest = JSON.parse(readEntry(zip.getEntry('manifest.json')).toString('utf8'));
+    primary = JSON.parse(readEntry(zip.getEntry('primary_query.json')).toString('utf8'));
   } catch { problems.push('has a manifest or primary query that is not JSON'); return done(); }
 
   // The jury the manifest actually names, for the counter check (it compares juries with the caller's).
@@ -80,7 +80,7 @@ async function verifyWagerPackage({ evaluationCid, description, ipfsClient }) {
   try { rubric = JSON.parse(Buffer.isBuffer(rubricBuffer) ? rubricBuffer.toString('utf8') : String(rubricBuffer)); }
   catch { problems.push(`attaches a rubric (${rubricCid}) that is not JSON`); return done(); }
   found.rubric = rubric;
-  // Compared with the template the terms name (mutual-wager-v3, -v4 or -v5).
+  // Compared with the template the terms name (mutual-wager-v6 or -v7; v3, v4 or v5 for older bounties).
   const edited = wager.mutualWagerRubricProblem(rubric, wager.wagerSpec(t).template);
   if (edited) problems.push(`attaches a rubric (${rubricCid}) that ${edited.detail}`);
 

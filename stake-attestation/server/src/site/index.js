@@ -36,7 +36,7 @@
 // for field. A held listing is no feed entry (feed.js), its labels never say live, and the badge says it is on hold.
 import { JsonRpcProvider, Network } from 'ethers';
 
-import { stakeAttestation } from '../chain/abi.js';
+import { outcomeRank, stakeAttestation } from '../chain/abi.js';
 import { outputJson } from '../chain/codec.js';
 import { readerAt } from '../chain/read.js';
 import { notCountedReason } from '../control/counting.js';
@@ -54,11 +54,13 @@ import { refreshArchives } from './archives.js';
 import { refreshEvidence } from './evidence.js';
 import { buildFeed } from './feed.js';
 import { createIndexer } from './indexer.js';
+import { keepClaimContent } from './keepContent.js';
 import { createKeeper, keeperWallet } from './keeper.js';
 import { feedEvents, listingOf, project, publicEvent } from './projection.js';
 import { sameRepository, stateReader, withCounted } from './sameRepository.js';
 import { StateStore } from './store.js';
 
+const DUPLICATE = outcomeRank('DUPLICATE');
 const DAY = 86400;
 const CACHE_ENTRIES = 256;
 const EVENTS_MAX = 1000;
@@ -120,7 +122,7 @@ const blockOf = (c) => ({ number: c.number, hash: c.hash, timestamp: c.timestamp
  * @param {(o: { repo: string }) => Promise<object>} [o.checkFork] - what the host says of a repository
  *   (default: its API, src/control/forkCheck.js)
  */
-export function createSite({ config, provider, env = process.env, fetchArchive, fetchJustification = fetchArchive, logger, keeperHooks, now = Date.now, checkRepository, chainProviderFor, checkFork }) {
+export function createSite({ config, provider, env = process.env, fetchArchive, fetchJustification = fetchArchive, fetchContent = null, pinner = null, logger, keeperHooks, now = Date.now, checkRepository, chainProviderFor, checkFork }) {
   const chain = config.chain;
   if (!chain) throw new TypeError('createSite needs config.chain (SA_CONTRACT_ADDRESS)');
   const store = new StateStore(chain.dataDir, { chainId: chain.chainId, address: chain.address, fromBlock: chain.fromBlock });
@@ -157,7 +159,10 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
     checkFork: checkFork ?? createForkChecker({ timeoutMs: config.control.forkTimeoutMs ?? FORK_TIMEOUT_MS, env }),
     readListing: async (listingId) => {
       const { block } = snapshot();
-      return outputJson('getListing', (await at(block)('getListing', [listingId]))[0]);
+      const read = at(block);
+      // the classes the maker left out of its juries are not in getListing: the lens has them
+      const [listing, excluded] = await Promise.all([read('getListing', [listingId]), read('excludedClasses', [listingId])]);
+      return { ...outputJson('getListing', listing[0]), excludedClasses: excluded[0].toString() };
     },
   });
 
@@ -273,6 +278,24 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
     return evidenceRun;
   }
 
+  /**
+   * Claims' content (ciphertext and claim archive) pinned beside the indexer in the same way (review
+   * 2026-11-27, item 2; keepContent.js): off unless the site was given a pinner and a fetcher.
+   */
+  let keepRun = null;
+  function keepContentBeside() {
+    if (!pinner || !fetchContent || !config.keepContent?.enabled) return null;
+    if (keepRun) return keepRun;
+    keepRun = keepClaimContent({ fetchContent, pinner, store, now, retryMs: config.archives.retryMs, logger })
+      .catch((err) => {
+        if (store.locked) logger.warn(`keep: pinning claim content failed (${err?.code ?? err?.name ?? 'error'})`);
+      })
+      .finally(() => {
+        keepRun = null;
+      });
+    return keepRun;
+  }
+
   /** One indexer pass; the archives of the listings it found are read beside it, their control facts checked, and the justifications of its settled duplicates read. */
   async function sync() {
     try {
@@ -284,6 +307,7 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
       refreshArchivesBeside();
       refreshControlBeside();
       refreshEvidenceBeside();
+      keepContentBeside();
       return r;
     } catch (err) {
       status.syncError = err?.code ?? 'SYNC_FAILED';
@@ -436,6 +460,13 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
         const globs = state.archives[known.get(id)?.listingCid]?.documents;
         return [id, Array.isArray(globs) ? globs : null];
       })),
+      // second review 2026-12-09: how many known issues each counted listing has, from its listing archive's signed
+      // terms, which are the chain's for a listing that counts (counting.js: the chain's knownIssueIds are compared
+      // with them); null while that is not at hand
+      knownIssueCount: Object.fromEntries([...counted].map((id) => {
+        const ids = state.archives[known.get(id)?.listingCid]?.terms?.knownIssueIds;
+        return [id, Array.isArray(ids) ? ids.length : null];
+      })),
       notCounted: {
         listings: apart.map((l) => {
           const id = String(l.listingId);
@@ -448,6 +479,15 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
       },
     };
     out.badge = badgeFor(out);
+    // Beside the badge's state, of the listing it shows: its settled DUPLICATE claims (late ones included; the
+    // record's own counts) and its known issues. Neither is drawn on the badge; both say what "no finding" leaves out.
+    const shown = out.badge.listingId === null ? null : rec.listings.find((l) => String(l.listingId) === String(out.badge.listingId));
+    const count = (v) => (v === undefined || v === null ? 0 : Number(v));
+    out.badge = {
+      ...out.badge,
+      duplicates: shown?.history ? count(shown.history.outcomes?.[DUPLICATE]) + count(shown.history.lateOutcomes?.[DUPLICATE]) : null,
+      knownIssueCount: shown ? out.knownIssueCount[String(shown.listingId)] ?? null : null,
+    };
     return out;
   }
 
@@ -523,7 +563,8 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
         error: keeper ? status.keepError : keeperError ?? (config.keeper.enabled ? null : 'KEEPER_OFF'),
         expire: config.keeper.expire,
         confirm: config.keeper.confirm,
-        inflight: inflight ? { action: inflight.action, claimId: inflight.claimId, from: inflight.from, nonce: inflight.nonce, attempts: inflight.attempts.map((a) => ({ kind: a.kind, hash: a.hash, sentAt: a.sentAt })) } : null,
+        rounds: config.keeper.rounds,
+        inflight: inflight ? { action: inflight.action, claimId: inflight.claimId, ...(inflight.to ? { to: inflight.to } : {}), ...(inflight.aggId ? { aggId: inflight.aggId } : {}), from: inflight.from, nonce: inflight.nonce, attempts: inflight.attempts.map((a) => ({ kind: a.kind, hash: a.hash, sentAt: a.sentAt })) } : null,
         foreign: (state.keeper.foreign ?? []).map((f) => ({ action: f.action, claimId: f.claimId, from: f.from, nonce: f.nonce })),
         last: state.keeper.last,
         lastRun: status.lastKeep,
@@ -570,6 +611,7 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
     controlIdle: () => controlRun ?? Promise.resolve(),
     /** Resolves once the justification reads started so far have finished (for tests and shutdown). */
     evidenceIdle: () => evidenceRun ?? Promise.resolve(),
+    keepIdle: () => keepRun ?? Promise.resolve(),
     submitControlProof,
     /** Refused listing attempts by reason; they live beside this site's state. */
     refusals,

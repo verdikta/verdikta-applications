@@ -1,18 +1,16 @@
-// Browser-based contract debugging utility for the ETH-funded ReputationAggregator.
+// Browser-based contract debugging utility for the v2 ETH-funded ReputationAggregator.
 // Fired on-demand from RunQuery when a request errors. Arbiters are paid in ETH, so the
-// diagnostics check the requester's ETH balance vs. the worst-case prepay and dry-run the
-// payable request — there is no LINK allowance/balance to inspect anymore.
+// diagnostics check the requester's ETH balance vs. the worst-case prepay
+// (maxTotalFee(maxFee, minFee, withBeacons, K, P)) and dry-run the 10-argument payable
+// request, whose last argument is the jury; there is no LINK allowance/balance to inspect.
 
 import { ethers } from 'ethers';
+import { CONTRACT_ABI } from './contractUtils';
+import { DEFAULT_JURY_PRESET_KEY, juryPresetByKey, juryShapeError } from './juryPresets';
 
-const CONTRACT_ABI = [
-  "function getContractConfig() view returns (address oracleAddr, address linkAddr, bytes32 jobId, uint256 currentFee)",
-  "function responseTimeoutSeconds() view returns (uint256)",
-  "function maxTotalFee(uint256 maxFee) view returns (uint256)",
-  "function maxOracleFee() view returns (uint256)",
-  "function ethOwed(address) view returns (uint256)",
-  "function requestAIEvaluationWithApproval(string[] memory cidArray, string memory textAddendum, uint256 alpha, uint256 maxFee, uint256 estimatedBaseCost, uint256 maxFeeBasedScalingFactor, uint64 class) payable returns (bytes32)"
-];
+const DEFAULT_JURY = juryPresetByKey(DEFAULT_JURY_PRESET_KEY).jury;
+
+const juryArg = (j) => ({ K: j.K, M: j.M, N: j.N, P: j.P, timeout: j.timeout });
 
 export class ContractDebugger {
   constructor(provider, contractAddress, walletAddress) {
@@ -22,12 +20,13 @@ export class ContractDebugger {
     this.contract = new ethers.Contract(contractAddress, CONTRACT_ABI, provider);
   }
 
-  async debugContractState(contractClass) {
+  async debugContractState(contractClass, maxFee = ethers.parseUnits('0.0001', 18), minFee = 0n, withBeacons = false, jury = DEFAULT_JURY) {
     const debug = {
       timestamp: new Date().toISOString(),
       contract: this.contractAddress,
       wallet: this.walletAddress,
       class: contractClass,
+      jury,
       checks: {}
     };
 
@@ -41,20 +40,39 @@ export class ContractDebugger {
         console.error('❌ No contract code at address (wrong network or address?)');
       }
 
-      // 2. Contract configuration (legacy view; linkAddr is informational only now)
-      console.log('📋 Checking contract configuration...');
+      // 2. The owner's bounds on a request's jury (v2 has no K()..P() or round timeout of its
+      //    own: the jury is the request's) and the fee ceiling
+      console.log('📋 Checking aggregator limits...');
       try {
-        const config = await this.contract.getContractConfig();
+        const [maxJury, maxTimeout, tPlus, ceiling] = await Promise.all([
+          this.contract.maxJury(),
+          this.contract.maxTimeout(),
+          this.contract.tPlus(),
+          this.contract.maxOracleFee()
+        ]);
         debug.checks.config = {
           success: true,
-          oracleAddr: config.oracleAddr,
-          linkAddr: config.linkAddr,
-          jobId: config.jobId,
-          currentFee: ethers.formatUnits(config.currentFee, 18)
+          maxJury: Number(maxJury),
+          maxTimeout: Number(maxTimeout),
+          commitWindowSeconds: Number(tPlus),
+          maxOracleFee: ethers.formatEther(ceiling)
         };
       } catch (err) {
+        // A v1 aggregator (or a v2 one from before the per-request jury) lacks these getters.
         debug.checks.config = { success: false, error: err.message };
       }
+
+      // 2b. The request's jury against the rules and those limits (the keeper's shortlist,
+      //     60 by default, is checked on-chain too)
+      const shape = juryShapeError(jury);
+      const cfg = debug.checks.config;
+      const limit = !cfg.success ? null
+        : jury.K > cfg.maxJury ? `K ${jury.K} is above maxJury ${cfg.maxJury}`
+        : jury.timeout <= cfg.commitWindowSeconds ? `timeout ${jury.timeout} s is not above tPlus ${cfg.commitWindowSeconds} s`
+        : jury.timeout > cfg.maxTimeout ? `timeout ${jury.timeout} s is above maxTimeout ${cfg.maxTimeout} s`
+        : jury.timeout > 86400 ? `timeout ${jury.timeout} s is above the one-day cap (86400 s, AggregatorLib.MAX_TIMEOUT)`
+        : null;
+      debug.checks.jury = { success: !shape && !limit, ...jury, ...(shape || limit ? { error: shape || limit } : {}) };
 
       // 3. Requester ETH balance + on-chain prepay credit
       console.log('💰 Checking ETH balance & prepay credit...');
@@ -77,9 +95,8 @@ export class ContractDebugger {
       // 4. Fee ceiling + worst-case prepay vs. wallet ETH
       console.log('💸 Checking fee calculation...');
       try {
-        const testMaxFee = ethers.parseUnits("0.0001", 18); // typical arbiter fee (ETH)
         const [totalFee, ceiling] = await Promise.all([
-          this.contract.maxTotalFee(testMaxFee),
+          this.contract.maxTotalFee(maxFee, minFee, withBeacons, jury.K, jury.P),
           this.contract.maxOracleFee().catch(() => null)
         ]);
 
@@ -89,7 +106,9 @@ export class ContractDebugger {
 
         debug.checks.fees = {
           success: true,
-          maxFeeInput: ethers.formatUnits(testMaxFee, 18),
+          maxFeeInput: ethers.formatUnits(maxFee, 18),
+          minFeeInput: ethers.formatUnits(minFee, 18),
+          withBeacons,
           maxOracleFeeCeiling: ceiling != null ? ethers.formatEther(ceiling) : 'unknown',
           worstCasePrepay: ethers.formatEther(totalFee),
           ethToAttach: ethers.formatEther(valueNeeded),
@@ -113,7 +132,7 @@ export class ContractDebugger {
     }
   }
 
-  async dryRunTransaction(cidArray, textAddendum, alpha, maxFee, estimatedBaseCost, maxFeeBasedScalingFactor, contractClass) {
+  async dryRunTransaction(cidArray, textAddendum, alpha, maxFee, minFee, estimatedBaseCost, maxFeeBasedScalingFactor, contractClass, withBeacons, jury = DEFAULT_JURY) {
     try {
       console.log('🧪 Performing dry run...');
 
@@ -121,7 +140,7 @@ export class ContractDebugger {
       let value = 0n;
       try {
         const [total, credit] = await Promise.all([
-          this.contract.maxTotalFee(maxFee),
+          this.contract.maxTotalFee(maxFee, minFee, withBeacons, jury.K, jury.P),
           this.contract.ethOwed(this.walletAddress).catch(() => 0n)
         ]);
         value = total > credit ? total - credit : 0n;
@@ -135,9 +154,12 @@ export class ContractDebugger {
         textAddendum,
         alpha,
         maxFee,
+        minFee,
         estimatedBaseCost,
         maxFeeBasedScalingFactor,
         contractClass,
+        withBeacons,
+        juryArg(jury),
         { value, from: this.walletAddress }
       );
 
@@ -187,7 +209,7 @@ export class ContractDebugger {
     }
   }
 
-  async generateDebugReport(cidArray, textAddendum, alpha, maxFee, estimatedBaseCost, maxFeeBasedScalingFactor, contractClass) {
+  async generateDebugReport(cidArray, textAddendum, alpha, maxFee, minFee, estimatedBaseCost, maxFeeBasedScalingFactor, contractClass, withBeacons, jury = DEFAULT_JURY) {
     console.log('🔍 Generating comprehensive debug report...');
 
     const report = {
@@ -197,15 +219,18 @@ export class ContractDebugger {
         textAddendum,
         alpha,
         maxFee: ethers.formatUnits(maxFee, 18),
+        minFee: ethers.formatUnits(minFee, 18),
         estimatedBaseCost: ethers.formatUnits(estimatedBaseCost, 18),
         maxFeeBasedScalingFactor,
-        contractClass
+        contractClass,
+        withBeacons,
+        jury
       }
     };
 
     // Run all debugging checks
-    report.stateAnalysis = await this.debugContractState(contractClass);
-    report.dryRun = await this.dryRunTransaction(cidArray, textAddendum, alpha, maxFee, estimatedBaseCost, maxFeeBasedScalingFactor, contractClass);
+    report.stateAnalysis = await this.debugContractState(contractClass, maxFee, minFee, withBeacons, jury);
+    report.dryRun = await this.dryRunTransaction(cidArray, textAddendum, alpha, maxFee, minFee, estimatedBaseCost, maxFeeBasedScalingFactor, contractClass, withBeacons, jury);
 
     // Generate recommendations
     report.recommendations = this.generateRecommendations(report);
@@ -226,6 +251,24 @@ export class ContractDebugger {
       });
     }
 
+    // Not a v2 aggregator (a v1 address, or another contract)
+    if (report.stateAnalysis.checks.contract?.success && report.stateAnalysis.checks.config && !report.stateAnalysis.checks.config.success) {
+      recommendations.push({
+        priority: 'CRITICAL',
+        issue: 'Not a v2 aggregator',
+        solution: 'The address does not answer the v2 aggregator getters (maxJury(), maxTimeout(), tPlus(), ...). It may be a v1 aggregator: select the v2 aggregator address for this network.'
+      });
+    }
+
+    // The request's jury breaks a rule or a limit: the request would revert BadJury
+    if (report.stateAnalysis.checks.jury && !report.stateAnalysis.checks.jury.success) {
+      recommendations.push({
+        priority: 'CRITICAL',
+        issue: 'Jury refused (BadJury)',
+        solution: `The request's jury would be refused: ${report.stateAnalysis.checks.jury.error}. Pick another jury size on the Jury Selection page.`
+      });
+    }
+
     // Insufficient ETH to cover the worst-case prepay
     if (report.stateAnalysis.checks.fees?.success && !report.stateAnalysis.checks.fees?.balanceSufficient) {
       recommendations.push({
@@ -240,7 +283,7 @@ export class ContractDebugger {
       recommendations.push({
         priority: 'CRITICAL',
         issue: 'Transaction will revert',
-        solution: `Dry run reverted: ${report.dryRun.revertReason}. Common causes: no active arbiters for the selected class, or the per-oracle fee ceiling excluded them.`
+        solution: `Dry run reverted: ${report.dryRun.revertReason}. Common causes: BadJury (the jury breaks K >= M >= N >= P >= 1, 2M > K, N <= 40, P >= 2 unless N = 1, K <= maxJury and the keeper's shortlist, or tPlus < timeout <= maxTimeout and <= 1 day), BadInput (estimatedBaseCost not below the clamped fee ceiling, alpha above 1000, or scaling outside 1..65535), InsufficientPayment (value plus credit below maxTotalFee), or a beacon request on an aggregator without a beacon contract. In v2 the request does not draw the jury, so an empty arbiter pool shows up at drawJury(), not here.`
       });
     }
 
@@ -250,4 +293,4 @@ export class ContractDebugger {
 
 // Usage example:
 // const dbg = new ContractDebugger(provider, contractAddress, walletAddress);
-// const report = await dbg.generateDebugReport(cidArray, textAddendum, alpha, maxFee, estimatedBaseCost, maxFeeBasedScalingFactor, contractClass);
+// const report = await dbg.generateDebugReport(cidArray, textAddendum, alpha, maxFee, minFee, estimatedBaseCost, maxFeeBasedScalingFactor, contractClass, withBeacons, { K: 6, M: 5, N: 4, P: 3, timeout: 900 });

@@ -3,6 +3,25 @@ pragma solidity 0.8.23;
 
 import {IVerdiktaAggregator} from "./interfaces/IVerdiktaAggregator.sol";
 import {BountyEscrow} from "./BountyEscrow.sol";
+import {BountyRules} from "./BountyRules.sol";
+
+/// @dev The beacon contract's view the aggregator reads (verdikta-dispatcher JuryBeacons.result):
+///      state 2 = the quorum is in (draw), 3 = missed (the next draw ends the round).
+interface IJuryBeaconsView {
+    function result(address aggregator, bytes32 aggId)
+        external view returns (uint8 state, bytes32 mix, uint256 readyAt, address[] memory payees);
+}
+
+/// @dev The aggregator's live jury limits beyond IVerdiktaAggregator (T+ and the keeper), and the
+///      keeper's shortlist. Read with try/catch: an aggregator without them (a test mock) skips
+///      that bound.
+interface IAggregatorLimits {
+    function tPlus() external view returns (uint40);
+    function keeper() external view returns (address);
+}
+interface IKeeperShortlist {
+    function shortlistSize() external view returns (uint16);
+}
 
 /// @title BountyEscrowLens
 /// @notice The BountyEscrow's read-only convenience views, kept in a separate contract so the
@@ -18,22 +37,53 @@ import {BountyEscrow} from "./BountyEscrow.sol";
 ///
 ///   Every read goes through the escrow's own external getters (getBounty, getSubmission,
 ///   activeEvaluations, ...), never raw storage slots, so there is no storage layout to keep in
-///   sync between the two contracts. `escrow` and `verdikta` are immutables — part of the
-///   code, not storage — so they are intact when this code runs under delegatecall.
+///   sync between the two contracts. `escrow` is an immutable — part of the code, not
+///   storage — so it is intact when this code runs under delegatecall. The aggregator is read
+///   from the escrow (aggregator()), and a round's jury from the aggregator (getJury).
 ///
 ///   Created exactly once, by the escrow's constructor (msg.sender at construction IS the
 ///   escrow). There is no setter anywhere: the pair is fixed for life, like every other rule
 ///   of the escrow.
 contract BountyEscrowLens {
     BountyEscrow public immutable escrow;
-    IVerdiktaAggregator public immutable verdikta;
 
     /// @notice Page size cap for getBounties.
     uint256 public constant MAX_BATCH = 100;
 
-    constructor(IVerdiktaAggregator _verdikta) {
+    /// @notice The escrow's constants (see BountyEscrow for what each one means). Their getters live
+    ///         here to keep the escrow's bytecode small; like every lens view they answer at the
+    ///         escrow's address.
+    uint256 public constant MAX_ACTIVE_EVALUATIONS = BountyRules.MAX_ACTIVE_EVALUATIONS;
+    uint256 public constant MAX_ROUNDS = BountyRules.MAX_ROUNDS;
+    uint256 public constant RERUN_WINDOW = BountyRules.RERUN_WINDOW;
+    uint256 public constant MAX_SUBMISSIONS_PER_BOUNTY = BountyRules.MAX_SUBMISSIONS_PER_BOUNTY;
+    uint256 public constant MIN_CID_LENGTH = BountyRules.MIN_CID_LENGTH;
+    uint256 public constant MAX_CID_LENGTH = BountyRules.MAX_CID_LENGTH;
+    uint256 public constant MAX_ALPHA = BountyRules.MAX_ALPHA;
+    uint256 public constant MAX_FEE_SCALING_FACTOR = BountyRules.MAX_FEE_SCALING_FACTOR;
+    uint256 public constant PAYOUT_GAS_LIMIT = BountyRules.PAYOUT_GAS_LIMIT;
+    uint256 public constant INLINE_REFUND_GAS_LIMIT = BountyRules.INLINE_REFUND_GAS_LIMIT;
+    uint256 public constant SCORE_SCALE = BountyRules.SCORE_SCALE;
+    uint256 public constant SCORE_DIVISOR = BountyRules.SCORE_DIVISOR;
+    string public constant ADDENDUM = "";
+
+    /// @notice A submission's current round as the aggregator sees it, and what the escrow's rule
+    ///         (BountyRules) makes of it.
+    struct OracleResult {
+        bool started;              // a round has been started (an aggregation id exists)
+        bool hasResult;            // the round has a result (finalizeSubmission will judge it)
+        uint8 phase;               // the aggregator's phase (IVerdiktaAggregator); 0 if not started
+        uint8 outcome;             // BountyRules.Outcome: 0 not ready, 1 no result, 2 pass, 3 soft fail, 4 hard fail
+        uint8 rounds;              // rounds started for this submission (at most MAX_ROUNDS)
+        uint256 passCount;         // scores >= threshold in this round's result (Q-of-N)
+        uint256 deadline;          // the round's deadline (0 until drawn); settle is due after it
+        uint256 requestTime;       // when the round was requested (draws stop a day later)
+        uint256[] scores;          // the aggregated scores (see escrow.SCORE_SCALE()), empty if none
+        string justificationCids;  // the result's justification CIDs, empty if none
+    }
+
+    constructor() {
         escrow = BountyEscrow(payable(msg.sender));
-        verdikta = _verdikta;
     }
 
     /// @dev Reached when the escrow forwards a selector that neither contract implements
@@ -44,6 +94,71 @@ contract BountyEscrowLens {
     }
 
     // ------------- Bounty views -------------
+
+    /// @notice The raw `bounties` getter (one entry, its fields as separate values): what the escrow's
+    ///         public array used to answer, kept here to save the escrow's bytecode. Same values as
+    ///         getBounty, without the wrapping struct.
+    function bounties(uint256 bountyId) external view returns (
+        address creator,
+        string memory evaluationCid,
+        uint64 requestedClass,
+        uint8 threshold,
+        uint128 payoutWei,
+        uint64 createdAt,
+        uint64 submissionDeadline,
+        BountyEscrow.BountyStatus status,
+        address winner,
+        uint64 submissions,
+        address targetHunter,
+        uint128 creatorDeterminationPayment,
+        uint128 arbiterDeterminationPayment,
+        uint64 creatorAssessmentWindowSize,
+        BountyEscrow.OracleParams memory oracle,
+        uint8 juryK,
+        uint8 juryM,
+        uint8 juryN,
+        uint8 juryP,
+        uint40 juryTimeout,
+        uint8 quota,
+        uint8 forfeitLine,
+        uint128 bond,
+        uint8 outcomes
+    ) {
+        _returnFlat(abi.encode(escrow.getBounty(bountyId)));
+    }
+
+    /// @notice The raw `subs` getter (one entry, its fields as separate values): what the escrow's
+    ///         public array used to answer, kept here to save the escrow's bytecode. Same values as
+    ///         getSubmission, without the wrapping struct.
+    function subs(uint256 bountyId, uint256 submissionId) external view returns (
+        address hunter,
+        string memory hunterCid,
+        address evalWallet,
+        bytes32 verdiktaAggId,
+        BountyEscrow.SubmissionStatus status,
+        uint8 acceptance,
+        uint8 rejection,
+        uint64 submittedAt,
+        uint64 finalizedAt,
+        uint96 ethMaxBudget,
+        uint64 creatorWindowEnd,
+        address funder,
+        address bondFunder,
+        uint96 bondHeld,
+        uint64 rerunDeadline,
+        uint8 rounds,
+        uint8 passCount
+    ) {
+        _returnFlat(abi.encode(escrow.getSubmission(bountyId, submissionId)));
+    }
+
+    /// @dev Return an ABI-encoded dynamic struct as its fields: the same bytes without the leading
+    ///      offset word (inside the struct, offsets count from its own start).
+    function _returnFlat(bytes memory enc) private pure {
+        assembly ("memory-safe") {
+            return(add(enc, 64), sub(mload(enc), 32))
+        }
+    }
 
     /// @notice Get the effective status of a bounty for frontend display
     /// @dev Returns: "OPEN", "EXPIRED", "AWARDED", or "CLOSED"
@@ -68,7 +183,8 @@ contract BountyEscrowLens {
         return "UNKNOWN"; // Should never happen
     }
 
-    /// @notice Would prepareSubmission succeed for this bounty RIGHT NOW (ignoring who calls)?
+    /// @notice Would a new submission (submitAndStart, or prepareSubmission on a windowed bounty) be
+    ///         accepted for this bounty RIGHT NOW (ignoring who calls, and what a start also needs)?
     /// @dev Open, before the effective prepare cutoff (see prepareCutoff — on windowed bounties
     ///      the creator window must still fit before the deadline), and on windowed bounties
     ///      below MAX_SUBMISSIONS_PER_BOUNTY. Does NOT consider targetHunter: on a targeted
@@ -78,8 +194,39 @@ contract BountyEscrowLens {
         if (b.status != BountyEscrow.BountyStatus.Open) return false;
         if (block.timestamp > _prepareCutoff(b)) return false;
         if (b.creatorAssessmentWindowSize > 0 &&
-            escrow.submissionCount(bountyId) >= escrow.MAX_SUBMISSIONS_PER_BOUNTY()) return false;
+            escrow.submissionCount(bountyId) >= MAX_SUBMISSIONS_PER_BOUNTY) return false;
         return true;
+    }
+
+    /// @notice Why the aggregator would refuse a request with this bounty's jury RIGHT NOW, or ""
+    ///         if it would accept it. The escrow checks only the jury's structure at create; the
+    ///         live limits are owner-set and checked by each request (review 2026-11-26 #19, an
+    ///         accepted limitation: a hunter checks a bounty's terms before working on it, and
+    ///         this view is how). Reasons: "timeout at or below tPlus", "timeout below 900 s", "timeout above
+    ///         maxTimeout", "timeout above one day", "K above maxJury", "K above the keeper's
+    ///         shortlist". nextAction answers DEAD (a start) or AWAIT_EXPIRY (a re-run) while
+    ///         this is non-empty.
+    function juryProblem(uint256 bountyId) external view returns (string memory) {
+        return _juryProblem(escrow.getBounty(bountyId), escrow.aggregator());
+    }
+
+    function _juryProblem(BountyEscrow.Bounty memory b, IVerdiktaAggregator agg)
+        internal view returns (string memory)
+    {
+        uint256 t = b.juryTimeout;
+        try IAggregatorLimits(address(agg)).tPlus() returns (uint40 tp) {
+            if (t <= tp) return "timeout at or below tPlus";
+        } catch {}
+        if (t < 900) return "timeout below 900 s";   // AggregatorLib.MIN_TIMEOUT, whatever T+ is
+        if (t > agg.maxTimeout()) return "timeout above maxTimeout";
+        if (t > 1 days) return "timeout above one day";
+        if (b.juryK > agg.maxJury()) return "K above maxJury";
+        try IAggregatorLimits(address(agg)).keeper() returns (address k) {
+            try IKeeperShortlist(k).shortlistSize() returns (uint16 sl) {
+                if (b.juryK > sl) return "K above the keeper's shortlist";
+            } catch {}
+        } catch {}
+        return "";
     }
 
     /// @notice Check if a bounty can be closed (deadline passed, no active evals)
@@ -89,11 +236,13 @@ contract BountyEscrowLens {
         if (b.status != BountyEscrow.BountyStatus.Open) return false;
         if (block.timestamp < b.submissionDeadline) return false;
 
-        // No active evaluations (O(1) — see BountyEscrow.activeEvaluations).
-        return escrow.activeEvaluations(bountyId) == 0;
+        // Nothing in evaluation or awaiting a re-run: closeExpiredBounty requires the pending
+        // list to be empty (activeEvaluations alone misses AwaitingRerun submissions).
+        return escrow.pendingSubmissionIds(bountyId).length == 0;
     }
 
-    /// @notice The last timestamp at which prepareSubmission can succeed for this bounty:
+    /// @notice The last timestamp at which a new submission (submitAndStart, or prepareSubmission on
+    ///         a windowed bounty) can succeed for this bounty:
     ///         deadline - 1 for plain bounties; on windowed bounties the creator window must
     ///         end at least two seconds before the deadline (one second to start), so it is
     ///         deadline - window - 2. May already be in the past. 0 if the bounty is not Open.
@@ -107,6 +256,12 @@ contract BountyEscrowLens {
         uint256 w = b.creatorAssessmentWindowSize;
         if (w == 0) return d - 1;
         return d > w + 2 ? d - w - 2 : 0;
+    }
+
+    /// @notice What submitAndStart and startPreparedSubmission take RIGHT NOW: requiredPrepay plus
+    ///         the hunter bond.
+    function startValue(uint256 bountyId) external view returns (uint256) {
+        return escrow.requiredPrepay(bountyId) + escrow.getBounty(bountyId).bond;
     }
 
     // ------------- Agent-facing views -------------
@@ -158,63 +313,65 @@ contract BountyEscrowLens {
         for (uint256 i = start; i < end; i++) out[i - start] = escrow.getBounty(i);
     }
 
-    /// @notice The oracle's view of a submission, proxied so callers need no aggregator ABI.
-    /// @return started    the evaluation has been started (an aggregation id exists)
-    /// @return hasResult  a valid result exists (finalizeSubmission will succeed — unless
-    ///                    nextAction says AWAIT_EARLIER: a passing result that must wait for an
-    ///                    earlier in-flight submission)
-    /// @return settled    the aggregator round is complete (fulfilled, or timed out and finalized)
-    /// @return failed     the round timed out without a result (failTimedOutSubmission will succeed)
-    /// @return scores     raw likelihoods (see escrow.SCORE_SCALE()), empty if no result
-    /// @return justificationCids  the result's justification CIDs, empty if no result
-    /// @return startTimestamp     when the round was started on the aggregator (0 if not started)
+    /// @notice The oracle's view of a submission's current round, proxied so callers need no
+    ///         aggregator ABI (see OracleResult).
     function getOracleResult(uint256 bountyId, uint256 submissionId)
-        external view
-        returns (
-            bool started, bool hasResult, bool settled, bool failed,
-            uint256[] memory scores, string memory justificationCids, uint256 startTimestamp
-        )
+        external view returns (OracleResult memory r)
     {
         require(bountyId < escrow.bountyCount(), "bad bountyId");
+        BountyEscrow.Bounty memory b = escrow.getBounty(bountyId);
         BountyEscrow.Submission memory s = escrow.getSubmission(bountyId, submissionId);
-        if (s.verdiktaAggId == bytes32(0)) {
-            return (false, false, false, false, new uint256[](0), "", 0);
-        }
-        started = true;
-        (scores, justificationCids, hasResult) = verdikta.getEvaluation(s.verdiktaAggId);
-        (settled, failed, , , , , , , , startTimestamp) = verdikta.getAggregationStatus(s.verdiktaAggId);
+        r.rounds = s.rounds;
+        if (s.verdiktaAggId == bytes32(0)) return r;
+        IVerdiktaAggregator agg = escrow.aggregator();
+        r.started = true;
+        BountyRules.Verdict memory v = BountyRules.judge(agg, s.verdiktaAggId, b.threshold, b.quota, b.forfeitLine, b.outcomes);
+        r.hasResult = v.hasResult;
+        r.outcome = uint8(v.outcome);
+        r.passCount = v.passCount;
+        (r.scores, r.justificationCids, ) = agg.getEvaluation(s.verdiktaAggId);
+        (r.phase, , , , , , , , r.deadline, , , r.requestTime) = agg.getRoundInfo(s.verdiktaAggId);
     }
 
     /// @notice What can be done with a submission RIGHT NOW — the on-chain "diagnose".
     /// @dev Every label is the call that will SUCCEED now (not merely the state the submission
     ///      is in). Returns one of:
-    ///   "START"          — startPreparedSubmission is callable (Prepared: by the hunter;
-    ///                      expired-window PendingCreatorApproval: by anyone) — attach requiredPrepay()
-    ///   "AWAIT_SLOT"     — start would revert "evaluation slots full": MAX_ACTIVE_EVALUATIONS
-    ///                      evaluations are in flight on this bounty; retry once any resolves
+    ///   "START"          — startPreparedSubmission is callable, by anyone (a windowed bounty's
+    ///                      submission whose creator window has expired) — attach startValue().
+    ///                      A bounty without a window has no such step: submitAndStart does both
+    ///   "AWAIT_SLOT"     — a start or re-run would revert "evaluation slots full": wait for any
+    ///                      round of the bounty to resolve
     ///   "AWAIT_CREATOR"  — in its creator window; only the creator can act (creatorApproveSubmission)
-    ///   "AWAIT_ORACLE"   — evaluation in flight, no result yet, round not timed out: wait
+    ///   "DRAW"           — escrow.drawJury(bountyId, submissionId): the round is undrawn (from two
+    ///                      blocks after its start), or its beacon stage has ended
+    ///   "CLOSE_COMMITS"  — aggregator.closeCommits(aggId): T+ has passed with at least M commits
+    ///   "PROMOTE"        — aggregator.promote(aggId): the commit phase is closed (from two blocks on,
+    ///                      while blockhash(C+1) is in the 8,191-block history)
+    ///   "AWAIT_ORACLE"   — the round is in progress (beacons, commits or reveals): wait
     ///   "AWAIT_EARLIER"  — a PASSING result exists but finalize would revert "earlier submission
-    ///                      pending": a lower-index submission by another hunter is still in
-    ///                      evaluation (payout priority — see BountyEscrow._hasEarlierPendingByOther).
-    ///                      Retry once it resolves (finalize or force-fail it — anyone may)
-    ///   "FINALIZE"       — call finalizeSubmission: a result exists, or the round timed out with
-    ///                      enough late reveals that settling it yields one (finalize settles it).
-    ///                      On an Awarded/Closed bounty this writes PassedUnpaid/Failed and only
-    ///                      refunds the prepay — there is no payout left to win
-    ///   "FORCE_FAIL"     — round settled (or timed out and will settle) with no result: call
-    ///                      failTimedOutSubmission
+    ///                      pending": a lower-index submission by another hunter still holds
+    ///                      priority. Retry once it resolves (anyone may finalize, close or expire it)
+    ///   "FINALIZE"       — call finalizeSubmission: the round has a result. A pass is paid (on an
+    ///                      Awarded/Closed bounty it becomes PassedUnpaid), a soft fail awaits a
+    ///                      re-run, a hard fail forfeits the bond
+    ///   "CLOSE_FAILED"   — call closeFailedRound: the round failed, was cancelled, is past its
+    ///                      deadline with no result, or can never be drawn
+    ///   "RERUN"          — rerunSubmission (hunter or bond funder) with requiredPrepay()
+    ///   "AWAIT_EXPIRY"   — awaiting a re-run that would revert (a LOWER-index round already
+    ///                      passes, so it will be paid first, or the aggregator now refuses the
+    ///                      bounty's jury, juryProblem): wait for the window, then EXPIRE_RERUN
+    ///   "EXPIRE_RERUN"   — call expireRerun: the re-run window has closed (or can no longer re-run)
     ///   "RECOVER_REFUND" — resolved, but unspent prepay is still recoverable: recoverLeftoverEth
     ///   "DONE"           — resolved, nothing left to do
-    ///   "DEAD"           — cannot be started (any more): deadline passed, bounty not open, or an
-    ///                      in-flight submission already has a passing result (start would revert
-    ///                      "another submission already passed" — that one, or an earlier one,
-    ///                      will be paid)
+    ///   "DEAD"           — cannot be started (any more): deadline passed, bounty not open, an
+    ///                      in-flight round already passes (that one, or an earlier one, will be paid),
+    ///                      or the aggregator refuses the bounty's jury under its live limits (juryProblem)
     function nextAction(uint256 bountyId, uint256 submissionId) external view returns (string memory) {
         BountyEscrow.Bounty memory b = escrow.getBounty(bountyId);
         BountyEscrow.Submission memory s = escrow.getSubmission(bountyId, submissionId);
         BountyEscrow.SubmissionStatus st = s.status;
         bool open = b.status == BountyEscrow.BountyStatus.Open;
+        IVerdiktaAggregator agg = escrow.aggregator();
 
         if (st == BountyEscrow.SubmissionStatus.Prepared ||
             st == BountyEscrow.SubmissionStatus.PendingCreatorApproval) {
@@ -223,65 +380,95 @@ contract BountyEscrowLens {
                 return open ? "AWAIT_CREATOR" : "DEAD";
             }
             if (!open || block.timestamp >= b.submissionDeadline) return "DEAD";
-            uint256[] memory pending = escrow.pendingSubmissionIds(bountyId);
-            if (_anyPassing(bountyId, pending, b.threshold)) return "DEAD";
-            if (pending.length >= escrow.MAX_ACTIVE_EVALUATIONS()) return "AWAIT_SLOT";
+            if (_anyPassing(bountyId, b, agg, type(uint256).max)) return "DEAD";
+            if (bytes(_juryProblem(b, agg)).length != 0) return "DEAD";   // the aggregator refuses the jury
+            if (escrow.activeEvaluations(bountyId) >= MAX_ACTIVE_EVALUATIONS) return "AWAIT_SLOT";
             return "START";
         }
         if (st == BountyEscrow.SubmissionStatus.PendingVerdikta) {
-            (uint256[] memory scores, , bool ok) = verdikta.getEvaluation(s.verdiktaAggId);
-            if (ok) {
-                if (open && _passes(scores, b.threshold) &&
+            BountyRules.Verdict memory v = BountyRules.judge(agg, s.verdiktaAggId, b.threshold, b.quota, b.forfeitLine, b.outcomes);
+            if (v.hasResult) {
+                if (open && v.outcome == BountyRules.Outcome.Pass &&
                     _earlierPendingByOther(bountyId, submissionId, s.hunter)) {
                     return "AWAIT_EARLIER";
                 }
                 return "FINALIZE";
             }
-            (bool settled, , bool commitDone, , , uint256 responses, uint256 required, , , uint256 startTs) =
-                verdikta.getAggregationStatus(s.verdiktaAggId);
-            if (settled) return "FORCE_FAIL";
-            // Not yet settled on-chain, but past the response timeout: both finalize and
-            // force-fail settle the round themselves. Which one succeeds depends on whether
-            // enough reveals arrived (then settling yields a result) — mirror the aggregator's
-            // finalizeEvaluationTimeout branches.
-            if (block.timestamp >= startTs + verdikta.responseTimeoutSeconds()) {
-                return (commitDone && responses >= required) ? "FINALIZE" : "FORCE_FAIL";
+            return _roundAction(agg, s.verdiktaAggId);
+        }
+        if (st == BountyEscrow.SubmissionStatus.AwaitingRerun) {
+            if (block.timestamp > s.rerunDeadline || !open || block.timestamp >= b.submissionDeadline) {
+                return "EXPIRE_RERUN";
             }
-            return "AWAIT_ORACLE";
+            if (s.rounds >= MAX_ROUNDS) return "EXPIRE_RERUN";   // unreachable: never awaits then
+            if (_anyPassing(bountyId, b, agg, submissionId)) return "AWAIT_EXPIRY";
+            if (bytes(_juryProblem(b, agg)).length != 0) return "AWAIT_EXPIRY";   // a re-run would be refused
+            if (escrow.activeEvaluations(bountyId) >= MAX_ACTIVE_EVALUATIONS) return "AWAIT_SLOT";
+            return "RERUN";
         }
         // Resolved: Failed / PassedPaid / PassedUnpaid
         if (s.funder != address(0) &&
-            (verdikta.ethOwed(s.evalWallet) > 0 || s.evalWallet.balance > 0)) {
+            (agg.ethOwed(s.evalWallet) > 0 || s.evalWallet.balance > 0)) {
             return "RECOVER_REFUND";
         }
         return "DONE";
     }
 
-    // ------------- Internals (mirror the escrow's rules; views only) -------------
-
-    /// @dev Same interpretation as BountyEscrow._scoreVector: a valid two-entry vector with
-    ///      both entries within SCORE_SCALE, passing iff FUND / SCORE_DIVISOR >= threshold.
-    function _passes(uint256[] memory scores, uint256 threshold) internal view returns (bool) {
-        if (scores.length != 2) return false;
-        if (scores[0] > escrow.SCORE_SCALE() || scores[1] > escrow.SCORE_SCALE()) return false;
-        return scores[1] / escrow.SCORE_DIVISOR() >= threshold;
+    /// @dev The call that moves a round without a result forward right now (see nextAction).
+    function _roundAction(IVerdiktaAggregator agg, bytes32 aggId) internal view returns (string memory) {
+        (uint8 phase, uint256 reqBlock, bytes32 sealedHash, uint256 closeBlock, , , , ,
+         uint256 deadline, uint256 windowEnd, uint256 commits, uint256 reqTime) = agg.getRoundInfo(aggId);
+        if (phase == BountyRules.PH_FAILED || phase == BountyRules.PH_CANCELLED) return "CLOSE_FAILED";
+        if (phase == BountyRules.PH_DRAW || phase == BountyRules.PH_BEACON) {
+            // cancelUnsealed's condition (and drawJury's 1-day limit, DRAW_GRACE)
+            bool cancellable = sealedHash == bytes32(0)
+                ? block.number > reqBlock + 1 + 8191
+                : block.timestamp > reqTime + 1 days;
+            if (cancellable) return "CLOSE_FAILED";
+            if (block.timestamp > reqTime + 1 days) return "AWAIT_ORACLE";   // unsealed: cancel later
+            if (phase == BountyRules.PH_DRAW) return block.number >= reqBlock + 2 ? "DRAW" : "AWAIT_ORACLE";
+            try IJuryBeaconsView(agg.beacons()).result(address(agg), aggId) returns (
+                uint8 state, bytes32, uint256, address[] memory
+            ) {
+                return state == 2 || state == 3 ? "DRAW" : "AWAIT_ORACLE";
+            } catch {
+                return "AWAIT_ORACLE";
+            }
+        }
+        if (block.timestamp > deadline) return "CLOSE_FAILED";            // settle is due
+        if (phase == BountyRules.PH_COMMIT) {
+            (, uint8 m, , , ) = agg.getJury(aggId);
+            return block.timestamp > windowEnd && commits >= m ? "CLOSE_COMMITS" : "AWAIT_ORACLE";
+        }
+        if (phase == BountyRules.PH_CLOSING) {
+            // promote reads blockhash(C+1), readable for 8,191 blocks (SeedExpired after): then the
+            // round can only fail at its deadline (CLOSE_FAILED above). A block early at that end, as a
+            // transaction lands in the block after the one this view reads.
+            return block.number >= closeBlock + 2 && block.number < closeBlock + 1 + 8191 ? "PROMOTE" : "AWAIT_ORACLE";
+        }
+        return "AWAIT_ORACLE";                                            // reveal
     }
 
-    /// @dev Does any in-flight evaluation of the bounty already have a passing result?
-    ///      (BountyEscrow._requireNoPassingSubmission's condition.)
-    function _anyPassing(uint256 bountyId, uint256[] memory pending, uint256 threshold)
+    // ------------- Internals (mirror the escrow's rules; views only) -------------
+
+    /// @dev Does any round in flight of the bounty, at an index below `below`, already pass
+    ///      (BountyRules, Q-of-N)? (BountyEscrow._requireNoPassingSubmission's condition: `below`
+    ///      is type(uint256).max for a first start, the submission's own index for a re-run.)
+    function _anyPassing(uint256 bountyId, BountyEscrow.Bounty memory b, IVerdiktaAggregator agg, uint256 below)
         internal view returns (bool)
     {
+        uint256[] memory pending = escrow.pendingSubmissionIds(bountyId);
         for (uint256 i = 0; i < pending.length; i++) {
-            bytes32 aggId = escrow.getSubmission(bountyId, pending[i]).verdiktaAggId;
-            (uint256[] memory scores, , bool ok) = verdikta.getEvaluation(aggId);
-            if (ok && _passes(scores, threshold)) return true;
+            if (pending[i] >= below) continue;
+            BountyEscrow.Submission memory e = escrow.getSubmission(bountyId, pending[i]);
+            if (e.status == BountyEscrow.SubmissionStatus.PendingVerdikta &&
+                BountyRules.passes(agg, e.verdiktaAggId, b.threshold, b.quota, b.forfeitLine, b.outcomes)) return true;
         }
         return false;
     }
 
-    /// @dev Is a lower-index submission by another hunter still in evaluation?
-    ///      (BountyEscrow._hasEarlierPendingByOther's condition.)
+    /// @dev Does a lower-index submission by another hunter still hold priority (in evaluation or
+    ///      awaiting a re-run)? (BountyEscrow._hasEarlierPendingByOther's condition.)
     function _earlierPendingByOther(uint256 bountyId, uint256 submissionId, address hunter)
         internal view returns (bool)
     {

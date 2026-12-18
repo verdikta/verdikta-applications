@@ -18,7 +18,7 @@ import path from 'node:path';
 import { formatEther } from 'ethers';
 
 import { codeReview } from './common.js';
-import { REAL_CONFIG } from './aggregatorRound.js';
+import { AggregatorRound, REAL_CONFIG } from './aggregatorRound.js';
 import { createBridge, evaluateOver } from './bridge.js';
 import { readHoldPages, readPages } from './browser.js';
 import { startChain } from './chain.js';
@@ -31,15 +31,18 @@ import {
 } from './fixtures.js';
 import { RoundStopped, groupAlive, liveGroups, requestStop, sleep, stopProcessGroups, stopProcessesNaming, throwIfStopping, unlessStopped, waitUntil, within } from './proc.js';
 import {
-  arbiterHarness, cleanDockerConfig, leftovers, newRunnerToken, removeRunContainers, removeRunImages, startClient, startIpfs, startLateContainer, startRegistryPair, startServer, startSurvivor, warmSemgrep,
+  arbiterHarness, cleanDockerConfig, leftovers, newRunnerToken, removeRunContainers, removeRunImages, startClient, startIpfs, startLateContainer, startRegistryPair, startServer, startSurvivor, warmSemgrep, LISTING_JURY,
 } from './services.js';
 import { APP_DIR, arbiterCheckout, browserReady, compileContracts, E2E_DIR, installSiblings } from './setup.js';
 import { createTool } from './tool.js';
 
 const CLASS_PLATFORM = codeReview.CLASS_HARD_LIMITS.platform;
 const OPERATOR = '0x0000000000000000000000000000000000000001';
-/** What G2 sets on the real aggregators (design §7.2: setResponseTimeout(900)). */
-const RESPONSE_TIMEOUT_SECONDS = 900;
+/**
+ * The round's timeout, from the draw: G2's 900 s (design §7.2). On v2 it is the listing's jury's (the request carries
+ * it), set here through the server's SA_ORACLE_JURY (services.js, LISTING_JURY); REAL_CONFIG keeps T+ and the reveal window.
+ */
+const RESPONSE_TIMEOUT_SECONDS = LISTING_JURY.timeout;
 /** Stands in for the keeper's selection and K dispatches inside the request: L4 ran out at 3M with 30 identities. */
 const REQUEST_GAS_STAND_IN = 3_000_000;
 /** The EA's deadline (design §11): the job's 840 s less the commit reserve. */
@@ -55,7 +58,7 @@ const LISTING_STATES = ['Listed', 'Open', 'Depleted', 'Rolled', 'Closed'];
 const STATE_WORDS = Object.freeze({ Open: 'open', Depleted: 'depleted' });
 const DISPUTE_RESULTS = ['None', 'Pending', 'Held', 'Overturned', 'NoVerdict'];
 const DISPUTE_KINDS = ['None', 'Maker', 'Confirmation', 'Appeal'];
-const EXPIRIES = ['None', 'Undisclosed', 'Unrevealed', 'RoundsFailed', 'SubmissionsRefused'];
+const EXPIRIES = ['None', 'Undisclosed', 'Unrevealed', 'RoundsFailed', 'SubmissionsRefused', 'RoundsUnanswered'];
 const DEFAULT_LOG_ROOT = path.join(E2E_DIR, '.round', 'logs');
 /**
  * How long a stop waits for the main flow to come back, so that what it started gets its closer. Everything that
@@ -275,7 +278,6 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
       process.kill(process.pid, 'SIGTERM');
       await owned(late.done, (name) => h.runText(docker, ['rm', '--force', '--volumes', name], { timeoutMs: 60000 }));
     }
-    await mined(chain.aggregator.setResponseTimeout(RESPONSE_TIMEOUT_SECONDS));
     await mined(chain.aggregator.setRequestGasCost(REQUEST_GAS_STAND_IN));
     const ipfs = await owned(startIpfs(h), (i) => i.close());
     const registry = await owned(startRegistryPair(h, docker, instance), (r) => r.remove());
@@ -306,8 +308,8 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
       // hold and the late claim filed on the listing on hold, which it answers as the first (the last entry repeats):
       // fixtures.js
       [panel[1].model]: [
-        ...Array.from({ length: REAL_CONFIG.k }, () => juror(panel[1].model, JUROR_SCORES[1])),
-        ...Array.from({ length: REAL_CONFIG.k }, () => juror(panel[1].model, NARROW_SCORES)),
+        ...Array.from({ length: LISTING_JURY.K }, () => juror(panel[1].model, JUROR_SCORES[1])),
+        ...Array.from({ length: LISTING_JURY.K }, () => juror(panel[1].model, NARROW_SCORES)),
         juror(panel[1].model, JUROR_SCORES[1]),
       ],
       [JUSTIFIER.model]: { reply: 'Mock justification: the panel finds the over-credit a HIGH.' },
@@ -315,7 +317,11 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     // the dispute panel's other jurors answer as the claim panel's second: the confirmation's average is the claim's
     for (const n of disputePanel) script[n.model] ??= juror(n.model, JUROR_SCORES[1]);
     const callLog = path.join(logDir, 'provider-calls.jsonl');
-    aiNode = track(await owned(h.startAiNode({ logDir, callLog, script, justifierModel: `${JUSTIFIER.provider}:${JUSTIFIER.model}` }), (a) => a.close()));
+    // Service tokens (verdikta-arbiter #210): the AI Node and the EA each refuse a caller without
+    // their own; one for each, never the same. An arbiter from before them ignores both.
+    const aiToken = crypto.randomBytes(32).toString('hex');
+    const eaToken = crypto.randomBytes(32).toString('hex');
+    aiNode = track(await owned(h.startAiNode({ logDir, callLog, script, justifierModel: `${JUSTIFIER.provider}:${JUSTIFIER.model}`, aiToken }), (a) => a.close()));
     const aiProxy = await owned(h.startRecordingProxy(aiNode.url), (p) => p.close());
     const providerCalls = () => (fs.existsSync(callLog) ? fs.readFileSync(callLog, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 
@@ -421,18 +427,20 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     one('feed.counted', inFeed.notCounted.length === 0, `${inFeed.listings.length} counted, ${inFeed.notCounted.length} not`);
 
     // The EA starts now, with the key the listing was signed by: dev trust is one explicit key.
-    const adapter = track(await owned(h.startAdapter({ logDir, aiNodeUrl: aiProxy.url, runnerUrl: runnerProxy.url, runnerToken, ipfsUrl: ipfs.url, pinKey: ipfs.pinKey, devKey, operator: OPERATOR }), (a) => a.close()));
+    const adapter = track(await owned(h.startAdapter({ logDir, aiNodeUrl: aiProxy.url, aiToken, eaToken, runnerUrl: runnerProxy.url, runnerToken, ipfsUrl: ipfs.url, pinKey: ipfs.pinKey, devKey, operator: OPERATOR }), (a) => a.close()));
     one('ea.devTrust', adapter.health.codeReview.trust === 'dev' && adapter.health.codeReview.devKeyCount === 1 && adapter.health.codeReview.chainId === 31337, JSON.stringify(adapter.health.codeReview));
     bridge = createBridge({
       mock: chain.aggregator,
-      evaluate: evaluateOver(adapter.url),
+      evaluate: evaluateOver(adapter.url, { token: eaToken }),
       operator: OPERATOR,
       requestedClass: codeReview.CODE_CLASSES['code-standard'].classId,
+      config: REAL_CONFIG,
       log,
     });
     closers.push(async () => { report.cancelledJobs = await bridge.stop(); });
     await bridge.start(chain.fromBlock);
-    one('mock.realFee', (await chain.aggregator.feeMultiplier()) === BigInt(REAL_CONFIG.k + REAL_CONFIG.bonus * REAL_CONFIG.p), 'maxTotalFee = fee x (K + B x P)');
+    const probeFee = 10n ** 14n;
+    one('mock.realFee', (await chain.aggregator.maxTotalFee(probeFee, 0n, false, LISTING_JURY.K, LISTING_JURY.P)) === AggregatorRound.required(probeFee, { K: LISTING_JURY.K, P: LISTING_JURY.P }), 'maxTotalFee = fee x (K + B x P) + fee x (draw + promote rewards), for the listing\'s K and P');
 
     // The builder pushed from this daemon: off it, or no run ever pulls. From here on the only copy
     // is in the registry, as on an arbiter's host. (The builder removes its own tag; the listing check's
@@ -560,6 +568,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
       average: JURY_AVERAGE,
       maxTokens: codeReview.CODE_CLASSES['code-standard'].envelope.jurorOutputTokens,
       report: { classPlatform: report.classPlatform, classPlatformName: CLASS_PLATFORM },
+      jury: LISTING_JURY,
     }));
     // Node P20: this listing names no documents, so its pack has no documents tier and every rank is what it was.
     expect(noDocumentsTierChecks('valid', validAnswer?.contextPack));
@@ -581,7 +590,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
       settlement: 'jury',
       source: 'code-review-jury',
       reportSha256: validAnswer.reportSha256,
-      expectedCount: REAL_CONFIG.p,
+      expectedCount: LISTING_JURY.P,
     }));
     one('valid.status.evidence', judgedStatus.json?.evidence?.settlement === 'jury', JSON.stringify(judgedStatus.json?.evidence));
     one('valid.refund.atFinalize', (await eventOf('LeftoverRefunded', validId))[0]?.args.amountWei === validRound.required - validRound.spent, `${(await eventOf('LeftoverRefunded', validId))[0]?.args.amountWei}`);
@@ -671,7 +680,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
       disclosure: { parsed: parsedLine(gateRound.addendum), archiveSha256: gateClaim.archiveHash, ciphertextSha256: gateClaim.ciphertextSha256, ciphertextCid: gateClaim.ciphertextCid },
     }));
     expect(servedRoundChecks('gate', gateRound, { vector: INVALID_VECTOR }));
-    expect(gateSettledChecks('gate', { ...since(before2), gate: 'testPathsOnly' }));
+    expect(gateSettledChecks('gate', { ...since(before2), gate: 'testPathsOnly', jury: LISTING_JURY }));
     // A claim round's INVALID waits out its appeal window, the dispute window, before anyone but its hunter
     // may settle it (erratum E7, node P16): the keeper leaves it alone until then. The hunter does not appeal
     // here (the tool's appeal is node P18's).
@@ -685,7 +694,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     const gateSettled = (await eventOf('Settled', gateId))[0];
     const gateFinal = await sa.getClaim(gateId);
     const gateUploads = uploadsOf(gateJudged.args.justificationCid);
-    expect(evidenceChecks('gate', { uploads: gateUploads, evidences: gateUploads.map((u) => readExecutionEvidence(u?.justification)), settlement: 'INVALID (testPathsOnly)', source: 'code-review-runner', expectedCount: REAL_CONFIG.p }));
+    expect(evidenceChecks('gate', { uploads: gateUploads, evidences: gateUploads.map((u) => readExecutionEvidence(u?.justification)), settlement: 'INVALID (testPathsOnly)', source: 'code-review-runner', expectedCount: LISTING_JURY.P }));
     expect(settlementChecks('gate', {
       state: await claimStateOf(gateId),
       outcome: OUTCOMES[Number(gateFinal.outcome)],
@@ -731,7 +740,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     }));
     expect(servedRoundChecks('integrity', integrityRound, { vector: DUPLICATE_VECTOR }));
     const integrityPath = since(beforeIntegrity);
-    expect(integrityRunChecks('integrity', { ...integrityPath, failedCheck: INTEGRITY_CHECK }));
+    expect(integrityRunChecks('integrity', { ...integrityPath, failedCheck: INTEGRITY_CHECK, jury: LISTING_JURY }));
     await stateIs(integrityId, 'Settled');
     const integrityJudged = (await eventOf('Judged', integrityId))[0];
     const integritySettled = (await eventOf('Settled', integrityId))[0];
@@ -739,7 +748,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     // The real writer's bytes, read by the reader the record and the tool use: the first time they meet.
     const integrityUploads = uploadsOf(integrityJudged.args.justificationCid);
     const integrityEvidences = integrityUploads.map((u) => readExecutionEvidence(u?.justification));
-    expect(evidenceChecks('integrity', { uploads: integrityUploads, evidences: integrityEvidences, settlement: 'DUPLICATE (integrity)', source: 'code-review-integrity', reportSha256: integrityPath.runnerCalls[0]?.response?.reportSha256 ?? null, expectedCount: REAL_CONFIG.p }));
+    expect(evidenceChecks('integrity', { uploads: integrityUploads, evidences: integrityEvidences, settlement: 'DUPLICATE (integrity)', source: 'code-review-integrity', reportSha256: integrityPath.runnerCalls[0]?.response?.reportSha256 ?? null, expectedCount: LISTING_JURY.P }));
     one('integrity.evidence.failedChecks', integrityEvidences.every((e) => JSON.stringify(e?.integrityFailedChecks) === JSON.stringify([INTEGRITY_CHECK]) && e?.tamperFlags === 'none'), JSON.stringify(integrityEvidences.map((e) => [e?.integrityFailedChecks, e?.tamperFlags])));
     const integrityStatus = await tool('status', integrityDir);
     one('integrity.status.readsTheBlock', integrityStatus.json?.evidence?.settlement === 'DUPLICATE (integrity)' && integrityStatus.json.evidence.integrityFailedChecks?.includes(INTEGRITY_CHECK), JSON.stringify(integrityStatus.json?.evidence));
@@ -786,7 +795,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     expect(abstainedRoundChecks('abstain.first', firstRound));
     expect(abstainRunChecks('abstain.first', { round: firstRound, ...since(before3), cause: 'step_timeout' }));
 
-    stage('abstain: the round times out at the aggregator');
+    stage('abstain: the round fails at the aggregator after its deadline (from the draw)');
     one('abstain.first.stillOpen', (await claimStateOf(abstainId)) === 'Revealed', 'an open round: nobody can finalize it yet');
     await chain.advance(RESPONSE_TIMEOUT_SECONDS + 1);
     await stateIs(abstainId, 'RoundFailed');
@@ -807,7 +816,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     const afterRetrigger = await balanceAfterTx(hunter, retrigger.json.tx);
     const retriggerTx = await provider.getTransaction(retrigger.json.tx);
     const prepaid = (await sa.queryFilter(sa.filters.EvaluationRequested(abstainId), chain.fromBlock)).pop().args;
-    one('abstain.retrigger.freshPrepay', retriggerTx.value === firstRound.required && prepaid.prepayWei === firstRound.required && (await chain.aggregator.ethReceived(prepaid.requestId)) === firstRound.required, `sent ${retriggerTx.value}, the aggregator received ${await chain.aggregator.ethReceived(prepaid.requestId)}, the live fee is ${firstRound.required}`);
+    one('abstain.retrigger.freshPrepay', retriggerTx.value === firstRound.required && prepaid.prepayWei === firstRound.required && (await chain.aggregator.getRoundInfo(prepaid.requestId)).received === firstRound.required, `sent ${retriggerTx.value}, the aggregator received ${(await chain.aggregator.getRoundInfo(prepaid.requestId)).received}, the live fee is ${firstRound.required}`);
     one('abstain.retrigger.isTheHuntersTx', retriggerTx.from === hunter.address, retriggerTx.from);
     await stateIs(abstainId, 'Revealed');
     const secondRound = await roundOf(abstainId);
@@ -817,16 +826,20 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     await stateIs(abstainId, 'RoundFailed');
     expect(moneyChecks('abstain.second', [{ name: 'refundAtFinalize', before: afterRetrigger, after: await balance(hunter), expected: secondRound.required - secondRound.spent }]));
 
-    stage('abstain: expiry, the bond to the maker');
+    // E6 on v2: no round's jury answered (no commit at all; each round failed at the aggregator), so the bond
+    // comes back (Expiry.RoundsUnanswered). Only a result that is no verdict forfeits it.
+    stage('abstain: expiry, the bond back');
     const makerBeforeExpiry = await balance(maker);
     const hunterBeforeExpiry = await balance(hunter);
     const deadline = await sa.retriggerDeadline(abstainId);
-    await chain.advance(Number(deadline) - await chain.latest() + 1);
+    // The second failed round was waited out on the chain's clock (900 s from its draw since the aggregator's
+    // minimum timeout), which can already be past this deadline: the clock only moves forward.
+    await chain.advance(Math.max(1, Number(deadline) - await chain.latest() + 1));
     await stateIs(abstainId, 'Expired');
     one('abstain.keeper.expired', (await senderOf((await eventOf('Expired', abstainId))[0])) === chain.accounts.keeper.address, 'the keeper expired it, with SA_KEEPER_EXPIRE=on');
     expect(moneyChecks('abstain.expiry', [
-      { name: 'bondToMaker', before: makerBeforeExpiry, after: await balance(maker), expected: BOND_WEI },
-      { name: 'hunterGetsNothing', before: hunterBeforeExpiry, after: await balance(hunter), expected: 0n },
+      { name: 'makerGetsNothing', before: makerBeforeExpiry, after: await balance(maker), expected: 0n },
+      { name: 'bondBack', before: hunterBeforeExpiry, after: await balance(hunter), expected: BOND_WEI },
     ]));
 
     // ---------------------------------------------------------------- the record
@@ -842,8 +855,10 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
       judgedEvents: (await eventOf('Judged', abstainId)).length,
       settledEvents: (await eventOf('Settled', abstainId)).length,
       record: finalView.record,
-      // the reveal pinned the claim itself; the arbiters, nothing
-      uploads: ipfs.pins.slice(pinsBeforeAbstain).filter((cid) => cid !== abstainFinal.bcid),
+      // the reveal pinned the claim itself, and the site keeps the claim's ciphertext and claim under their CIDs
+      // (server/src/site/keepContent.js) whenever its indexer reaches them, which can be after the count above
+      // was taken; the arbiters, nothing
+      uploads: ipfs.pins.slice(pinsBeforeAbstain).filter((cid) => cid !== abstainFinal.bcid && cid !== abstainFinal.ciphertextCid),
     }));
     expect(recordChecks('final', finalView, {
       artifactHash,
@@ -1119,7 +1134,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     // The jury's script is a sequence by call (fixtures.js): the second juror answers this claim as it answered the
     // first only if it has answered the two claims before it and nothing else.
     const secondJurorCalls = providerCalls().filter((c) => c.model === panel[1].model).length;
-    one('held.jury.scriptInStep', secondJurorCalls === 2 * REAL_CONFIG.k, `${panel[1].model} has answered ${secondJurorCalls} calls, ${2 * REAL_CONFIG.k} expected: the valid claim's K and the narrow claim's K`);
+    one('held.jury.scriptInStep', secondJurorCalls === 2 * LISTING_JURY.K, `${panel[1].model} has answered ${secondJurorCalls} calls, ${2 * LISTING_JURY.K} expected: the valid claim's K and the narrow claim's K`);
     // the maker's own moves on a claim are open on a listing on hold: the release
     await makerRelease(heldId);
     one('held.release.released', (await eventOf('Released', heldId)).length === 1, 'Released on the chain, with the listing on hold');
@@ -1140,7 +1155,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     }));
     expect(servedRoundChecks('held', heldRound, { vector: JURY_AVERAGE }));
     const heldPath = since(beforeHeld);
-    one('held.jury.reached', heldPath.runnerCalls.length === 1 && heldPath.runnerCalls[0].response?.outcome === 'definitive' && heldPath.aiCalls.length === REAL_CONFIG.k && heldPath.aiCalls.every((c) => c.status === 200), `${heldPath.runnerCalls.length} run(s), ${heldPath.aiCalls.length} AI Node calls for K = ${REAL_CONFIG.k} jobs`);
+    one('held.jury.reached', heldPath.runnerCalls.length === 1 && heldPath.runnerCalls[0].response?.outcome === 'definitive' && heldPath.aiCalls.length === LISTING_JURY.K && heldPath.aiCalls.every((c) => c.status === 200), `${heldPath.runnerCalls.length} run(s), ${heldPath.aiCalls.length} AI Node calls for K = ${LISTING_JURY.K} jobs`);
     await stateIs(heldId, 'Judged');
     const heldJudged = (await eventOf('Judged', heldId))[0];
     one('held.judged.outcome', OUTCOMES[Number(heldJudged.args.outcome)] === 'HIGH', OUTCOMES[Number(heldJudged.args.outcome)]);
@@ -1198,7 +1213,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     one('held.late.waitedItsTurn', (await listingOnChain(listingId)).headClaim === lateId && (await claimStateOf(lateId)) === 'Committed', `claim ${lateId} is ${await claimStateOf(lateId)} and first in the queue once claim ${heldId} is settled`);
     // the second juror's script is a sequence by call: it answers this claim as the first only after the three before it
     const jurorCallsBeforeLate = providerCalls().filter((c) => c.model === panel[1].model).length;
-    one('held.late.jury.scriptInStep', jurorCallsBeforeLate === 3 * REAL_CONFIG.k, `${panel[1].model} has answered ${jurorCallsBeforeLate} calls, ${3 * REAL_CONFIG.k} expected: the valid claim's K, the narrow claim's K and the K of the claim from before the hold`);
+    one('held.late.jury.scriptInStep', jurorCallsBeforeLate === 3 * LISTING_JURY.K, `${panel[1].model} has answered ${jurorCallsBeforeLate} calls, ${3 * LISTING_JURY.K} expected: the valid claim's K, the narrow claim's K and the K of the claim from before the hold`);
     // The stake's own claims as the site counted them before the late claim was filed (a server that counted a late
     // claim among them at filing would show here), and its verdicts as they are after the earlier claim settled.
     const claimsBeforeLate = siteOnHold.record.record.history.claims;
@@ -1223,7 +1238,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     }));
     expect(servedRoundChecks('late', lateRound, { vector: JURY_AVERAGE }));
     const latePath = since(beforeLateRun);
-    one('held.late.jury.reached', latePath.runnerCalls.length === 1 && latePath.runnerCalls[0].response?.outcome === 'definitive' && latePath.aiCalls.length === REAL_CONFIG.k && latePath.aiCalls.every((c) => c.status === 200), `${latePath.runnerCalls.length} run(s), ${latePath.aiCalls.length} AI Node calls for K = ${REAL_CONFIG.k} jobs`);
+    one('held.late.jury.reached', latePath.runnerCalls.length === 1 && latePath.runnerCalls[0].response?.outcome === 'definitive' && latePath.aiCalls.length === LISTING_JURY.K && latePath.aiCalls.every((c) => c.status === 200), `${latePath.runnerCalls.length} run(s), ${latePath.aiCalls.length} AI Node calls for K = ${LISTING_JURY.K} jobs`);
     await stateIs(lateId, 'Judged');
     const lateJudged = (await eventOf('Judged', lateId))[0];
     one('held.late.judged.outcome', OUTCOMES[Number(lateJudged.args.outcome)] === 'HIGH', OUTCOMES[Number(lateJudged.args.outcome)]);

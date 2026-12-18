@@ -42,7 +42,10 @@ jest.mock('../config', () => ({
 
 let mockGetBounty = jest.fn();
 jest.mock('../utils/contractService', () => ({
-  getContractService: () => ({ getBounty: (...args) => mockGetBounty(...args) }),
+  getContractService: () => ({
+    getBounty: (...args) => mockGetBounty(...args),
+    contract: { getBounty: async () => ({ creatorAssessmentWindowSize: 0n }), startValue: async () => 1000n },
+  }),
 }));
 
 // Only the class REGISTRY is stubbed (so INVALID_CLASS can be produced; the installed

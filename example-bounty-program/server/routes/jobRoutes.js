@@ -3,15 +3,19 @@
  * Handles job/bounty creation, listing, and submission workflow
  */
 
+const { untrustedContent } = require('../utils/untrustedContent');
 const { ethers } = require('ethers');
+const { readEntry, readEntryText, readBodyCapped, openZip, knownBadZip, assertNotKnownBadZip, InvalidZipError, DEFAULT_BODY_MAX_BYTES: DEFAULT_CONTENT_READ_BYTES } = require('../utils/safeZip');
+const { isBareCid, assertBareCid } = require('../utils/boundedIpfsFetch');
+const { buildCancelSubmissionMessage, verifyCancelSubmissionAction } = require('../utils/messageAuth');
 const { bountyAmountWei, bountyAmountFields } = require('../utils/bountyAmounts');
 const express = require('express');
+const { limitPins } = require('../utils/pinLimit');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
 const os = require('os');
 const fs = require('fs').promises;
-const AdmZip = require('adm-zip');
 const logger = require('../utils/logger');
 const { getEthPriceUsd } = require('../utils/ethPrice');
 const jobStorage = require('../utils/jobStorage');
@@ -26,21 +30,46 @@ const { validateRubric, validateJuryNodes, normalizeBountyPayments, validateProc
         parseFeeToWei, extractEvaluationWarnings } = require('../utils/validation');
 const { lookupClass, registryModelMatcher, checkJuryAgainstClass, checkClassCoverage } = require('../utils/classPolicy');
 const { getVerdiktaService, isVerdiktaServiceAvailable, LIKELY_MALFORMED_OUTCOME } = require('../utils/verdiktaService');
-const { validateBounty, IssueSeverity, IssueType, chainStatusIssue, isGatingIssue, isTransientIssue, maxEvaluationQueryChars } = require('../utils/bountyValidator');
+const { validateBounty, IssueSeverity, IssueType, chainStatusIssue, juryIssue, isGatingIssue, isTransientIssue, maxEvaluationQueryChars } = require('../utils/bountyValidator');
+const { DRAW_GAS_LIMIT_FALLBACK, TX_GAS_CAP } = require('../utils/gasLimits');
 const { getContractService, normalizeOracleSettings, RESOLVE_GAS_LIMIT_FALLBACK, RESOLVE_GAS_NOTE } = require('../utils/contractService');
 const { sendError, ErrorCodes } = require('../utils/apiErrors');
-const { requireAdmin } = require('../utils/adminAuth');
 const { SUBMISSION_PREPARED_ABI, submissionPreparedEvent } = require('../utils/submissionEvents');
 const { createTtlCache } = require('../utils/ttlCache');
 const { createRateLimiter, clientAddress } = require('../utils/rateLimiter');
+const { requireAdmin } = require('../utils/adminAuth');
 const { sanitizeCreateAttempt, isUnlinked, appendAttempt, attemptSummary, ADDRESS_RE } = require('../utils/createAttempts');
 const { rubricTemplateRecord, summarizeTemplateUsage, classifyRubric } = require('../utils/templateUsage');
 const { expandRubricTemplate } = require('../utils/rubricTemplates');
 const { findFinalizeBlockers, blockerCalldata, blockersHint } = require('../utils/finalizeBlockers');
 const { buildActionRequired } = require('../utils/actionRequired');
+const { rerunNotice } = require('../utils/rerunNotice');
 const { checkWagerCreate, wagerRefusal, isLinkedWagerJob, sameAddress } = require('../utils/wagerGuard');
 const { verifyWagerPackage } = require('../utils/wagerPackage');
 const { looksLikeMutualWager } = require('../../shared/mutualWager');
+const { CLASS_PRESETS, presetByKey, presetForBounty, usdToWei, toBountyParams } = require('../../shared/classPresets');
+const { CREATOR_TRUST, requiresCreatorTrust, creatorTrustNotice, bondForfeitNotice } = require('../../shared/creatorTrust');
+/** The bond notice of a job record (null without a bond): shared/creatorTrust.js. */
+function jobBondNotice(job) {
+  const d = jobDecisionSettings(job);
+  return bondForfeitNotice({ bondWei: d.bond, forfeitLine: d.forfeitLine, N: d.jury && d.jury.N });
+}
+const { jobTermsFields, noticeLabels } = require('../utils/hunterNotices');
+/**
+ * The jury notices of a job for a submit / start response, each only when it applies: the creator
+ * narrowed the jury pool (juryNarrowedNotice), every drawn arbiter must commit (juryNotice), the
+ * jury is no size class (juryPresetNotice), the terms were not read from the chain yet (termsNotice).
+ */
+function jobJuryNoticeFields(job) {
+  const t = jobTermsFields(job, { full: true });
+  return {
+    ...(t.juryNarrowedNotice ? { juryNarrowedNotice: t.juryNarrowedNotice, excludedClasses: t.excludedClasses } : {}),
+    ...(t.juryNotice ? { juryNotice: t.juryNotice } : {}),
+    ...(t.juryPresetNotice ? { juryPresetNotice: t.juryPresetNotice } : {}),
+    ...(t.termsNotice ? { termsNotice: t.termsNotice } : {}),
+  };
+}
+const { SUBMISSION_STATUSES } = require('../utils/aggregatorAbi');
 
 /* ======================
    Helpers / configuration
@@ -48,6 +77,9 @@ const { looksLikeMutualWager } = require('../../shared/mutualWager');
 
 function readBool(v) { return /^(1|true|yes|on)$/i.test(String(v || '').trim()); }
 const DEV_ENV_FAKE = readBool(process.env.DEV_FAKE_RUBRIC_CID);
+// ?dev=1 (fake CIDs, nothing pinned) only on a development server: on a live one any
+// client could mint unpinned jobs that still take a jobId.
+const DEV_QUERY_ALLOWED = process.env.NODE_ENV === 'development' || DEV_ENV_FAKE;
 
 // ---- Unevaluable-bounty gate (issue #39) ---------------------------------
 // A job whose evaluation package has a deterministic ERROR (see
@@ -155,7 +187,7 @@ function unevaluableGateResponse(jobId, errors) {
     error: 'This bounty\'s evaluation package cannot be evaluated and is not accepting submissions.',
     reason,
     issues: errors,
-    fix: `Check GET /api/jobs/${jobId}/validate for full details. If you already started an evaluation and it timed out, use GET /api/jobs/${jobId}/submissions to find it and POST .../timeout to recover your prepay.`,
+    fix: `Check GET /api/jobs/${jobId}/validate for full details. If you already started an evaluation and its round failed, use GET /api/jobs/${jobId}/submissions to find it and POST .../close-failed to close the round (the unspent prepay is refunded; the bond is returned once no re-run follows).`,
   };
 }
 
@@ -189,9 +221,24 @@ const ORACLE_MAX_FEE_SCALING = 1000;
 // the live value is read from the aggregator when available.
 const ORACLE_FEE_CEILING_WEI = ethers.parseEther('0.0004');
 
+// v2 (BountyEscrow on the v2 aggregator): the oracle struct gains the fee floor and the beacon
+// flag; the bounty carries its own jury (K drawn, M promoted, N counted, P clustered, and the round
+// timeout in seconds; item 15: one aggregator serves every jury size), item 12's pass quota Q and
+// forfeit line R, and the hunter bond.
 const CREATE_BOUNTY_ABI =
-  'function createBounty((string evaluationCid, uint64 requestedClass, uint8 threshold, uint64 submissionDeadline, address targetHunter, uint256 creatorDeterminationPayment, uint256 arbiterDeterminationPayment, uint64 creatorAssessmentWindowSize, (uint256 maxOracleFee, uint256 alpha, uint256 estimatedBaseCost, uint256 maxFeeBasedScaling) oracle) p) payable returns (uint256 bountyId)';
+  'function createBounty((string evaluationCid, uint64 requestedClass, uint8 threshold, uint64 submissionDeadline, address targetHunter, uint256 creatorDeterminationPayment, uint256 arbiterDeterminationPayment, uint64 creatorAssessmentWindowSize, (uint256 maxOracleFee, uint256 alpha, uint256 estimatedBaseCost, uint256 maxFeeBasedScaling, uint256 minOracleFee, bool withBeacons) oracle, (uint8 K, uint8 M, uint8 N, uint8 P, uint40 timeout) jury, uint8 quota, uint8 forfeitLine, uint256 bond, uint8 outcomes) p) payable returns (uint256 bountyId)';
 const createBountyIface = new ethers.Interface([CREATE_BOUNTY_ABI]);
+const UINT96_MAX = (1n << 96n) - 1n;
+
+/** Parse a boolean request field ("true"/"false", 1/0, booleans); `fallback` when absent. */
+function parseBool(v, fallback) {
+  if (v === undefined || v === null || v === '') return fallback;
+  if (typeof v === 'boolean') return v;
+  const t = String(v).trim().toLowerCase();
+  if (['true', '1', 'yes'].includes(t)) return true;
+  if (['false', '0', 'no'].includes(t)) return false;
+  throw new Error(`expected a boolean, got "${v}"`);
+}
 
 /**
  * Resolve + validate creator oracle settings from a request body.
@@ -230,13 +277,171 @@ function resolveOracleSettings(body = {}, opts = {}) {
   if (!Number.isInteger(alpha) || alpha < 0 || alpha > ORACLE_MAX_ALPHA) {
     throw new Error(`oracleAlpha must be an integer between 0 and ${ORACLE_MAX_ALPHA} (contract: "bad alpha")`);
   }
+  // v2: the fee floor (item 8; may exceed the ceiling — it prices jurors, not eligibility) and the
+  // beacon flag (item 9). Defaults: opts.minOracleFeeWei / opts.withBeacons (a class preset), else
+  // no floor and no beacons.
+  const minOracleFeeWei = parseFeeToWei(
+    body.oracleMinOracleFee != null && body.oracleMinOracleFee !== '' ? body.oracleMinOracleFee : (opts.minOracleFeeWei ?? '0'),
+    'oracleMinOracleFee'
+  );
+  if (minOracleFeeWei < 0n || minOracleFeeWei > UINT96_MAX) throw new Error('oracleMinOracleFee is out of range (contract: "bad fee floor")');
+  let withBeacons;
+  try {
+    withBeacons = parseBool(body.oracleWithBeacons, opts.withBeacons ?? false);
+  } catch (e) {
+    throw new Error(`oracleWithBeacons: ${e.message}`);
+  }
 
   return {
     maxOracleFee: maxOracleFeeWei.toString(),
     alpha,
     estimatedBaseCost: estimatedBaseCostWei.toString(),
-    maxFeeBasedScaling
+    maxFeeBasedScaling,
+    minOracleFee: minOracleFeeWei.toString(),
+    withBeacons
   };
+}
+
+const JURY_FIELDS = ['K', 'M', 'N', 'P', 'timeout'];
+const UINT40_MAX = 2 ** 40 - 1;
+
+/**
+ * The creator's jury override (`body.jury`): an object (or its JSON) with any of K, M, N, P and
+ * timeout, each replacing the preset's. Returns the override object (only the fields given), or
+ * undefined when there is none. The pre-item-15 jury INDEX (a number) is refused with a hint.
+ */
+function parseJuryOverride(v) {
+  if (v === undefined || v === null || v === '') return undefined;
+  let o = v;
+  if (typeof o === 'string') {
+    try { o = JSON.parse(o); } catch { o = Number(v); }
+  }
+  if (typeof o !== 'object' || Array.isArray(o)) {
+    throw new Error('jury is the bounty\'s own jury { K, M, N, P, timeout } (an aggregator index is no longer used): pass an object, or omit it to use the class preset\'s');
+  }
+  const out = {};
+  for (const f of JURY_FIELDS) {
+    if (o[f] === undefined || o[f] === null || o[f] === '') continue;
+    const n = Number(o[f]);
+    const max = f === 'timeout' ? UINT40_MAX : 255;
+    if (!Number.isInteger(n) || n < 0 || n > max) throw new Error(`jury.${f} must be an integer between 0 and ${max}`);
+    out[f] = n;
+  }
+  const unknown = Object.keys(o).filter((k) => !JURY_FIELDS.includes(k));
+  if (unknown.length) throw new Error(`jury has unknown field(s) ${unknown.join(', ')}: use ${JURY_FIELDS.join(', ')}`);
+  return out;
+}
+
+/**
+ * BountyEscrow.createBounty's jury rule (the aggregator's structural one): K >= M >= N >= P >= 1,
+ * 2M > K (more than half of the seats are promoted), N <= 40, P >= 2 unless N = 1, and a timeout. Returns an error string or null. The aggregator's
+ * live limits (K <= maxJury and the keeper's shortlist, T+ < timeout (at least 900 s) <= maxTimeout and <= 1 day) are checked
+ * separately when it can be read; each request checks them again.
+ */
+function juryRuleError(j, outcomes = 2) {
+  if (!j || typeof j !== 'object') return 'jury is missing';
+  const { K, M, N, P, timeout } = j;
+  // the aggregator keeps one value of each reveal above N = 27: only a one-number bounty can use such a jury
+  if (Number(outcomes) !== 1 && N > 27) {
+    return `jury ${K}/${M}/${N}/${P}: N above 27 needs outcomes = 1 (the aggregator keeps one value per answer above N = 27, so a two-value bounty would never get a result; contract: "bad jury")`;
+  }
+  if (!(P >= 1 && P <= N && N <= M && M <= K && 2 * M > K && N <= 40 && (P !== 1 || N === 1))) {
+    return `jury ${K}/${M}/${N}/${P} must satisfy K >= M >= N >= P >= 1, 2M > K, N <= 40 and P >= 2 unless N = 1 (contract: "bad jury")`;
+  }
+  if (!(timeout > 0)) return 'jury.timeout must be a positive number of seconds';
+  return null;
+}
+
+/**
+ * Resolve the creator's v2 decision settings (TODO item 15's size classes, item 12's rule): the
+ * jury { K, M, N, P, timeout }, pass quota Q, forfeit line R and hunter bond, plus the class's fee
+ * floor and beacon flag as defaults for resolveOracleSettings. The preset is `bountyClass` if given,
+ * else the smallest class offered for the bounty's USD amount (shared/classPresets.js); every field
+ * the creator passes overrides it (the jury field by field, through toBountyParams). USD amounts
+ * convert at `ethUsd`; with no price, a preset that needs one throws (pass bond and
+ * oracleMinOracleFee explicitly).
+ *
+ * `outcomes` (1 or 2) is how many values each juror answers with: the preset's (Jumbo 1, the others
+ * 2) unless the creator passes it. The evaluation package is built to ask for that many, and
+ * createBounty stores it: the escrow reads a result of any other length as no result.
+ *
+ * @returns {{ bountyClass, jury: {K, M, N, P, timeout}, quota, forfeitLine, bond (wei string), minOracleFeeWei, withBeacons, outcomes }}
+ */
+function resolveDecisionSettings(body = {}, { bountyUsd = null, ethUsd = null } = {}) {
+  const key = body.bountyClass || presetForBounty(bountyUsd)?.key || 'small';
+  const preset = presetByKey(key);
+  if (!preset) throw new Error(`bountyClass must be one of ${CLASS_PRESETS.map((c) => c.key).join(', ')}`);
+  const priced = (usd, field) => {
+    if (!usd) return 0n;
+    if (!(Number(ethUsd) > 0)) throw new Error(`the ETH price is unavailable, so the ${preset.name} preset's ${field} can't be converted: pass ${field === 'bond' ? 'bond' : 'oracleMinOracleFee'} explicitly`);
+    return usdToWei(usd, ethUsd);
+  };
+  const int = (v, fallback, name) => {
+    if (v === undefined || v === null || v === '') return fallback;
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0 || n > 255) throw new Error(`${name} must be an integer between 0 and 255`);
+    return n;
+  };
+  const juryOverride = parseJuryOverride(body.jury);
+  // The creator's jury, Q and R over the preset's (toBountyParams). Its bond and fee floor are
+  // priced below, with the price-missing message, so any positive price serves here.
+  const fromPreset = toBountyParams(preset.key, Number(ethUsd) > 0 ? ethUsd : 1, {
+    jury: juryOverride ? { ...preset.jury, ...juryOverride } : undefined,
+    quota: int(body.quota, undefined, 'quota'),
+    forfeitLine: int(body.forfeitLine, undefined, 'forfeitLine'),
+  });
+  const { jury, quota, forfeitLine } = fromPreset;
+  const outcomes = body.outcomes === undefined || body.outcomes === null || body.outcomes === '' ? preset.outcomes : Number(body.outcomes);
+  if (outcomes !== 1 && outcomes !== 2) throw new Error('outcomes must be 1 (one number, the FUND score) or 2 ([DONT_FUND, FUND]) (contract: "bad outcomes")');
+  const juryErr = juryRuleError(jury, outcomes);
+  if (juryErr) throw new Error(juryErr);
+  if (quota < 1 || forfeitLine > quota) throw new Error('quota must be at least 1 and forfeitLine at most quota (contract: "bad quota")');
+  if (quota > jury.N) throw new Error(`quota ${quota} exceeds the jury's N (${jury.N}) (contract: "bad quota")`);
+  const bond = body.bond != null && body.bond !== '' ? parseFeeToWei(body.bond, 'bond', { maxWei: BOND_SANITY_MAX_WEI }) : priced(preset.bondUsd, 'bond');
+  if (bond < 0n || bond > UINT96_MAX) throw new Error('bond is out of range (contract: "bad bond")');
+  const minOracleFeeWei = body.oracleMinOracleFee != null && body.oracleMinOracleFee !== ''
+    ? null   // resolveOracleSettings reads the creator's own value
+    : priced(preset.feeFloorUsd, 'fee floor').toString();
+  // The same flag resolveOracleSettings encodes: the creator's override, else the preset's.
+  const withBeacons = parseBool(body.oracleWithBeacons, preset.withBeacons);
+  return { bountyClass: preset.key, jury, quota, forfeitLine, bond: bond.toString(), minOracleFeeWei, withBeacons, outcomes };
+}
+
+// A bond is an amount, not a per-juror fee: allow far more than the fee parser's 0.01 ETH, but still
+// catch a units mix-up (wei passed as ETH).
+const BOND_SANITY_MAX_WEI = ethers.parseEther('100');
+
+/** Does resolving these settings need an ETH price (a preset USD amount the body doesn't override)? */
+function presetNeedsPrice(body = {}, bountyUsd = null) {
+  const preset = presetByKey(body.bountyClass || presetForBounty(bountyUsd)?.key || 'small');
+  if (!preset) return false;
+  const bondGiven = body.bond != null && body.bond !== '';
+  const floorGiven = body.oracleMinOracleFee != null && body.oracleMinOracleFee !== '';
+  return (!bondGiven && preset.bondUsd > 0) || (!floorGiven && preset.feeFloorUsd > 0);
+}
+
+/**
+ * A job record's jury { K, M, N, P, timeout }: its own (from the API or getBounty's juryK..juryTimeout,
+ * via the sync), else its class preset's, else the Small preset's (records from before item 15
+ * stored an aggregator index).
+ */
+function jobJury(job) {
+  const d = job?.decisionSettings;
+  const j = d?.jury;
+  if (j && typeof j === 'object' && Number(j.K) > 0) {
+    return { K: Number(j.K), M: Number(j.M), N: Number(j.N), P: Number(j.P), timeout: Number(j.timeout) };
+  }
+  return { ...(presetByKey(d?.bountyClass) || presetByKey('small')).jury };
+}
+
+/** Decision settings of a job record (v1-era records: v1's rule, the Small jury, no bond). */
+function jobDecisionSettings(job) {
+  const d = job?.decisionSettings;
+  if (d && d.quota != null) {
+    return { bountyClass: d.bountyClass || null, jury: jobJury(job), quota: Number(d.quota), forfeitLine: Number(d.forfeitLine ?? 0), bond: String(d.bond ?? '0'),
+      outcomes: Number(d.outcomes) === 1 ? 1 : 2 };
+  }
+  return { bountyClass: null, jury: jobJury(job), quota: 1, forfeitLine: 1, bond: '0', outcomes: 2 };
 }
 
 /**
@@ -250,14 +455,18 @@ function jobOracleSettings(job) {
       maxOracleFee: String(o.maxOracleFee),
       alpha: Number(o.alpha ?? config.submissionDefaults.alpha),
       estimatedBaseCost: String(o.estimatedBaseCost ?? config.submissionDefaults.estimatedBaseCostWei),
-      maxFeeBasedScaling: Number(o.maxFeeBasedScaling ?? config.submissionDefaults.maxFeeBasedScaling)
+      maxFeeBasedScaling: Number(o.maxFeeBasedScaling ?? config.submissionDefaults.maxFeeBasedScaling),
+      minOracleFee: String(o.minOracleFee ?? '0'),
+      withBeacons: Boolean(o.withBeacons)
     };
   }
   return {
     maxOracleFee: String(config.submissionDefaults.maxOracleFeeWei),
     alpha: Number(config.submissionDefaults.alpha),
     estimatedBaseCost: String(config.submissionDefaults.estimatedBaseCostWei),
-    maxFeeBasedScaling: Number(config.submissionDefaults.maxFeeBasedScaling)
+    maxFeeBasedScaling: Number(config.submissionDefaults.maxFeeBasedScaling),
+    minOracleFee: '0',
+    withBeacons: false
   };
 }
 
@@ -269,6 +478,7 @@ function jobOracleSettings(job) {
  */
 function buildCreateBountyTx(job) {
   const oracle = jobOracleSettings(job);
+  const decision = jobDecisionSettings(job);
   const amountWei = bountyAmountWei(job);
   const windowed = Number(job.creatorAssessmentWindowSize || 0) > 0 && job.creatorDeterminationPayment != null;
   const creatorPayWei = windowed ? ethers.parseEther(String(job.creatorDeterminationPayment)) : amountWei;
@@ -288,8 +498,15 @@ function buildCreateBountyTx(job) {
       maxOracleFee: oracle.maxOracleFee,
       alpha: String(oracle.alpha),
       estimatedBaseCost: oracle.estimatedBaseCost,
-      maxFeeBasedScaling: String(oracle.maxFeeBasedScaling)
-    }
+      maxFeeBasedScaling: String(oracle.maxFeeBasedScaling),
+      minOracleFee: oracle.minOracleFee,
+      withBeacons: oracle.withBeacons
+    },
+    jury: Object.fromEntries(JURY_FIELDS.map((f) => [f, String(decision.jury[f])])),
+    quota: String(decision.quota),
+    forfeitLine: String(decision.forfeitLine),
+    bond: decision.bond,
+    outcomes: String(decision.outcomes)
   };
 
   let data = null;
@@ -303,7 +520,13 @@ function buildCreateBountyTx(job) {
       creatorPayWei,
       arbiterPayWei,
       BigInt(params.creatorAssessmentWindowSize),
-      [BigInt(oracle.maxOracleFee), BigInt(oracle.alpha), BigInt(oracle.estimatedBaseCost), BigInt(oracle.maxFeeBasedScaling)]
+      [BigInt(oracle.maxOracleFee), BigInt(oracle.alpha), BigInt(oracle.estimatedBaseCost), BigInt(oracle.maxFeeBasedScaling),
+        BigInt(oracle.minOracleFee), Boolean(oracle.withBeacons)],
+      JURY_FIELDS.map((f) => BigInt(decision.jury[f])),
+      BigInt(decision.quota),
+      BigInt(decision.forfeitLine),
+      BigInt(decision.bond),
+      BigInt(decision.outcomes)
     ]]);
   } catch (e) {
     logger.warn('[buildCreateBountyTx] encode failed', { jobId: job.jobId, msg: e.message });
@@ -319,8 +542,33 @@ function buildCreateBountyTx(job) {
       value: valueWei.toString(),
       chainId: config.chainId
     },
-    note: 'createBounty takes ONE struct argument (no overloads). msg.value must equal max(creatorDeterminationPayment, arbiterDeterminationPayment). Parse the BountyCreated event on the receipt for bountyId, then PATCH /api/jobs/:jobId/bountyId { bountyId, txHash }.'
+    note: 'createBounty takes ONE struct argument (no overloads). msg.value must equal max(creatorDeterminationPayment, arbiterDeterminationPayment). jury is the bounty\'s own (K drawn, M promoted, N counted, P clustered, timeout in seconds), sent with every request to the escrow\'s one aggregator; quota/forfeitLine are item 12\'s pass quota Q and forfeit line R; bond is what each hunter posts at start (returned unless a hard fail forfeits it to you). Parse the BountyCreated event on the receipt for bountyId, then PATCH /api/jobs/:jobId/bountyId { bountyId, txHash }.'
   };
+}
+
+/**
+ * Guard (review 2026-11-26 #19): refuse hunter work on a bounty whose jury the aggregator would
+ * refuse under its live, owner-set limits (lens juryProblem): every start would revert, so the
+ * hunter should not upload, prepare or start. Sends 409 JURY_NOT_RUNNABLE and returns true when
+ * it refuses. A failed chain read does not refuse (the contract's own checks still apply).
+ */
+async function rejectIfJuryUnrunnable(res, job, jobId) {
+  let problem = '';
+  try {
+    problem = await getContractService().getJuryProblem(Number(job.jobId));
+  } catch (e) {
+    logger.warn('[juryProblem] chain read failed; not refusing', { jobId, msg: e.message });
+    return false;
+  }
+  if (!problem) return false;
+  sendError(res, 409, {
+    code: ErrorCodes.JURY_NOT_RUNNABLE,
+    message: 'This bounty\'s jury cannot run under the aggregator\'s current limits',
+    details: `The aggregator refuses a request with this bounty's jury (${problem}), so every start would revert and no submission can be evaluated. Do not work on it. The creator recovers the escrow at the deadline (closeExpiredBounty).`,
+    fix: 'Choose another bounty. The live check is the escrow\'s juryProblem(bountyId) view (empty when the jury can run).',
+    extra: { juryProblem: problem },
+  });
+  return true;
 }
 
 /**
@@ -356,6 +604,11 @@ function rejectIfNotOnChain(res, job, jobId, extra) {
 }
 
 // Loose IPFS CID check; we still try a HEAD fetch later when possible.
+// GET /submissions/:id/content?includeFileContent=true: bytes of one inlined file, and of all of
+// them together (review 2026-12-09, second pass: the limit was tested on the declared size only).
+const INLINE_FILE_MAX_BYTES = 100000;
+const INLINE_TOTAL_MAX_BYTES = 2 * 1024 * 1024;
+
 const CID_REGEX =
   /^(Qm[1-9A-HJ-NP-Za-km-z]{44}|bafy[0-9A-Za-z]{50,}|z[1-9A-HJ-NP-Za-km-z]{46,}|ba[ef]y[0-9A-Za-z]{50,}|b[A-Za-z2-7]{58,}|B[A-Z2-7]{58,}|F[0-9A-F]{50,})$/i;
 
@@ -383,6 +636,8 @@ function stringifyErr(e) {
 
 // Direct, minimal JSON‑pin helper (Pinata). Expects RAW JWT in env; we add "Bearer ".
 const PIN_TIMEOUT_MS = Number(process.env.PIN_TIMEOUT_MS || 20000);
+// An evaluation package is two small JSON files; the fetch stops at this many bytes (the sync's cap).
+const EVALUATION_PACKAGE_MAX_BYTES = Number(process.env.EVALUATION_PACKAGE_MAX_BYTES) || 20 * 1024 * 1024;
 function withTimeout(p, ms, label='operation') {
   return Promise.race([
     p,
@@ -395,17 +650,64 @@ function withTimeout(p, ms, label='operation') {
  * the contract service, or the safe fallback when the service is down or the call would
  * revert right now. Never throws — see ContractService.estimateResolveGas for the why.
  */
-async function resolveGasGuidance(data, from) {
+/**
+ * Gas guidance for startPreparedSubmission: a live estimate with the sender and the value, plus a
+ * margin, never under the floor; the per-transaction cap, with the reason, when the node cannot
+ * estimate (the call would revert right now, or the RPC failed). A start judges every sibling
+ * round in flight, so its cost grows with the bounty and no fixed limit fits. Never throws.
+ */
+async function startGasGuidance(data, value, from) {
   try {
-    return await getContractService().estimateResolveGas({ data, from });
+    return await getContractService().estimateStartGas({ data, value: BigInt(value), from });
   } catch (err) {
-    return { gasLimit: RESOLVE_GAS_LIMIT_FALLBACK.toString(), estimatedGas: null, source: 'fallback', reason: err.message };
+    return { gasLimit: TX_GAS_CAP.toString(), estimatedGas: null, source: 'fallback', reason: err.message };
+  }
+}
+
+/**
+ * A bounty WITHOUT a creator window takes a submission in one call: submitAndStart(bountyId,
+ * evaluationCid, hunterCid) with startValue(bountyId) attached records the submission and starts
+ * its round together, so a submission's index is also its place in the start order and nobody can
+ * hold an early index (payout priority) without paying for a round. prepareSubmission reverts
+ * there ("no window - use submitAndStart"); it is the first of a WINDOWED bounty's two calls.
+ * Whether the bounty has a window is read from the chain, and from the stored job only when the
+ * read fails. Returns null for a windowed bounty, else { data, value, gas }; throws
+ * START_VALUE_UNREADABLE when the value to attach cannot be read.
+ */
+const SUBMIT_AND_START_SIG = 'function submitAndStart(uint256 bountyId, string evaluationCid, string hunterCid) payable returns (uint256 submissionId)';
+const submitAndStartIface = new ethers.Interface([SUBMIT_AND_START_SIG]);
+async function oneCallSubmission(job, onChainBountyId, hunterCid, from) {
+  let windowSize;
+  try {
+    windowSize = Number((await getContractService().contract.getBounty(onChainBountyId)).creatorAssessmentWindowSize);
+  } catch (err) {
+    windowSize = Number(job.creatorAssessmentWindowSize || 0);
+  }
+  if (windowSize > 0) return null;
+  let value;
+  try {
+    value = (await getContractService().contract.startValue(onChainBountyId)).toString();
+  } catch (err) {
+    const e = new Error('Could not read startValue(bountyId) from the escrow (the prepay plus the hunter bond); retry shortly');
+    e.code = 'START_VALUE_UNREADABLE'; e.details = err.message;
+    throw e;
+  }
+  const data = submitAndStartIface.encodeFunctionData('submitAndStart', [onChainBountyId, job.evaluationCid, hunterCid]);
+  const gas = await startGasGuidance(data, value, from);
+  return { data, value, gas };
+}
+
+async function resolveGasGuidance(data, from, { fallbackLimit = RESOLVE_GAS_LIMIT_FALLBACK } = {}) {
+  try {
+    return await getContractService().estimateResolveGas({ data, from }, { fallbackLimit });
+  } catch (err) {
+    return { gasLimit: fallbackLimit.toString(), estimatedGas: null, source: 'fallback', reason: err.message };
   }
 }
 /**
  * When nextAction is AWAIT_EARLIER: the earlier submissions by other hunters that hold
  * payout priority, each with the transaction that resolves it now (FINALIZE /
- * FORCE_FAIL; anyone may send it) or none if it is still in evaluation. Never throws.
+ * CLOSE_FAILED / EXPIRE_RERUN; anyone may send it) or none if it is still in evaluation. Never throws.
  */
 async function finalizeBlockersFor(onChainBountyId, onChainSubmissionId, from) {
   try {
@@ -472,7 +774,7 @@ function roundUsdCents(value) {
  *  - rubricTemplate: string (a GET /api/templates key; the server fills in its rubric)
  * Uses ipfsClient.uploadToIPFS for the Primary archive.
  */
-router.post('/create', async (req, res) => {
+router.post('/create', limitPins, async (req, res) => {
   const keys = Object.keys(req.body || {});
   logger.info('[jobs/create] incoming keys', { keys });
 
@@ -509,24 +811,48 @@ router.post('/create', async (req, res) => {
       rubricSource,            // optional create-page hint: { source, templateKey }
     } = createBody;
 
-    // ---- Oracle settings (creator-chosen, per bounty; defaults from config) ----
+    // ---- Decision + oracle settings (creator-chosen, per bounty; defaults from the size-class
+    // preset, shared/classPresets.js, and config) ----
     let oracleSettings;
+    let decisionSettings;
     try {
+      // The ETH price the creator saw: bountyAmountUSD / bountyAmount when both are given (the
+      // website computes one from the other), else the server's price feed — fetched only when a
+      // preset's USD amounts actually need converting.
+      const ethAmt = Number(bountyAmount);
+      const usdAmt = Number(bountyAmountUSD);
+      let ethUsd = ethAmt > 0 && usdAmt > 0 ? usdAmt / ethAmt : null;
+      if (ethUsd == null && presetNeedsPrice(req.body || {}, usdAmt || null)) ethUsd = (await getEthPriceUsd()).usd;
+      decisionSettings = resolveDecisionSettings(req.body || {}, { bountyUsd: Number(bountyAmountUSD) || null, ethUsd });
       let feeCeilingWei = null;
       if (isVerdiktaServiceAvailable()) {
         try {
           const aggConfig = await getVerdiktaService().getAggregatorConfig();
           if (aggConfig?.maxOracleFee) feeCeilingWei = ethers.parseEther(String(aggConfig.maxOracleFee));
+          // The aggregator's live jury limits: every request would revert BadJury otherwise.
+          const j = decisionSettings.jury;
+          if (aggConfig?.maxJury && j.K > aggConfig.maxJury) {
+            throw new Error(`jury.K ${j.K} exceeds the aggregator's maxJury (${aggConfig.maxJury}) (aggregator: "BadJury")`);
+          }
+          // AggregatorLib also caps every timeout at one day (MAX_TIMEOUT), whatever maxTimeout says
+          if (aggConfig?.tPlus && aggConfig?.maxTimeout && !(j.timeout > aggConfig.tPlus && j.timeout >= 900 && j.timeout <= aggConfig.maxTimeout && j.timeout <= 86400)) {
+            throw new Error(`jury.timeout ${j.timeout} s must be above T+ (${aggConfig.tPlus} s), at least 900 s, and at most the aggregator's maxTimeout (${aggConfig.maxTimeout} s) and one day (86400 s) (aggregator: "BadJury")`);
+          }
         } catch (e) {
-          logger.debug('[jobs/create] aggregator ceiling read failed; using static ceiling', { msg: e.message });
+          if (/BadJury/.test(e.message)) throw e;
+          logger.debug('[jobs/create] aggregator config read failed; using static checks', { msg: e.message });
         }
       }
-      oracleSettings = resolveOracleSettings(req.body || {}, { feeCeilingWei });
+      oracleSettings = resolveOracleSettings(req.body || {}, {
+        feeCeilingWei, minOracleFeeWei: decisionSettings.minOracleFeeWei, withBeacons: decisionSettings.withBeacons
+      });
+      delete decisionSettings.minOracleFeeWei;
+      delete decisionSettings.withBeacons;
     } catch (oracleErr) {
       return res.status(400).json({
         error: 'Invalid oracle settings',
         details: oracleErr.message,
-        fix: 'Optional fields: oracleMaxOracleFee (decimal ETH or integer wei, > 0, <= 0.0004 ETH), oracleAlpha (0..1000), oracleEstimatedBaseCost (decimal ETH or wei, < oracleMaxOracleFee), oracleMaxFeeBasedScaling (1..1000). Omit them to use the server defaults.',
+        fix: 'Optional fields: bountyClass (' + CLASS_PRESETS.map((c) => c.key).join(' | ') + '; presets the rest, by default the smallest class offered for bountyAmountUSD), jury ({ K, M, N, P, timeout }: any of them, over the preset\'s; K >= M >= N >= P >= 1, 2M > K, N <= 40), quota (1 <= Q <= N), forfeitLine (R <= Q), bond (decimal ETH or integer wei), oracleMaxOracleFee (decimal ETH or integer wei, > 0, <= the aggregator\'s ceiling), oracleMinOracleFee (fee floor, decimal ETH or wei), oracleWithBeacons (bool), oracleAlpha (0..1000), oracleEstimatedBaseCost (decimal ETH or wei, < oracleMaxOracleFee), oracleMaxFeeBasedScaling (1..1000). Omit them to use the preset and the server defaults. GET /api/classes/presets lists the presets.',
         defaults: {
           oracleMaxOracleFee: config.submissionDefaults.maxOracleFeeWei,
           oracleAlpha: config.submissionDefaults.alpha,
@@ -539,6 +865,11 @@ router.post('/create', async (req, res) => {
     // ---- Validate commons ----
     if (!title || !description || !creator) {
       return res.status(400).json({ error: 'Missing required fields', details: 'title, description, creator required' });
+    }
+    // Strings only: an array title broke every /api/jobs?search= (title.toLowerCase) for an hour.
+    if (typeof title !== 'string' || typeof description !== 'string' || typeof creator !== 'string' ||
+        (workProductType != null && typeof workProductType !== 'string') || title.length > 300) {
+      return res.status(400).json({ error: 'Invalid fields', details: 'title (at most 300 characters), description, creator and workProductType must be strings' });
     }
     if (!/^0x[a-fA-F0-9]{40}$/.test(creator)) {
       return res.status(400).json({ error: 'Invalid creator address', details: 'Must be a valid Ethereum address' });
@@ -611,7 +942,7 @@ router.post('/create', async (req, res) => {
       });
     }
 
-    const coverageCheck = await checkClassCoverage(classIdNum, oracleSettings, { creator });
+    const coverageCheck = await checkClassCoverage(classIdNum, oracleSettings, { creator, jury: decisionSettings.jury });
     if (coverageCheck.refusal) {
       return res.status(400).json({
         error: 'No arbiters can serve this class',
@@ -704,6 +1035,7 @@ router.post('/create', async (req, res) => {
         // The deadline that goes on chain: an exact one is checked as given, not re-derived from now.
         payments: { ...payments, submissionDeadline: exactDeadline },
         oracleSettings,
+        decisionSettings,
         rubric: rubricDoc,
         now: Math.floor(Date.now() / 1000),
         readCounter: (n) => readWagerRecords(n, req.app.locals.ipfsClient),
@@ -727,7 +1059,8 @@ router.post('/create', async (req, res) => {
       jobTitle: title,
       jobDescription: description,
       rubricCriteria,
-      forbiddenContent
+      forbiddenContent,
+      outcomes: decisionSettings.outcomes
     });
     const queryCap = maxEvaluationQueryChars();
     if (measured.composedLength > queryCap) {
@@ -763,7 +1096,7 @@ router.post('/create', async (req, res) => {
       };
 
       try {
-        const devQuery = readBool(req.query?.dev);
+        const devQuery = DEV_QUERY_ALLOWED && readBool(req.query?.dev);
         const devBypass = devQuery || DEV_ENV_FAKE;
         if (devBypass) {
           rubricCid = `dev-rubric-${Date.now()}.json`;
@@ -794,7 +1127,8 @@ router.post('/create', async (req, res) => {
         juryNodes,
         iterations,
         rubricCriteria,
-        forbiddenContent
+        forbiddenContent,
+        outcomes: decisionSettings.outcomes     // the package asks for what createBounty will store
       });
     } catch (e) {
       logger.error('[jobs/create] primary archive creation failed', { msg: e.message });
@@ -804,7 +1138,7 @@ router.post('/create', async (req, res) => {
     // ---- Pin evaluation archive (file) ----
     let evaluationCid;
     try {
-      const devQuery = readBool(req.query?.dev);
+      const devQuery = DEV_QUERY_ALLOWED && readBool(req.query?.dev);
       const devBypass = devQuery || DEV_ENV_FAKE;
 
       if (devBypass) {
@@ -913,13 +1247,15 @@ router.post('/create', async (req, res) => {
       // Creator-chosen oracle request settings (wei strings + integers). Passed
       // verbatim into createBounty's `oracle` struct and used for every evaluation.
       oracleSettings,
+      // v2: jury { K, M, N, P, timeout }, Q, R and bond (wei string), passed into createBounty.
+      decisionSettings,
       rubricTemplate,
       // Which client created it (website or an agent's key), for the template-usage report.
       createdByClientType: req.clientType || 'unknown',
       createdByClientId: req.clientId || null,
     });
 
-    logger.info('[jobs/create] job created', { jobId: job.jobId, oracleSettings, rubricTemplate });
+    logger.info('[jobs/create] job created', { jobId: job.jobId, oracleSettings, decisionSettings, rubricTemplate });
 
     return res.json({
       success: true,
@@ -939,11 +1275,20 @@ router.post('/create', async (req, res) => {
         submissionCloseTimeIso: isoFromUnix(job.submissionCloseTime),
         createdAt: job.createdAt,
         oracleSettings: job.oracleSettings,
+        decisionSettings: job.decisionSettings,
         // Which template the rubric matched (GET /api/templates), if any.
         rubricTemplate: { key: rubricTemplate.key, version: rubricTemplate.version, match: rubricTemplate.match, source: rubricTemplate.source }
       },
       // Exact createBounty(CreateParams) struct + calldata matching this record.
       onChain: buildCreateBountyTx(job),
+      // An open bounty with an approval window is shown to hunters as needing trust in the creator.
+      ...(requiresCreatorTrust(job) ? { trustNotice: { code: CREATOR_TRUST.code, label: CREATOR_TRUST.label, text: CREATOR_TRUST.creator } } : {}),
+      // What hunters and arbiters will be told about this jury (M = K; no size class), if anything.
+      ...(() => {
+        const t = jobTermsFields(job, { full: true });
+        const list = [t.juryNotice, t.juryPresetNotice].filter(Boolean);
+        return list.length ? { juryNotices: list } : {};
+      })(),
       // Registry status, live arbiter coverage, and anything the creator should
       // know before funding (e.g. a class outside the registry).
       classPolicy,
@@ -980,8 +1325,9 @@ router.post('/sync/now', async (req, res) => {
   try {
     const { getSyncService } = require('../utils/syncService');
     const syncService = getSyncService();
-    syncService.syncNow();
-    return res.json({ success: true, message: 'Blockchain sync triggered', status: syncService.getStatus() });
+    const pending = syncService.requestSync();
+    pending.catch(() => {});
+    return res.json({ success: true, message: 'Blockchain sync requested (at most one manual sync per 30 s)', status: syncService.getStatus() });
   } catch (error) {
     return res.status(500).json({ error: 'Failed to trigger sync', details: error.message });
   }
@@ -1005,10 +1351,11 @@ router.get('/admin/diagnostics', async (req, res) => {
  * GET /api/jobs/admin/stuck
  * Find all stuck submissions and diagnose them.
  * A submission is listed as "stuck" if it has been pending for more than 10 minutes
- * (a listing heuristic only). `canTimeout` is decided by the AGGREGATOR's state,
- * exactly as BountyEscrow.failTimedOutSubmission does: no result on the aggregator
- * AND the round settled (isComplete, or responseTimeoutSeconds elapsed since start).
- * A pending submission WITH a result is reported as needing finalizeSubmission.
+ * (a listing heuristic only). `canCloseFailed` is decided by the AGGREGATOR's state,
+ * exactly as BountyEscrow.closeFailedRound does: no result, and none can come (failed,
+ * cancelled, past its deadline, or undrawn for a day). A pending submission WITH a result is
+ * reported as needing finalizeSubmission; one still moving, with the step that moves it
+ * (draw, close commits, promote). `canTimeout` is kept as an alias of canCloseFailed.
  */
 router.get('/admin/stuck', async (req, res) => {
   const TIMEOUT_SECONDS = 10 * 60; // listing heuristic only — see canTimeout
@@ -1048,7 +1395,8 @@ router.get('/admin/stuck', async (req, res) => {
         summary.byStatus[status] = (summary.byStatus[status] || 0) + 1;
 
         // Check if stuck (pending + timeout elapsed)
-        const isPending = status === 'pending' || status === 'pendingverdikta' || status === 'pending_evaluation';
+        const isPending = ['pending', 'pendingverdikta', 'pending_evaluation', 'no_result_pending_close',
+          'soft_fail_pending_finalization', 'awaiting_rerun'].includes(status);
         const submittedAt = sub.submittedAt || 0;
         const elapsedSeconds = nowSeconds - submittedAt;
         const isStuck = isPending && elapsedSeconds >= TIMEOUT_SECONDS;
@@ -1076,25 +1424,33 @@ router.get('/admin/stuck', async (req, res) => {
           if (contract && onChainBountyId != null) {
             try {
               const chainSub = await contract.getSubmission(onChainBountyId, sub.submissionId);
-              const statusNames = ['Prepared', 'PendingVerdikta', 'Failed', 'PassedPaid', 'PassedUnpaid', 'PendingCreatorApproval'];
-              stuckInfo.onChainStatus = statusNames[Number(chainSub.status)] || `Unknown(${chainSub.status})`;
+              stuckInfo.onChainStatus = SUBMISSION_STATUSES[Number(chainSub.status)] || `Unknown(${chainSub.status})`;
               stuckInfo.verdiktaAggId = chainSub.verdiktaAggId;
 
               if (stuckInfo.onChainStatus === 'Prepared') {
-                stuckInfo.issue = 'Never started - startPreparedSubmission not called';
+                stuckInfo.issue = 'Never started - startPreparedSubmission not called (windowed bounty, window expired)';
                 stuckInfo.canTimeout = false;
               } else if (stuckInfo.onChainStatus === 'PendingVerdikta') {
-                const gate = await cs.getForceFailEligibility(chainSub.verdiktaAggId);
-                stuckInfo.forceFail = gate;
-                stuckInfo.canTimeout = gate.eligible === true;
+                const gate = await cs.getCloseFailedEligibility(onChainBountyId, sub.submissionId);
+                stuckInfo.closeFailed = gate;
+                stuckInfo.nextAction = gate.nextAction || null;
+                stuckInfo.canCloseFailed = gate.eligible === true;
+                stuckInfo.canTimeout = stuckInfo.canCloseFailed;
                 if (gate.hasResult) {
                   stuckInfo.canFinalize = true;
-                  stuckInfo.issue = 'Oracle result available - needs finalizeSubmission (not a timeout)';
+                  stuckInfo.issue = 'Oracle result available - needs finalizeSubmission';
                 } else if (gate.eligible) {
-                  stuckInfo.issue = 'Aggregator round settled with no result - eligible for failTimedOutSubmission';
+                  stuckInfo.issue = 'Round has no result and can get none - eligible for closeFailedRound (then the submission may re-run)';
                 } else {
                   stuckInfo.issue = `In evaluation - ${gate.hint || gate.reason}`;
                 }
+              } else if (stuckInfo.onChainStatus === 'AwaitingRerun') {
+                const rerunDeadline = Number(chainSub.rerunDeadline);
+                stuckInfo.rerunDeadline = rerunDeadline;
+                stuckInfo.canExpireRerun = nowSeconds > rerunDeadline;
+                stuckInfo.issue = stuckInfo.canExpireRerun
+                  ? 'Re-run window closed - anyone may expireRerun (returns the bond, frees the place)'
+                  : `Awaiting a re-run until unix ${rerunDeadline} (rerunSubmission by the hunter or funder)`;
               } else {
                 stuckInfo.issue = `Already finalized on-chain as ${stuckInfo.onChainStatus}`;
                 stuckInfo.canTimeout = false;
@@ -1114,7 +1470,8 @@ router.get('/admin/stuck', async (req, res) => {
 
     // Group recommendations
     const recommendations = [];
-    const canTimeoutCount = stuckSubmissions.filter(s => s.canTimeout).length;
+    const canTimeoutCount = stuckSubmissions.filter(s => s.canCloseFailed).length;
+    const canExpireCount = stuckSubmissions.filter(s => s.canExpireRerun).length;
     const canFinalizeCount = stuckSubmissions.filter(s => s.canFinalize).length;
     const neverStartedCount = stuckSubmissions.filter(s => s.onChainStatus === 'Prepared').length;
     const alreadyFinalizedCount = stuckSubmissions.filter(s =>
@@ -1122,7 +1479,10 @@ router.get('/admin/stuck', async (req, res) => {
     ).length;
 
     if (canTimeoutCount > 0) {
-      recommendations.push(`${canTimeoutCount} submission(s) can be timed out via failTimedOutSubmission`);
+      recommendations.push(`${canTimeoutCount} submission(s) have a dead round: closeFailedRound (anyone; the submission may then re-run)`);
+    }
+    if (canExpireCount > 0) {
+      recommendations.push(`${canExpireCount} submission(s) did not re-run in time: expireRerun (anyone; returns the bond)`);
     }
     if (canFinalizeCount > 0) {
       recommendations.push(`${canFinalizeCount} submission(s) have an oracle result and need finalizeSubmission`);
@@ -1268,7 +1628,8 @@ router.delete('/admin/orphans', requireAdmin, async (req, res) => {
  * An expired bounty can be closed if:
  * 1. On-chain status is Open
  * 2. Deadline has passed
- * 3. No submissions are in PendingVerdikta status
+ * 3. No submission is pending: in PendingVerdikta or AwaitingRerun (closeExpiredBounty requires
+ *    the escrow's pending list, which holds both, to be empty)
  */
 router.get('/admin/expired', async (req, res) => {
   try {
@@ -1347,12 +1708,16 @@ router.get('/admin/expired', async (req, res) => {
             for (let i = 0; i < subCount; i++) {
               try {
                 const chainSub = await contract.getSubmission(onChainBountyId, i);
-                if (Number(chainSub.status) === 1) { // PendingVerdikta
+                // PendingVerdikta, or AwaitingRerun: both keep closeExpiredBounty reverting
+                const st = Number(chainSub.status);
+                if (st === 1 || st === 6) {
                   hasPending = true;
                   bountyInfo.pendingSubmissions.push({
                     submissionId: i,
                     hunter: chainSub.hunter,
-                    submittedAt: Number(chainSub.submittedAt)
+                    submittedAt: Number(chainSub.submittedAt),
+                    onChainStatus: st === 1 ? 'PendingVerdikta' : 'AwaitingRerun',
+                    action: st === 1 ? 'finalize or close_failed' : 'expire_rerun'
                   });
                 }
               } catch (subErr) {
@@ -1365,7 +1730,7 @@ router.get('/admin/expired', async (req, res) => {
               bountyInfo.canClose = false;
               bountyInfo.blockedBy = `Chain read failed for ${subReadFailed} submission(s) — retry`;
             } else if (hasPending) {
-              bountyInfo.blockedBy = `${bountyInfo.pendingSubmissions.length} submission(s) still pending evaluation`;
+              bountyInfo.blockedBy = `${bountyInfo.pendingSubmissions.length} submission(s) still pending (in evaluation or awaiting a re-run)`;
               bountyInfo.canClose = false;
               summary.blockedByPendingEval++;
             } else {
@@ -1402,9 +1767,10 @@ router.get('/admin/expired', async (req, res) => {
  *   - canClose: true  → ready for `closeExpiredBounty` (no pending evaluations)
  *   - canClose: false → first resolve `pendingSubmissions` (each one needs
  *                       `finalizeSubmission` if the oracle responded (`hasResult`),
- *                       else `failTimedOutSubmission` once the aggregator round has
- *                       settled with no result (`timeoutEligible`); then the bounty
- *                       can be closed)
+ *                       `closeFailedRound` if its round has no result and can get none
+ *                       (`closeFailedEligible`), or `expireRerun` if it awaits a re-run
+ *                       (`awaitingRerun`; anyone may expire it once the deadline has
+ *                       passed); then the bounty can be closed)
  *
  * Bounties whose on-chain state could not be read (RPC failure) are NOT in
  * `bounties`/`count`; they are listed in `unverified` (`unverifiedCount`) so a
@@ -1688,41 +2054,45 @@ router.post('/:jobId/close', async (req, res) => {
       });
     }
 
-    // Check for pending submissions and classify them
-    const subCount = Number(await contract.submissionCount(onChainBountyId));
+    // Check for pending submissions and classify them: every submission on the pending list (in
+    // evaluation, or awaiting a re-run) blocks closeExpiredBounty.
+    const pendingIds = (await contract.pendingSubmissionIds(onChainBountyId)).map(Number);
     const needsFinalize = [];
-    const needsTimeout = [];
+    const needsCloseFailed = [];
+    const needsExpireRerun = [];
+    const stillEvaluating = [];
 
-    for (let i = 0; i < subCount; i++) {
+    for (const i of pendingIds) {
       try {
         const chainSub = await contract.getSubmission(onChainBountyId, i);
-        if (Number(chainSub.status) === 1) { // PendingVerdikta
-          // Check if oracle evaluation is already complete
-          let evaluated = false;
-          try {
-            const evalResult = await cs.checkEvaluationReady(onChainBountyId, i);
-            evaluated = evalResult.ready;
-          } catch (_) {}
-
-          const entry = { submissionId: i, hunter: chainSub.hunter };
-          if (evaluated) {
-            needsFinalize.push(entry);
-          } else {
-            needsTimeout.push(entry);
-          }
+        const entry = { submissionId: i, hunter: chainSub.hunter };
+        if (Number(chainSub.status) === 6) { // AwaitingRerun: past the deadline anyone may expire it
+          needsExpireRerun.push(entry);
+          continue;
         }
+        const state = await cs.getRoundState(onChainBountyId, i);
+        entry.nextAction = state.nextAction || null;
+        if (state.hasResult) needsFinalize.push(entry);
+        else if (state.nextAction === 'CLOSE_FAILED') needsCloseFailed.push(entry);
+        else stillEvaluating.push(entry);
       } catch (subErr) {
         // Ignore individual submission errors
       }
     }
 
-    if (needsFinalize.length > 0 || needsTimeout.length > 0) {
+    if (needsFinalize.length || needsCloseFailed.length || needsExpireRerun.length || stillEvaluating.length) {
       const hints = [];
       if (needsFinalize.length > 0) {
-        hints.push(`${needsFinalize.length} submission(s) have completed evaluation - call POST /api/jobs/${jobId}/submissions/:subId/finalize to claim payout first`);
+        hints.push(`${needsFinalize.length} submission(s) have completed evaluation - call POST /api/jobs/${jobId}/submissions/:subId/finalize for each first`);
       }
-      if (needsTimeout.length > 0) {
-        hints.push(`${needsTimeout.length} submission(s) are still evaluating - call POST /api/jobs/${jobId}/submissions/:subId/timeout for each`);
+      if (needsCloseFailed.length > 0) {
+        hints.push(`${needsCloseFailed.length} submission(s) have a dead round - call POST /api/jobs/${jobId}/submissions/:subId/close-failed for each`);
+      }
+      if (needsExpireRerun.length > 0) {
+        hints.push(`${needsExpireRerun.length} submission(s) are awaiting a re-run that can no longer happen - call POST /api/jobs/${jobId}/submissions/:subId/expire-rerun for each`);
+      }
+      if (stillEvaluating.length > 0) {
+        hints.push(`${stillEvaluating.length} submission(s) are still evaluating - wait for their rounds to finish or fail (see GET .../diagnose)`);
       }
 
       return res.status(400).json({
@@ -1731,10 +2101,12 @@ router.post('/:jobId/close', async (req, res) => {
         error: 'Pending submissions',
         details: hints.join('. '),
         needsFinalize,
-        needsTimeout,
-        hint: needsFinalize.length > 0
-          ? `Finalize completed evaluations first: POST /api/jobs/${jobId}/submissions/:subId/finalize`
-          : `Timeout stuck submissions: POST /api/jobs/${jobId}/submissions/:subId/timeout`
+        needsCloseFailed,
+        needsExpireRerun,
+        stillEvaluating,
+        // v1 name, kept: everything that isn't a finalize
+        needsTimeout: [...needsCloseFailed, ...needsExpireRerun, ...stillEvaluating],
+        hint: hints[0]
       });
     }
 
@@ -1795,7 +2167,7 @@ router.post('/:jobId/close', async (req, res) => {
 // The oracle request parameters (maxOracleFee, alpha, estimatedBaseCost,
 // maxFeeBasedScaling) are CREATOR-chosen at createBounty and stored on the bounty
 // (`oracleSettings` on GET /api/jobs/:id); the contract uses them verbatim with an
-// empty addendum, and ethMaxBudget = maxTotalFee(bounty.oracle.maxOracleFee) is the
+// empty addendum, and ethMaxBudget = maxTotalFee(bounty.oracle..., the bounty's K and P) is the
 // same for every submission. The legacy hunter-side fields (addendum, alpha,
 // maxOracleFee, estimatedBaseCost, maxFeeBasedScaling) are accepted and IGNORED for
 // one release; they are not forwarded anywhere.
@@ -1877,6 +2249,7 @@ router.post('/:jobId/submit/prepare', async (req, res) => {
 
     const job = await jobStorage.getJob(jobId);
     if (rejectIfNotOnChain(res, job, jobId)) return;
+    if (await rejectIfJuryUnrunnable(res, job, jobId)) return;
     const onChainBountyId = job.jobId;
 
     if (job.status !== 'OPEN') {
@@ -1917,6 +2290,44 @@ router.post('/:jobId/submit/prepare', async (req, res) => {
     const archiveGate = await gateHunterArchive(res, hunterCid, 'submit/prepare');
     if (!archiveGate) return;
 
+    // No creator window: the submission and its start are ONE payable call (submitAndStart).
+    let oneCall;
+    try {
+      oneCall = await oneCallSubmission(job, onChainBountyId, hunterCid, hunter);
+    } catch (svErr) {
+      return res.status(503).json({ success: false, error: svErr.message, code: svErr.code || 'START_VALUE_UNREADABLE', details: svErr.details });
+    }
+    if (oneCall) {
+      logger.info('[submit/prepare] encoded submitAndStart', { jobId, onChainBountyId, hunter });
+      return res.json({
+        success: true,
+        method: 'submitAndStart',
+        transaction: {
+          to: contractAddress,
+          data: oneCall.data,
+          value: oneCall.value,
+          chainId: config.chainId,
+          gasLimit: oneCall.gas.gasLimit
+        },
+        gasEstimate: { source: oneCall.gas.source, estimatedGas: oneCall.gas.estimatedGas, ...(oneCall.gas.reason ? { reason: oneCall.gas.reason } : {}) },
+        info: {
+          bountyId: onChainBountyId,
+          evaluationCid,
+          hunterCid,
+          valueWei: oneCall.value,
+          oracleSettings: jobOracleSettings(job)
+        },
+        archiveShape: archiveGate.archiveShape,
+        ...(archiveGate.warnings.length ? { warnings: archiveGate.warnings } : {}),
+        ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
+        ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are not arguments of the call; the bounty creator set the oracle settings at createBounty.' } : {}),
+        event: submissionPreparedEvent,
+        note: 'This bounty has no creator window, so the submission is recorded and its evaluation started in ONE payable transaction (submitAndStart). Attach transaction.value exactly: the live startValue(bountyId), which is the round\'s prepay (the unspent part is refunded when the round resolves) plus the hunter bond. prepareSubmission reverts on this bounty, and there is no separate start step.',
+        nextStep: 'After the tx confirms, parse SubmissionPrepared (match by `event.topic0`, decode with `event.abi`) for submissionId and evalWallet; the round is already running (status PendingVerdikta). Then POST /api/jobs/:id/submissions/confirm, and follow GET /api/jobs/:id/submissions/:submissionId/diagnose until FINALIZE. Do NOT call /submissions/:submissionId/start.'
+      });
+    }
+
     const iface = new ethers.Interface([
       'function prepareSubmission(uint256 bountyId, string evaluationCid, string hunterCid) returns (uint256 submissionId, address evalWallet, uint256 ethMaxBudget)'
     ]);
@@ -1946,6 +2357,10 @@ router.post('/:jobId/submit/prepare', async (req, res) => {
       },
       archiveShape: archiveGate.archiveShape,
       ...(archiveGate.warnings.length ? { warnings: archiveGate.warnings } : {}),
+      // open + creator window: the hunter is trusting the creator (shared/creatorTrust.js)
+      ...(requiresCreatorTrust(job) ? { trustNotice: creatorTrustNotice(job) } : {}),
+      ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
       ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are no longer part of prepareSubmission; the bounty creator set the oracle settings at createBounty.' } : {}),
       // Canonical topic0 + ABI for the event this tx emits — filter the receipt logs
       // on `event.topic0` and decode with `event.abi` rather than deriving either.
@@ -1964,7 +2379,7 @@ router.post('/:jobId/submit/prepare', async (req, res) => {
 
 // POST /api/jobs/:jobId/submit/approve  (DEPRECATED)
 // The oracle is ETH-funded now: there is no LINK approval step. Fund the
-// evaluation by attaching ethMaxBudget as msg.value on /submissions/:submissionId/start.
+// evaluation by attaching startValue (prepay + bond) as msg.value on /submissions/:submissionId/start.
 router.post('/:jobId/submit/approve', async (req, res) => {
   const { jobId } = req.params;
   logger.info('[submit/approve] called (deprecated, ETH migration)', { jobId });
@@ -1972,7 +2387,7 @@ router.post('/:jobId/submit/approve', async (req, res) => {
     success: false,
     error: 'LINK approval is no longer required',
     code: 'APPROVE_DEPRECATED_ETH',
-    details: 'The oracle is now ETH-funded. Skip this step. Call /submissions/:submissionId/start and attach the ethMaxBudget (from the SubmissionPrepared event) as the transaction value (msg.value).',
+    details: 'The oracle is now ETH-funded. Skip this step. Call /submissions/:submissionId/start and attach the transaction.value it returns (startValue: the prepay plus the hunter bond) as msg.value.',
     nextStep: 'POST /submissions/:submissionId/start'
   });
 });
@@ -2096,6 +2511,7 @@ router.post('/:jobId/submissions/:submissionId/start', async (req, res) => {
 
     const job = await jobStorage.getJob(jobId);
     if (rejectIfNotOnChain(res, job, jobId)) return;
+    if (await rejectIfJuryUnrunnable(res, job, jobId)) return;
     const onChainBountyId = job.jobId;
     const subId = parseInt(submissionId, 10);
     // Local record, or — if the indexer has not caught up and /confirm was skipped — the
@@ -2143,14 +2559,15 @@ router.post('/:jobId/submissions/:submissionId/start', async (req, res) => {
         });
       }
       if (liveStatusIndex !== 0 && liveStatusIndex !== 5) {
-        const names = { 1: 'PendingVerdikta', 2: 'Failed', 3: 'PassedPaid', 4: 'PassedUnpaid' };
         return res.status(400).json({
           success: false,
           code: 'SUBMISSION_ALREADY_STARTED',
-          error: `Submission is past the start step (on-chain status: ${names[liveStatusIndex] || liveStatusIndex}). startPreparedSubmission would revert.`,
+          error: `Submission is past the start step (on-chain status: ${SUBMISSION_STATUSES[liveStatusIndex] || liveStatusIndex}). startPreparedSubmission would revert.`,
           nextStep: liveStatusIndex === 1
-            ? `Oracle evaluation is in progress — poll GET /api/jobs/${jobId}/submissions, then POST /api/jobs/${jobId}/submissions/${submissionId}/finalize`
-            : `This submission is finalized — GET /api/jobs/${jobId}/submissions for its result.`
+            ? `Oracle evaluation is in progress — GET /api/jobs/${jobId}/submissions/${submissionId}/diagnose for the round's state and next step, then POST /api/jobs/${jobId}/submissions/${submissionId}/finalize`
+            : liveStatusIndex === 6
+              ? `The submission awaits a re-run — POST /api/jobs/${jobId}/submissions/${submissionId}/rerun`
+              : `This submission is finalized — GET /api/jobs/${jobId}/submissions for its result.`
         });
       }
       // Prepared (0), or PendingCreatorApproval (5) with an expired window → startable.
@@ -2191,26 +2608,25 @@ router.post('/:jobId/submissions/:submissionId/start', async (req, res) => {
       return res.status(500).json({ success: false, error: 'Contract not configured' });
     }
 
-    // The evaluation is funded by attaching the prepay as msg.value (no LINK approval).
-    // The contract checks msg.value against the LIVE requirement (requiredPrepay(bountyId):
-    // the aggregator's maxTotalFee for the bounty's fee, which can change if aggregator
-    // parameters change). The prepare-time ethMaxBudget is only an estimate, so read the
-    // live value first and fall back to the synced/body value only if the chain read fails.
-    let livePrepay = null;
+    // The evaluation is funded by attaching ETH as msg.value (no LINK approval): the round's
+    // prepay plus the bounty's hunter bond (v2, item 12) — startValue(bountyId). The contract
+    // checks it against the LIVE requirement (the aggregator's maxTotalFee for the bounty's
+    // settings can change with aggregator parameters), so read it live. There is no fallback to
+    // the prepare-time estimate: it would miss the bond and revert "wrong eth amount".
+    let valueWei = null;
+    let prepayWei = null;
     try {
-      livePrepay = (await getContractService().contract.requiredPrepay(onChainBountyId)).toString();
+      const c = getContractService().contract;
+      [valueWei, prepayWei] = (await Promise.all([c.startValue(onChainBountyId), c.requiredPrepay(onChainBountyId)])).map(String);
     } catch (e) {
-      logger.warn('[submit/start] requiredPrepay read failed; falling back to stored estimate', { jobId, msg: e.message });
-    }
-    const ethMaxBudget = livePrepay ?? req.body?.ethMaxBudget ?? submission.ethMaxBudget ?? liveEthMaxBudget;
-    if (ethMaxBudget == null) {
-      return res.status(400).json({
+      logger.warn('[submit/start] startValue read failed', { jobId, msg: e.message });
+      return res.status(503).json({
         success: false,
-        error: 'Missing ethMaxBudget — pass it (in wei) from the SubmissionPrepared event (data word 1, right after evalWallet), or wait for the submission to sync so the server can read it from chain',
-        code: 'ETH_BUDGET_UNKNOWN'
+        error: 'Could not read startValue(bountyId) from the escrow (the prepay plus the hunter bond); retry shortly',
+        code: 'START_VALUE_UNREADABLE'
       });
     }
-    const valueWei = BigInt(ethMaxBudget).toString();
+    const bondWei = (BigInt(valueWei) - BigInt(prepayWei)).toString();
 
     const iface = new ethers.Interface([
       'function startPreparedSubmission(uint256 bountyId, uint256 submissionId) payable'
@@ -2220,18 +2636,26 @@ router.post('/:jobId/submissions/:submissionId/start', async (req, res) => {
       onChainSubmissionId
     ]);
 
-    logger.info('[submit/start] encoded', { jobId, submissionId, onChainBountyId, onChainSubmissionId, valueWei });
+    const startGas = await startGasGuidance(calldata, valueWei, hunter);
+    logger.info('[submit/start] encoded', { jobId, submissionId, onChainBountyId, onChainSubmissionId, valueWei, gasLimit: startGas.gasLimit, gasSource: startGas.source });
 
     return res.json({
       success: true,
       transaction: {
         to: contractAddress,
         data: calldata,
-        value: valueWei,   // ETH prepay == requiredPrepay(bountyId) read live; unspent ETH is refunded to the funder
+        value: valueWei,   // startValue(bountyId) read live: the round's prepay + the hunter bond
         chainId: config.chainId,
-        gasLimit: '4000000'
+        gasLimit: startGas.gasLimit   // a live estimate plus a margin: the start settles up to 2 due rounds and judges every sibling round in flight
       },
-      nextStep: 'After tx confirms, call /submissions/confirm, then poll /diagnose for oracleResult.'
+      gasEstimate: { source: startGas.source, estimatedGas: startGas.estimatedGas, ...(startGas.reason ? { reason: startGas.reason } : {}) },
+      prepayWei,          // escrowed with the aggregator; the unspent part is refunded to the funder
+      bondWei,            // held by the escrow; returned unless a hard fail forfeits it to the creator
+      // What the starter stakes the bond on, as the submit responses say it: where a forfeited
+      // bond goes, and the bounty's jury terms (narrowed pool, M = K, no size class).
+      ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
+      nextStep: 'After tx confirms, the round must be drawn: POST /submissions/:id/draw (anyone may send it; the server\'s keeper usually does) from two blocks on. Then poll /diagnose for the round and its result.'
     });
 
   } catch (error) {
@@ -2286,19 +2710,36 @@ router.post('/:jobId/submissions/:submissionId/finalize', async (req, res) => {
       const evalResult = await contractService.checkEvaluationReady(onChainBountyId, onChainSubmissionId);
 
       if (!evalResult.ready) {
+        const noResult = evalResult.reason === 'no_result';
         return res.status(400).json({
           success: false,
-          error: 'Evaluation not ready',
+          error: noResult ? 'The round has no result and can get none' : 'Evaluation not ready',
           reason: evalResult.reason || 'unknown',
-          hint: 'Wait for the oracle to complete, or check status via GET /api/jobs/:jobId/submissions/:subId/diagnose'
+          phase: evalResult.phaseName || null,
+          nextAction: evalResult.nextAction || null,
+          hint: noResult
+            ? `Close the round first: POST /api/jobs/${jobId}/submissions/${submissionId}/close-failed (anyone). The submission then awaits a re-run, keeping its place and bond.`
+            : 'Wait for the round to finish (the server\'s keeper draws and promotes it; anyone may), or check its state via GET /api/jobs/:jobId/submissions/:subId/diagnose'
         });
       }
 
+      // item 12: the contract judges the round by Q-of-N, not by the mean score
+      const d = jobDecisionSettings(job);
       oracleResult = {
         acceptance: evalResult.scores.acceptance,
         rejection: evalResult.scores.rejection,
-        passed: evalResult.scores.acceptance >= (job.threshold || 0),
-        threshold: job.threshold || 0
+        outcome: evalResult.outcome,
+        passCount: evalResult.passCount,
+        quota: d.quota,
+        forfeitLine: d.forfeitLine,
+        passed: evalResult.outcome === 'pass',
+        threshold: job.threshold || 0,
+        effect: {
+          pass: 'paid (subject to payout priority); the bond is returned',
+          soft_fail: 'the submission awaits a re-run (2-hour window), keeping its place and bond',
+          no_result: 'the result is unusable: the submission awaits a re-run, keeping its place and bond',
+          hard_fail: 'the submission fails and the bond goes to the bounty creator'
+        }[evalResult.outcome] || null
       };
     } catch (csError) {
       // contractService may not be initialized (blockchain sync disabled) — skip check
@@ -2674,7 +3115,16 @@ router.post('/rubric/validate', async (req, res) => {
         else logger.warn('[rubric/validate] default oracle settings unavailable — skipping coverage', { msg: oracleErr.message });
       }
       if (oracleSettings) {
-        const coverageCheck = await checkClassCoverage(classId, oracleSettings, { creator: req.body?.creator });
+        // the jury the create would use (bountyClass / jury override; the Small preset's otherwise)
+        let jury = null;
+        try {
+          const b = req.body || {};
+          const preset = presetByKey(b.bountyClass) || presetForBounty(Number(b.bountyAmountUSD) || null) || presetByKey('small');
+          jury = { ...preset.jury, ...(parseJuryOverride(b.jury) || {}) };
+        } catch (juryErr) {
+          errors.push(`Invalid jury: ${juryErr.message}`);
+        }
+        const coverageCheck = await checkClassCoverage(classId, oracleSettings, { creator: req.body?.creator, jury });
         coverage = coverageCheck.coverage;
         if (coverageCheck.refusal) errors.push(coverageCheck.refusal);
         warnings.push(...coverageCheck.warnings);
@@ -2729,6 +3179,15 @@ router.post('/validate', async (req, res) => {
     return res.status(400).json({
       valid: false,
       errors: ['evaluationCid is required']
+    });
+  }
+
+  // The value goes into gateway URLs: a bare CID (CIDv0 or CIDv1, no path, query or scheme) or
+  // nothing is fetched.
+  if (typeof evaluationCid !== 'string' || evaluationCid.length > 100 || !CID_REGEX.test(evaluationCid)) {
+    return res.status(400).json({
+      valid: false,
+      errors: ['evaluationCid must be a bare IPFS CID (Qm... or bafy...), with no path, query or URL']
     });
   }
 
@@ -2967,6 +3426,12 @@ router.get('/:jobId/validate', async (req, res) => {
           result.valid = false;
         }
       }
+      if (onChain.status === 'OPEN') {
+        try {
+          const jury = juryIssue(await contractService.getJuryProblem(job.jobId));
+          if (jury) { result.issues.push(jury); result.valid = false; }
+        } catch { /* best-effort: the start's own check still applies */ }
+      }
     } catch (chainErr) {
       const msg = chainErr.message || '';
       if (msg.includes('bad bountyId') || msg.includes('CALL_EXCEPTION')) {
@@ -3046,12 +3511,28 @@ router.get('/:jobId/oracle-check', async (req, res) => {
     }
 
     try {
-      const result = await getVerdiktaService().getClassOracleEligibility(classId, oracleSettings);
-      const creator = String(job.creator || '').toLowerCase();
-      const creatorOperatedCount = creator
-        ? (result.eligibleArbiters || []).filter(a => a.owner && String(a.owner).toLowerCase() === creator).length
-        : 0;
-      return res.json({ success: true, jobId: job.jobId, classListed, creatorOperatedCount, ...result });
+      // The bounty's excluded classes, read from the escrow now (the record's copy when the chain
+      // cannot be read): the pool, the owner concentration and creatorOperatedCount are counted
+      // over the arbiters that are LEFT, not over the whole class (review 2026-12-09, H5).
+      const excludedClasses = await liveExcludedClasses(job);
+      const result = await getVerdiktaService().getClassOracleEligibility(classId, oracleSettings,
+        { jury: jobDecisionSettings(job).jury, excludedClasses: excludedClasses || [], creator: job.creator || null });
+      const pool = poolSummary(result);
+      const terms = jobTermsFields({ ...job, ...(excludedClasses ? { excludedClasses } : {}) }, { full: true, pool });
+      return res.json({
+        success: true, jobId: job.jobId, classListed,
+        creatorOperatedCount: result.creatorOperatedCount ?? 0,
+        ...result,
+        // null when neither the chain nor the record could say (then nothing above is narrowed)
+        excludedClasses,
+        juryNarrowed: excludedClasses ? excludedClasses.length > 0 : null,
+        juryPool: pool,
+        noticeCodes: terms.noticeCodes,
+        notices: terms.notices,
+        juryNarrowedNotice: terms.juryNarrowedNotice,
+        juryNotice: terms.juryNotice,
+        juryPresetNotice: terms.juryPresetNotice
+      });
     } catch (keeperErr) {
       logger.warn('[oracle-check] keeper read failed', { jobId, msg: keeperErr.message });
       return res.json({
@@ -3072,6 +3553,67 @@ router.get('/:jobId/oracle-check', async (req, res) => {
     return res.status(500).json({ available: false, error: 'Oracle check failed', details: error.message });
   }
 });
+
+/** The pool of a getClassOracleEligibility result, as the notices and `juryPool` carry it. */
+function poolSummary(result) {
+  if (!result || result.available !== true) return null;
+  return {
+    eligibleCount: result.eligibleCount,
+    beforeExclusion: result.classMemberCount,
+    excludedArbiterCount: result.excludedArbiterCount,
+    distinctOwners: result.distinctOwnersEligible,
+    dominantOwnerCount: result.dominantOwnerCount,
+    creatorOperatedCount: result.creatorOperatedCount ?? 0,
+    K: result.drawSize,
+    checkedAt: result.checkedAt
+  };
+}
+
+/**
+ * A linked job's excluded classes from the escrow (excludedClasses(bountyId)), else the record's
+ * copy, else null. The chain's answer replaces a record that disagrees or has none.
+ */
+async function liveExcludedClasses(job) {
+  const stored = Array.isArray(job.excludedClasses) ? job.excludedClasses : null;
+  if (!(job.onChain === true || job.syncedFromBlockchain === true) || typeof job.jobId !== 'number') return stored;
+  try {
+    const live = await getContractService().getExcludedClasses(job.jobId);
+    if (!stored || stored.length !== live.length || stored.some((c, i) => String(c) !== String(live[i]))) {
+      try { await jobStorage.updateJob(job.jobId, { excludedClasses: live }); } catch (_) { /* the sync will store it */ }
+    }
+    return live;
+  } catch (e) {
+    logger.warn('[excludedClasses] chain read failed; using the stored value', { jobId: job.jobId, msg: e.message });
+    return stored;
+  }
+}
+
+// jobId -> { at, pool }: the detail page of a narrowed bounty reads the registry at most once a minute.
+const narrowedPoolCache = new Map();
+const NARROWED_POOL_TTL_MS = 60_000;
+const NARROWED_POOL_WAIT_MS = 3000;
+
+/** The live pool of a bounty with excluded classes (poolSummary), or null (not narrowed, or unreadable in time). */
+async function narrowedPoolOf(job) {
+  if (!Array.isArray(job.excludedClasses) || job.excludedClasses.length === 0) return null;
+  if (!isVerdiktaServiceAvailable()) return null;
+  const key = `${job.contractAddress || ''}:${job.jobId}`;
+  const hit = narrowedPoolCache.get(key);
+  if (hit && Date.now() - hit.at < NARROWED_POOL_TTL_MS) return hit.pool;
+  try {
+    const result = await withTimeout(
+      getVerdiktaService().getClassOracleEligibility(Number(job.classId ?? 128), jobOracleSettings(job),
+        { jury: jobDecisionSettings(job).jury, excludedClasses: job.excludedClasses, creator: job.creator || null }),
+      NARROWED_POOL_WAIT_MS, 'narrowed pool read');
+    const pool = poolSummary(result);
+    if (narrowedPoolCache.size > 500) narrowedPoolCache.clear();
+    narrowedPoolCache.set(key, { at: Date.now(), pool });
+    return pool;
+  } catch (e) {
+    logger.warn('[jobs/details] narrowed pool read failed', { jobId: job.jobId, msg: e.message });
+    return null;
+  }
+}
 
 /* ==============
    LIST JOBS
@@ -3238,6 +3780,7 @@ router.get('/', async (req, res) => {
         submissionCount: job.submissionCount,
         submissionOpenTime: job.submissionOpenTime,
         submissionCloseTime: job.submissionCloseTime,
+        submissionCloseTimeIso: isoFromUnix(job.submissionCloseTime),   // as POST /jobs/create answers it
         hoursLeft, // Computed field for agent convenience
         createdAt: job.createdAt,
         creator: job.creator, // Bounty creator address
@@ -3247,6 +3790,12 @@ router.get('/', async (req, res) => {
         creatorAssessmentWindowSize: job.creatorAssessmentWindowSize || 0,
         creatorDeterminationPayment: job.creatorDeterminationPayment || null,
         arbiterDeterminationPayment: job.arbiterDeterminationPayment || null,
+        // An open bounty with a creator approval window: the escrow does not protect the hunter
+        // (shared/creatorTrust.js). The details response carries the full notices; here the flags
+        // and codes: creatorTrustRequired, bondWei, bondForfeitToCreator, excludedClasses,
+        // juryNarrowed, juryNeedsEveryCommit, juryPresets, termsSource, noticeCodes
+        // (utils/hunterNotices.js jobTermsFields).
+        ...jobTermsFields(job),
         contractAddress: job.contractAddress, // Include for debugging
         // On-chain confirmation flags — needed by client to render the
         // "Pending on-chain" badge. `syncedFromBlockchain` is set by the
@@ -3265,6 +3814,8 @@ router.get('/', async (req, res) => {
 
     return res.json({
       success: true,
+      untrustedContent: untrustedContent(['jobs[].title', 'jobs[].description', 'jobs[].workProductType', 'jobs[].validationStatus',
+        'jobs[].submissions[].narrative', 'jobs[].submissions[].files', 'jobs[].submissions[].hunterCid']),
       jobs: jobSummaries,
       total: allJobs.length,
       limit: limitNum,
@@ -3308,6 +3859,9 @@ router.get('/', async (req, res) => {
  * - EVALUATED_FAILED: Evaluation complete, failed threshold
  * - WINNER: Passed threshold and received payout
  * - TIMED_OUT: Oracle timeout, no evaluation result
+ * - NO_RESULT: the round produced no result (failed or cancelled), or its re-run window expired (v2)
+ * - EVALUATED_SOFT_FAIL: some arbiters passed it but fewer than the bounty's quota; a re-run may follow (v2)
+ * - AWAITING_RERUN: in its 2-hour re-run window; the hunter or bond funder may start another round (v2)
  *
  * Note: PREPARED submissions (not yet started on-chain) are excluded.
  */
@@ -3335,8 +3889,16 @@ router.get('/:jobId/submissions', async (req, res) => {
         return 'WINNER';
       }
 
-      // Check for timeout (Failed with zero scores and no justification)
+      // v2 (item 12): awaiting a re-run, or evaluated but not yet finalized as a soft fail / no result
+      if (status === 'awaiting_rerun' || onChainStatus === 'awaitingrerun') return 'AWAITING_RERUN';
+      if (status === 'soft_fail_pending_finalization') return 'EVALUATED_SOFT_FAIL';
+      if (status === 'no_result_pending_close') return 'NO_RESULT';
+
+      // Failed: the escrow's marker says why (v2); older records fall back to zero scores and no justification
       if (status === 'failed' || status === 'rejected') {
+        // WORK_UNAVAILABLE: half of the jury could not fetch the hunter's work (a decline quorum); final
+        if (sub.failureReason === 'NO_RESULT' || sub.failureReason === 'RERUN_EXPIRED' || sub.failureReason === 'WORK_UNAVAILABLE') return 'NO_RESULT';
+        if (sub.failureReason === 'ORACLE_TIMEOUT') return 'TIMED_OUT';
         const hasZeroScores = (sub.acceptance === 0 || sub.acceptance == null) &&
                              (sub.rejection === 0 || sub.rejection == null);
         const hasNoJustification = !sub.justificationCids || sub.justificationCids === '';
@@ -3398,7 +3960,7 @@ router.get('/:jobId/submissions', async (req, res) => {
         // to 0 on-chain, which is misleading (looks like 0% instead of "not yet scored")
         const rawAcceptance = sub.acceptance ?? sub.score ?? null;
         const rawRejection = sub.rejection ?? null;
-        const suppressScore = mappedStatus === 'PENDING_EVALUATION' || mappedStatus === 'TIMED_OUT' || mappedStatus === 'PENDING_CREATOR_APPROVAL';
+        const suppressScore = mappedStatus === 'PENDING_EVALUATION' || mappedStatus === 'TIMED_OUT' || mappedStatus === 'NO_RESULT' || mappedStatus === 'PENDING_CREATOR_APPROVAL';
         const score = suppressScore ? null : rawAcceptance;
         const rejection = suppressScore ? null : rawRejection;
 
@@ -3430,6 +3992,11 @@ router.get('/:jobId/submissions', async (req, res) => {
           creatorWindowEnd: sub.creatorWindowEnd || null,
           creatorWindowSecondsRemaining: (mappedStatus === 'PENDING_CREATOR_APPROVAL' && sub.creatorWindowEnd)
             ? Math.max(0, sub.creatorWindowEnd - Math.floor(Date.now() / 1000))
+            : null,
+          // AWAITING_RERUN is not "a re-run in progress": nothing re-runs by itself. Say who must
+          // do what by when (utils/rerunNotice.js); null in every other status.
+          rerun: mappedStatus === 'AWAITING_RERUN'
+            ? rerunNotice({ jobId: job.jobId, submissionId: sub.submissionId, rerunDeadline: sub.rerunDeadline })
             : null
         };
       })
@@ -3437,6 +4004,8 @@ router.get('/:jobId/submissions', async (req, res) => {
 
     return res.json({
       success: true,
+      // hunter-chosen strings (the CIDs name content hunters and jurors wrote)
+      untrustedContent: untrustedContent(['submissions[].hunterCid', 'submissions[].justificationCids']),
       jobId: job.jobId,
       threshold,
       submissions,
@@ -3517,10 +4086,20 @@ router.get('/:jobId/evaluation-package', async (req, res) => {
     }
 
     // Fetch and parse the evaluation ZIP archive
+    // A package refused a short while ago (safeZip.js) is not fetched and read again.
+    const refusedPackage = (err) => res.status(422).json({
+      success: false,
+      error: 'Evaluation package is not a valid package',
+      code: 'INVALID_PACKAGE',
+      details: err.message,
+      evaluationCid: job.evaluationCid
+    });
+    if (knownBadZip(job.evaluationCid)) return refusedPackage(knownBadZip(job.evaluationCid));
+
     let archiveBuffer;
     try {
       archiveBuffer = await withTimeout(
-        ipfsClient.fetchFromIPFS(job.evaluationCid),
+        ipfsClient.fetchFromIPFS(job.evaluationCid, { maxBytes: EVALUATION_PACKAGE_MAX_BYTES }),
         PIN_TIMEOUT_MS * 2,
         'IPFS evaluation package fetch'
       );
@@ -3534,7 +4113,12 @@ router.get('/:jobId/evaluation-package', async (req, res) => {
       });
     }
 
-    const zip = new AdmZip(archiveBuffer);
+    let zip;
+    try {
+      zip = openZip(archiveBuffer, { cid: job.evaluationCid });
+    } catch (err) {
+      return refusedPackage(err);
+    }
     const entries = zip.getEntries();
 
     // Extract manifest.json
@@ -3543,7 +4127,7 @@ router.get('/:jobId/evaluation-package', async (req, res) => {
       e.entryName === 'manifest.json' || e.entryName.endsWith('/manifest.json')
     );
     if (manifestEntry) {
-      manifest = JSON.parse(zip.readAsText(manifestEntry));
+      manifest = JSON.parse(readEntryText(manifestEntry));
     }
 
     // Extract primary_query.json
@@ -3552,7 +4136,7 @@ router.get('/:jobId/evaluation-package', async (req, res) => {
       e.entryName === 'primary_query.json' || e.entryName.endsWith('/primary_query.json')
     );
     if (queryEntry) {
-      primaryQuery = JSON.parse(zip.readAsText(queryEntry));
+      primaryQuery = JSON.parse(readEntryText(queryEntry));
     }
 
     // Fetch the grading rubric from IPFS if referenced
@@ -3589,6 +4173,8 @@ router.get('/:jobId/evaluation-package', async (req, res) => {
 
     return res.json({
       success: true,
+      // everything in the package is the bounty creator's text
+      untrustedContent: untrustedContent(['manifest', 'primaryQuery', 'rubric', 'juryConfig', 'meta.title', 'meta.workProductType']),
       evaluationCid: job.evaluationCid,
       manifest,
       primaryQuery,
@@ -3649,13 +4235,22 @@ router.get('/:jobId/task-spec', async (req, res) => {
 
     let taskSpec = null;
     try {
-      const archiveBuffer = await ipfsClient.fetchFromIPFS(job.evaluationCid);
-      const zip = new AdmZip(archiveBuffer);
+      // A package refused a short while ago (safeZip.js) has no task spec to show; it is not
+      // fetched and read again.
+      if (knownBadZip(job.evaluationCid)) return res.json({ success: true, taskSpec: null, invalidPackage: true });
+      const archiveBuffer = await ipfsClient.fetchFromIPFS(job.evaluationCid, { maxBytes: EVALUATION_PACKAGE_MAX_BYTES });
+      let zip;
+      try {
+        zip = openZip(archiveBuffer, { cid: job.evaluationCid });
+      } catch (err) {
+        if (err instanceof InvalidZipError) return res.json({ success: true, taskSpec: null, invalidPackage: true });
+        throw err;
+      }
       const primaryEntry = zip.getEntries().find(e =>
         e.entryName === 'primary_query.json' || e.entryName.endsWith('/primary_query.json')
       );
       if (primaryEntry) {
-        const primary = JSON.parse(zip.readAsText(primaryEntry));
+        const primary = JSON.parse(readEntryText(primaryEntry));
         // Same reader as the chain sync, so the expanded text and a synced
         // job's description agree.
         taskSpec = extractTaskDescription(primary?.query);
@@ -3735,9 +4330,11 @@ async function loadJobRubric(job, ipfsClient) {
   // graded criteria don't match the task.
   if (!cacheHit && job.evaluationCid) {
     try {
-      const archiveBuffer = await ipfsClient.fetchFromIPFS(job.evaluationCid);
-      const AdmZip = require('adm-zip');
-      const zip = new AdmZip(archiveBuffer);
+      // Throws (and is caught below as "no rubric") for a package refused a short while ago, so an
+      // anonymous GET of this job does not fetch and read the same bad package on every request.
+      assertNotKnownBadZip(job.evaluationCid);
+      const archiveBuffer = await ipfsClient.fetchFromIPFS(job.evaluationCid, { maxBytes: EVALUATION_PACKAGE_MAX_BYTES });
+      const zip = openZip(archiveBuffer, { cid: job.evaluationCid });
       const entries = zip.getEntries();
 
       // Look for manifest.json first (new Verdikta format)
@@ -3746,7 +4343,7 @@ async function loadJobRubric(job, ipfsClient) {
       );
 
       if (manifestEntry) {
-        const manifestText = zip.readAsText(manifestEntry);
+        const manifestText = readEntryText(manifestEntry);
         const manifest = JSON.parse(manifestText);
 
         // Extract jury nodes from manifest.juryParameters.AI_NODES
@@ -3783,7 +4380,7 @@ async function loadJobRubric(job, ipfsClient) {
           e.entryName === 'rubric.json' || e.entryName.endsWith('/rubric.json')
         );
         if (rubricEntry) {
-          const rubricText = zip.readAsText(rubricEntry);
+          const rubricText = readEntryText(rubricEntry);
           rubricContent = JSON.parse(rubricText);
           fromPackage = true;
 
@@ -3864,11 +4461,12 @@ router.get('/:jobId', async (req, res) => {
     // backstop for the window between creation and that sweep.
     const GHOST_GRACE_SECS = 3600;
     const nowSec = Math.floor(Date.now() / 1000);
-    const isUnconfirmedGhost =
-      !job.onChain &&
-      !job.syncedFromBlockchain &&
-      job.status !== 'ORPHANED' &&
-      (nowSec - (job.createdAt || 0)) > GHOST_GRACE_SECS;
+    // An anonymous read gets no grace at all (sec4-outside): anyone with a free key can create a job
+    // that never goes on chain, with any title, amount and creator address, and jurors and link
+    // holders read this path to verify a bounty. Only its creator's tools (keyed) see it pending.
+    const unconfirmed = !job.onChain && !job.syncedFromBlockchain && job.status !== 'ORPHANED';
+    const isUnconfirmedGhost = unconfirmed &&
+      (req.clientType === 'public' || (nowSec - (job.createdAt || 0)) > GHOST_GRACE_SECS);
     if (isUnconfirmedGhost) {
       logger.warn('[jobs/details] ghost job served as 404', {
         jobId: job.jobId, ageSec: nowSec - (job.createdAt || 0)
@@ -3876,7 +4474,9 @@ router.get('/:jobId', async (req, res) => {
       return res.status(404).json({
         success: false,
         error: 'Bounty not found',
-        details: `Job ${jobId} was never confirmed on-chain and has exceeded the 1h grace window.`
+        details: req.clientType === 'public'
+          ? `Job ${jobId} is not confirmed on-chain.`
+          : `Job ${jobId} was never confirmed on-chain and has exceeded the 1h grace window.`
       });
     }
 
@@ -3990,7 +4590,11 @@ router.get('/:jobId', async (req, res) => {
     // Strip internal sync bookkeeping fields before sending to client.
     // Keep `syncedFromBlockchain` — the UI needs it to render the
     // "Pending on-chain" badge on bounties that haven't been confirmed yet.
-    const { lastSyncedAt: _lsa, _chainFieldsHealed: _cfh, _metadataHealDone: _mhd, _metadataHealAttempts: _mha, _metadataHealNextAt: _mhn, ...jobForClient } = job;
+    const { lastSyncedAt: _lsa, _chainFieldsHealed: _cfh, _metadataHealDone: _mhd, _metadataHealAttempts: _mha, _metadataHealNextAt: _mhn,
+      _chainTerms: _ct, _chainTermsAttempts: _cta, _weiBackfillAttempted: _wba, ...jobForClient } = job;
+    // The pool left after the creator's excluded classes, for the notice (a registry read, cached;
+    // null when it cannot be read in time: the notice then states the exclusion without the counts).
+    const narrowedPool = await narrowedPoolOf(job);
     if (req.clientType === 'public') {
       delete jobForClient.createdByClientType;
       delete jobForClient.createdByClientId;
@@ -4006,8 +4610,19 @@ router.get('/:jobId', async (req, res) => {
     const jobIdVal = job.jobId;
     return res.json({
       success: true,
+      untrustedContent: untrustedContent(['job.title', 'job.description', 'job.workProductType', 'job.rubricContent',
+        'job.submissions[].narrative', 'job.submissions[].files', 'job.validationStatus']),
       job: {
         ...jobForClient,
+        submissionCloseTimeIso: isoFromUnix(job.submissionCloseTime),   // as POST /jobs/create answers it
+        // What a hunter should know about the terms, each null when it does not apply
+        // (utils/hunterNotices.js): creatorTrustRequired + trustNotice (open + creator window),
+        // bondNotice (a forfeited bond goes to the creator), excludedClasses + juryNarrowedNotice
+        // (the creator narrowed the jury pool), juryNotice (M = K), juryPresetNotice (no size
+        // class), termsSource / termsNotice (not read from the chain yet), and all of them in
+        // reading order in `notices`.
+        ...jobTermsFields(job, { full: true, pool: narrowedPool }),
+        ...(narrowedPool ? { juryPool: narrowedPool } : {}),
         rubricContent: rubricContent || null,
         juryNodes: extractedJuryNodes.length > 0 ? extractedJuryNodes : (job.juryNodes || [])
       },
@@ -4132,7 +4747,10 @@ const oracleSettingsWithEth = (o) => (o ? {
   alpha: o.alpha,
   estimatedBaseCost: o.estimatedBaseCost,
   estimatedBaseCostEth: ethers.formatEther(o.estimatedBaseCost),
-  maxFeeBasedScaling: o.maxFeeBasedScaling
+  maxFeeBasedScaling: o.maxFeeBasedScaling,
+  minOracleFee: o.minOracleFee ?? '0',
+  minOracleFeeEth: ethers.formatEther(o.minOracleFee ?? '0'),
+  withBeacons: Boolean(o.withBeacons)
 } : null);
 
 router.get('/:jobId/onchain-status', async (req, res) => {
@@ -4205,13 +4823,13 @@ async function readOnchainStatus(bountyId) {
     // Agent conveniences read straight from the contract's own views, in
     // parallel. Each is best-effort: a failed read is null, not a failed response.
     const c = contractService.contract;
-    const [[requiredPrepay, prepareCutoff], effectiveOracleSettings] = await Promise.all([
+    const [[requiredPrepay, prepareCutoff, startValue], effectiveOracleSettings, excludedClasses] = await Promise.all([
       (async () => {
         try {
-          return (await Promise.all([c.requiredPrepay(bountyId), c.prepareCutoff(bountyId)])).map(v => v.toString());
+          return (await Promise.all([c.requiredPrepay(bountyId), c.prepareCutoff(bountyId), c.startValue(bountyId)])).map(v => v.toString());
         } catch (e) {
-          logger.warn('[jobs/onchain-status] requiredPrepay/prepareCutoff read failed', { bountyId, msg: e.message });
-          return [null, null];
+          logger.warn('[jobs/onchain-status] requiredPrepay/prepareCutoff/startValue read failed', { bountyId, msg: e.message });
+          return [null, null, null];
         }
       })(),
       (async () => {
@@ -4221,13 +4839,38 @@ async function readOnchainStatus(bountyId) {
           logger.warn('[jobs/onchain-status] effectiveOracleParams read failed', { bountyId, msg: e.message });
           return null;
         }
+      })(),
+      (async () => {
+        try {
+          return await contractService.getExcludedClasses(bountyId);
+        } catch (e) {
+          logger.warn('[jobs/onchain-status] excludedClasses read failed', { bountyId, msg: e.message });
+          return null;
+        }
       })()
     ]);
+    // The terms notices, from this chain read alone (utils/hunterNotices.js).
+    const chainTerms = jobTermsFields({
+      onChain: true, _chainTerms: 2, classId: b.classId, targetHunter: b.targetHunter,
+      creatorAssessmentWindowSize: b.creatorAssessmentWindowSize,
+      decisionSettings: b.decisionSettings && b.decisionSettings.jury
+        ? { ...b.decisionSettings, bond: b.decisionSettings.bondWei } : null,
+      ...(excludedClasses ? { excludedClasses } : {})
+    }, { full: true });
 
     return { status: 200, body: {
       success: true,
       bountyId,
-      requiredPrepay,                            // wei to attach at startPreparedSubmission RIGHT NOW (null if unreadable)
+      requiredPrepay,                            // wei: one round's prepay RIGHT NOW (attach to rerunSubmission; null if unreadable)
+      startValue,                                // wei to attach at startPreparedSubmission RIGHT NOW: prepay + bond
+      decisionSettings: b.decisionSettings,      // v2: jury, quota (Q), forfeitLine (R), bondWei
+      excludedClasses,                           // classes the bounty's juries leave out (createBountyExcluding); [] = none, null = unreadable
+      juryNarrowed: chainTerms.juryNarrowed,
+      juryNeedsEveryCommit: chainTerms.juryNeedsEveryCommit,   // M == K: one missing commit fails a round
+      juryPresets: chainTerms.juryPresets,       // size classes with exactly this jury and decision rule ([] = none)
+      creatorTrustRequired: chainTerms.creatorTrustRequired,
+      noticeCodes: chainTerms.noticeCodes,
+      notices: chainTerms.notices,               // [{ code, label, text }] for a hunter, from these chain values
       prepareCutoff,                             // last unix second at which prepareSubmission can succeed (0 if not Open)
       status: eff,                               // OPEN | EXPIRED | AWARDED | CLOSED
       rawStatus,                                 // 0=Open, 1=Awarded, 2=Closed (enum)
@@ -4428,6 +5071,7 @@ router.get('/:jobId/rubric', async (req, res) => {
     // Return rubric with useful job context
     return res.json({
       success: true,
+      untrustedContent: untrustedContent(['rubric', 'meta.title', 'meta.description', 'meta.workProductType']),
       rubric: rubricContent,
       meta: {
         jobId: job.jobId,
@@ -4591,6 +5235,23 @@ async function pinnedArchiveSize(archivePath) {
   } catch {
     return 0;
   }
+}
+
+/**
+ * The error body for a built submission archive larger than the arbiters download
+ * (archiveShapeValidator.MAX_ARCHIVE_BYTES), or null. Such an archive fails every honest
+ * arbiter's fetch: no commit, so the submission is never evaluated, and honest jurors are
+ * charged the no-commit penalty whenever another slot commits. Refused before pinning.
+ */
+function oversizedArchiveError(archiveSize) {
+  const max = archiveShapeValidator.MAX_ARCHIVE_BYTES;
+  if (archiveSize <= max) return null;
+  return {
+    code: ErrorCodes.PAYLOAD_TOO_LARGE,
+    message: 'Submission archive is larger than arbiters download',
+    details: `The work product archive is ${archiveSize} bytes; arbiters download at most ${max} bytes of a submission and could not evaluate it.`,
+    fix: `Keep the files under ${Math.floor(max / (1024 * 1024))} MiB in total (they are zipped as sent). Use POST /api/jobs/:id/submit/dry-run to pre-check.`
+  };
 }
 
 
@@ -4914,8 +5575,8 @@ router.post('/:jobId/submit/dry-run', async (req, res) => {
       response.nextStep = `Ready to submit. Use POST /api/jobs/${job.jobId}/submit with the same files, or POST /api/jobs/${job.jobId}/submit/bundle for pre-encoded transactions.`;
       response.estimatedCost = {
         gasEth: '~0.005 (gas for the on-chain transactions)',
-        oraclePrepayEth: '~0.00024 worst case (ethMaxBudget, attached as msg.value on start; usually spent in full on the arbiters; any unspent part is refunded after evaluation — actual amount depends on the bounty oracle fee setting)',
-        note: `ETH-funded — there is no LINK. Use GET /api/jobs/${job.jobId}/estimate-fee for a jury-config-specific prepay estimate.`
+        oraclePrepayEth: 'requiredPrepay(bountyId), attached with the hunter bond as msg.value on start (startValue); the unspent part of the prepay is refunded when the round resolves, and the bond comes back unless a hard fail forfeits it — both depend on the bounty\'s settings',
+        note: `ETH-funded — there is no LINK. GET /api/jobs/${job.jobId}/onchain-status returns requiredPrepay and startValue live; GET /api/jobs/${job.jobId}/estimate-fee breaks the prepay down.`
       };
     } else {
       response.nextStep = 'Fix the errors above and try dry-run again';
@@ -4960,7 +5621,7 @@ router.post('/:jobId/submit/dry-run', async (req, res) => {
   }
 });
 
-router.post('/:jobId/submit', async (req, res) => {
+router.post('/:jobId/submit', limitPins, async (req, res) => {
   let uploadedFiles = [];
   try {
     await new Promise((resolve, reject) => upload(req, res, (err) => err ? reject(err) : resolve()));
@@ -5006,6 +5667,7 @@ router.post('/:jobId/submit', async (req, res) => {
 
     const job = await jobStorage.getJob(jobId);
     if (rejectIfNotOnChain(res, job, jobId)) return;
+    if (await rejectIfJuryUnrunnable(res, job, jobId)) return;
     if (job.status !== 'OPEN') {
       const codeMap = { EXPIRED: ErrorCodes.BOUNTY_EXPIRED, AWARDED: ErrorCodes.BOUNTY_CLOSED, CLOSED: ErrorCodes.BOUNTY_CLOSED };
       return sendError(res, 400, {
@@ -5086,6 +5748,11 @@ router.post('/:jobId/submit', async (req, res) => {
     // empty/corrupt archive without the latency/false-negatives of a post-pin gateway
     // readback. CID is content-addressed, so non-empty archive ⟹ non-empty pinned content.
     const archiveSize = await pinnedArchiveSize(hunterArchive.archivePath);
+    const tooLarge = oversizedArchiveError(archiveSize);
+    if (tooLarge) {
+      await fs.unlink(hunterArchive.archivePath).catch(() => {});
+      return sendError(res, 413, tooLarge);
+    }
 
     const ipfsClient = req.app.locals.ipfsClient;
     let hunterCid;
@@ -5301,6 +5968,17 @@ router.post('/:jobId/submissions/confirm', async (req, res) => {
       if (chainOnChainStatus) {
         submission.onChainStatus = chainOnChainStatus;
       }
+      // Security: who submitted what is the CHAIN's record. Anyone can call /confirm first for
+      // someone else's prepared submission, and the first record wins (the sync only fills a
+      // missing hunterCid), so a body hunter/hunterCid used to replace the real work on the
+      // page the creator reviews before approving.
+      if (chainSub.hunter && !/^0x0{40}$/i.test(String(chainSub.hunter))) submission.hunter = String(chainSub.hunter);
+      if (chainSub.hunterCid) submission.hunterCid = String(chainSub.hunterCid);
+      if (String(hunter).toLowerCase() !== String(submission.hunter).toLowerCase() || hunterCid !== submission.hunterCid) {
+        logger.warn('[submissions/confirm] body hunter/hunterCid differ from the chain; using the chain', { jobId, submissionId });
+        submission.files = [];
+        submission.fileCount = 0;
+      }
       submission.creatorWindowEnd = Number(chainSub.creatorWindowEnd) || null;
       submission.ethMaxBudget = chainSub.ethMaxBudget?.toString() || submission.ethMaxBudget;
       submission.submittedAt = Number(chainSub.submittedAt) || submission.submittedAt;
@@ -5337,12 +6015,24 @@ router.post('/:jobId/submissions/confirm', async (req, res) => {
           fix: 'Re-parse the SubmissionPrepared event from your prepareSubmission tx receipt and use its submissionId (submissions are 0-indexed per bounty), not the bountyId.'
         });
       }
-      logger.warn('[submissions/confirm] chain read failed, keeping skeleton (sync will heal later)', {
+      // Nothing from the body is stored unverified: the record would never be corrected.
+      logger.warn('[submissions/confirm] chain read failed; asking the caller to retry', {
         jobId, submissionId, error: chainErr.message
+      });
+      return sendError(res, 503, {
+        code: ErrorCodes.INTERNAL_ERROR,
+        message: 'Could not read the submission on chain right now',
+        details: 'The submission is recorded from its on-chain record; the read failed. Nothing was changed.',
+        fix: 'Retry in a few seconds with the same body (the sync also records it on its own).',
       });
     }
 
-    submission.archiveShape = await archiveShapePromise;
+    // The shape check ran on the body CID; re-run it if the chain names another.
+    const shapePromise = submission.hunterCid === hunterCid ? archiveShapePromise
+      : archiveShapeValidator.fetchAndValidateArchiveShape(submission.hunterCid, { totalTimeoutMs: CONFIRM_SHAPE_CHECK_BUDGET_MS })
+        .then(archiveShapeValidator.archiveShapeLabel).catch(() => 'unknown');
+
+    submission.archiveShape = await shapePromise;
     if (submission.archiveShape.startsWith('malformed')) {
       logger.warn('[submissions/confirm] hunter archive failed shape check', {
         jobId, submissionId, hunterCid, archiveShape: submission.archiveShape
@@ -5403,6 +6093,7 @@ router.post('/:jobId/submissions/confirm', async (req, res) => {
 const BUNDLE_ESCROW_ABI = [
   "function prepareSubmission(uint256 bountyId, string evaluationCid, string hunterCid) returns (uint256 submissionId, address evalWallet, uint256 ethMaxBudget)",
   "function startPreparedSubmission(uint256 bountyId, uint256 submissionId) payable",
+  "function submitAndStart(uint256 bountyId, string evaluationCid, string hunterCid) payable returns (uint256 submissionId)",
   "function finalizeSubmission(uint256 bountyId, uint256 submissionId)",
   "function creatorApproveSubmission(uint256 bountyId, uint256 submissionId)",
   SUBMISSION_PREPARED_ABI
@@ -5432,7 +6123,7 @@ const bundleEscrowIface = new ethers.Interface(BUNDLE_ESCROW_ABI);
  * After broadcasting step 1, call POST /submit/bundle/complete with the txHash
  * to get exact calldata for the remaining steps (start funded with ETH, then finalize).
  */
-router.post('/:jobId/submit/bundle', async (req, res) => {
+router.post('/:jobId/submit/bundle', limitPins, async (req, res) => {
   let uploadedFiles = [];
   try {
     // Support both JSON and multipart
@@ -5467,6 +6158,7 @@ router.post('/:jobId/submit/bundle', async (req, res) => {
 
     const job = await jobStorage.getJob(jobId);
     if (rejectIfNotOnChain(res, job, jobId)) return;
+    if (await rejectIfJuryUnrunnable(res, job, jobId)) return;
     if (job.status !== 'OPEN') {
       const codeMap = { EXPIRED: ErrorCodes.BOUNTY_EXPIRED, AWARDED: ErrorCodes.BOUNTY_CLOSED, CLOSED: ErrorCodes.BOUNTY_CLOSED };
       return sendError(res, 400, {
@@ -5552,6 +6244,11 @@ router.post('/:jobId/submit/bundle', async (req, res) => {
       // gateway-readback latency/false-negatives. CID is content-addressed, so a non-empty
       // archive ⟹ non-empty pinned content.
       const archiveSize = await pinnedArchiveSize(hunterArchive.archivePath);
+      const tooLarge = oversizedArchiveError(archiveSize);
+      if (tooLarge) {
+        await fs.unlink(hunterArchive.archivePath).catch(() => {});
+        return sendError(res, 413, tooLarge);
+      }
       const ipfsClient = req.app.locals.ipfsClient;
       try {
         hunterCid = await ipfsClient.uploadToIPFS(hunterArchive.archivePath);
@@ -5600,10 +6297,85 @@ router.post('/:jobId/submit/bundle', async (req, res) => {
     const bountyIdNum   = parseInt(jobId);
 
     // The bounty's creator-chosen oracle settings size the prepay:
-    // ethMaxBudget = aggregator.maxTotalFee(oracle.maxOracleFee), identical for every
+    // ethMaxBudget = aggregator.maxTotalFee(oracle fees, beacons, the bounty's jury K and P), identical for every
     // submission to this bounty.
     const bountyOracle = jobOracleSettings(job);
     const maxOracleFeeWei = BigInt(bountyOracle.maxOracleFee);
+
+    // No creator window: one payable call records the submission and starts its round.
+    let oneCall;
+    try {
+      oneCall = await oneCallSubmission(job, bountyIdNum, hunterCid, hunterAddress);
+    } catch (svErr) {
+      return res.status(503).json({ success: false, error: svErr.message, code: svErr.code || 'START_VALUE_UNREADABLE', details: svErr.details });
+    }
+    if (oneCall) {
+      return res.json({
+        success: true,
+        hunterCid,
+        hunterCidVerified,
+        archiveShape: archiveGate.archiveShape,
+        ...(archiveGate.warnings.length ? { warnings: archiveGate.warnings } : {}),
+        ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
+        oracleSettings: bountyOracle,
+        ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are not arguments of the call; the bounty creator set the oracle settings at createBounty. They were not forwarded.' } : {}),
+        transactions: [
+          {
+            step: 1,
+            name: 'submitAndStart',
+            description: 'Records the submission and starts its oracle round in one payable transaction. The value is the live startValue(bountyId): the round\'s prepay (the unspent part is refunded when the round resolves) plus the hunter bond. Parse SubmissionPrepared from the receipt for submissionId and evalWallet.',
+            to: escrowAddress,
+            data: oneCall.data,
+            value: oneCall.value,
+            chainId,
+            gasLimit: Number(oneCall.gas.gasLimit)
+          }
+        ],
+        gasEstimate: { source: oneCall.gas.source, estimatedGas: oneCall.gas.estimatedGas, ...(oneCall.gas.reason ? { reason: oneCall.gas.reason } : {}) },
+        roundSteps: {
+          description: 'After step 1 the round must be drawn (drawJury, from two blocks on; twice for a beacon bounty) and later promoted. Anyone may send each step and the server\'s keeper usually does; POST /api/jobs/:id/submissions/:submissionId/round-step returns the one that succeeds now.',
+          endpoint: `POST /api/jobs/${jobId}/submissions/{SUBMISSION_ID}/round-step`
+        },
+        postEvaluation: {
+          step: 2,
+          name: 'finalizeSubmission',
+          description: 'Call after oracle completes to claim reward (if passed) or close submission (if failed). Replace {SUBMISSION_ID}.',
+          to: escrowAddress,
+          data: null,
+          dataTemplate: 'finalizeSubmission({BOUNTY_ID}, {SUBMISSION_ID})',
+          value: '0',
+          chainId,
+          gasLimit: Number(RESOLVE_GAS_LIMIT_FALLBACK),
+          note: 'Only call after GET /api/jobs/:id/submissions/:submissionId/diagnose shows the round has a result. A pass is paid and returns the bond; a soft fail lets you re-run (POST .../rerun, within 2 hours; keeps your place and bond); a hard fail forfeits the bond to the creator.'
+        },
+        contracts: { escrow: escrowAddress },
+        requirements: {
+          ethForGas: '~0.005 ETH (estimate)',
+          ethForOracle: 'step 1 carries startValue(bountyId) as msg.value: the round\'s prepay, of which the unspent part is refunded when the round resolves, plus the hunter bond, returned unless a hard fail forfeits it'
+        },
+        event: submissionPreparedEvent,
+        abis: {
+          SubmissionPrepared: SUBMISSION_PREPARED_ABI,
+          submitAndStart: SUBMIT_AND_START_SIG,
+          finalizeSubmission: 'function finalizeSubmission(uint256 bountyId, uint256 submissionId)',
+          drawJury: 'function drawJury(uint256 bountyId, uint256 submissionId)',
+          closeFailedRound: 'function closeFailedRound(uint256 bountyId, uint256 submissionId)',
+          rerunSubmission: 'function rerunSubmission(uint256 bountyId, uint256 submissionId) payable',
+          expireRerun: 'function expireRerun(uint256 bountyId, uint256 submissionId)'
+        },
+        nextStep: `POST /api/jobs/${jobId}/submit/bundle/complete with { "txHash": "0x..." } after broadcasting step 1 (it returns the submissionId and the exact finalize calldata)`,
+        tips: [
+          'This bounty has no creator window: ONE transaction (submitAndStart) submits and starts. prepareSubmission reverts on it and there is no separate start step.',
+          'Send transaction.value exactly as given: the call reverts "wrong eth amount" otherwise. It is read live; if the transaction reverts on the amount, request the bundle again.',
+          'A submission\'s index is its place in the payout order, and it is taken only by this paid call: nobody can reserve an earlier place without starting a round.',
+          `Confirm the submission with POST /api/jobs/${jobId}/submissions/confirm after step 1`,
+          `Poll GET /api/jobs/${jobId}/submissions until evaluation completes, then execute step 2`,
+          'Step 2 (finalizeSubmission) is REQUIRED — oracle completion does NOT trigger payment automatically',
+          'There is NO LINK approval step.'
+        ]
+      });
+    }
 
     // Step 1: prepareSubmission calldata (3 args — the contract reads the bounty's
     // oracle settings itself and forwards an empty addendum).
@@ -5619,6 +6391,10 @@ router.post('/:jobId/submit/bundle', async (req, res) => {
       hunterCidVerified,
       archiveShape: archiveGate.archiveShape,
       ...(archiveGate.warnings.length ? { warnings: archiveGate.warnings } : {}),
+      // open + creator window: the hunter is trusting the creator (shared/creatorTrust.js)
+      ...(requiresCreatorTrust(job) ? { trustNotice: creatorTrustNotice(job) } : {}),
+      ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
       oracleSettings: bountyOracle,
       ...(ignoredFields.length ? { ignoredFields, ignoredFieldsNote: 'These hunter-side oracle fields are no longer part of prepareSubmission; the bounty creator set the oracle settings at createBounty. They were not forwarded.' } : {}),
       transactions: [
@@ -5635,16 +6411,20 @@ router.post('/:jobId/submit/bundle', async (req, res) => {
         {
           step: 2,
           name: 'startPreparedSubmission',
-          description: 'Triggers oracle evaluation. Replace {SUBMISSION_ID} from step 1 event, and attach {ETH_MAX_BUDGET} (from step 1 event) as the transaction value (msg.value). No LINK approval needed.',
+          description: 'Starts the oracle round. Replace {SUBMISSION_ID} from step 1 event, and attach {START_VALUE} = startValue(bountyId) (the round\'s prepay plus the hunter bond) as the transaction value (msg.value). No LINK approval needed.',
           to: escrowAddress,
           data: null,
           dataTemplate: 'startPreparedSubmission({BOUNTY_ID}, {SUBMISSION_ID})',
-          value: '{ETH_MAX_BUDGET}',
+          value: '{START_VALUE}',
           chainId,
-          gasLimit: 4000000,
-          note: 'Use POST /api/jobs/:id/submit/bundle/complete with step 1 txHash to get exact calldata + value'
+          gasLimit: Number(TX_GAS_CAP),
+          note: 'Use POST /api/jobs/:id/submit/bundle/complete with step 1 txHash to get exact calldata + value, and a gas limit estimated for this bounty (the limit here is the per-transaction cap: a start costs more the more rounds the bounty has in flight)'
         }
       ],
+      roundSteps: {
+        description: 'After step 2 the round must be drawn (drawJury, from two blocks on; twice for a beacon bounty) and later promoted. Anyone may send each step and the server\'s keeper usually does; POST /api/jobs/:id/submissions/:submissionId/round-step returns the one that succeeds now.',
+        endpoint: `POST /api/jobs/${jobId}/submissions/{SUBMISSION_ID}/round-step`
+      },
       postEvaluation: {
         step: 3,
         name: 'finalizeSubmission',
@@ -5655,14 +6435,14 @@ router.post('/:jobId/submit/bundle', async (req, res) => {
         value: '0',
         chainId,
         gasLimit: Number(RESOLVE_GAS_LIMIT_FALLBACK),
-        note: 'Only call after GET /api/jobs/:id/submissions/:submissionId shows EVALUATED_PASSED or EVALUATED_FAILED'
+        note: 'Only call after GET /api/jobs/:id/submissions/:submissionId/diagnose shows the round has a result. A pass is paid and returns the bond; a soft fail lets you re-run (POST .../rerun, within 2 hours; keeps your place and bond); a hard fail forfeits the bond to the creator.'
       },
       contracts: {
         escrow: escrowAddress
       },
       requirements: {
         ethForGas: '~0.005 ETH (estimate for both transactions)',
-        ethForOracle: `attach ethMaxBudget (from step 1 event) as msg.value on step 2 — worst case ~${ethers.formatEther(maxOracleFeeWei * 12n)} ETH; unspent ETH is refunded to the hunter when finalized`
+        ethForOracle: 'attach startValue(bountyId) as msg.value on step 2 (POST /start or /submit/bundle/complete returns it): the round\'s prepay, of which the unspent part is refunded when the round resolves, plus the hunter bond, returned unless a hard fail forfeits it'
       },
       // Canonical topic0 + ABI for the event step 1 emits — filter the receipt logs
       // on `event.topic0` and decode with `event.abi` rather than deriving either.
@@ -5672,7 +6452,10 @@ router.post('/:jobId/submit/bundle', async (req, res) => {
         prepareSubmission: 'function prepareSubmission(uint256 bountyId, string evaluationCid, string hunterCid) returns (uint256 submissionId, address evalWallet, uint256 ethMaxBudget)',
         startPreparedSubmission: 'function startPreparedSubmission(uint256 bountyId, uint256 submissionId) payable',
         finalizeSubmission: 'function finalizeSubmission(uint256 bountyId, uint256 submissionId)',
-        failTimedOutSubmission: 'function failTimedOutSubmission(uint256 bountyId, uint256 submissionId)'
+        drawJury: 'function drawJury(uint256 bountyId, uint256 submissionId)',
+        closeFailedRound: 'function closeFailedRound(uint256 bountyId, uint256 submissionId)',
+        rerunSubmission: 'function rerunSubmission(uint256 bountyId, uint256 submissionId) payable',
+        expireRerun: 'function expireRerun(uint256 bountyId, uint256 submissionId)'
       },
       nextStep: `POST /api/jobs/${jobId}/submit/bundle/complete with { "txHash": "0x..." } after broadcasting step 1`,
       tips: [
@@ -5680,18 +6463,22 @@ router.post('/:jobId/submit/bundle', async (req, res) => {
         '/submit/bundle/complete parses step 1 logs and returns exact calldata + the ETH value for steps 2 and 3',
         'PREFER the ethMaxBudget that /submit/bundle/complete returns (parsed.ethMaxBudget) — do not hand-decode the event for the budget.',
         'If you DO parse SubmissionPrepared yourself: use the full event ABI above and named access (args.ethMaxBudget). Field order is evalWallet, ethMaxBudget, then the dynamic string evaluationCid LAST; the topic0 is the keccak256 of event.signature.',
-        'The oracle settings (maxOracleFee, alpha, estimatedBaseCost, maxFeeBasedScaling) are fixed by the bounty creator — see oracleSettings above. prepareSubmission takes only (bountyId, evaluationCid, hunterCid); hunterCid must be a bare 46-100 char alphanumeric CID or it reverts "bad hunterCid". Each bounty accepts at most 128 submissions ("submission limit reached").',
+        'The oracle and decision settings (fee ceiling and floor, beacons, alpha, estimatedBaseCost, maxFeeBasedScaling; jury, pass quota Q, forfeit line R, bond) are fixed by the bounty creator — see oracleSettings above and decisionSettings on GET /api/jobs/:id. prepareSubmission takes only (bountyId, evaluationCid, hunterCid); hunterCid must be a bare 46-100 char alphanumeric CID or it reverts "bad hunterCid". Windowed bounties accept at most 128 submissions ("submission limit reached").',
         'If you can parse event logs yourself, extract evalWallet + submissionId + ethMaxBudget from SubmissionPrepared (full ABI)',
-        'Step 2 (startPreparedSubmission) is payable — attach the LIVE requiredPrepay(bountyId) as msg.value (the /start transaction.value; the prepare event ethMaxBudget is only an estimate). There is NO LINK approval step anymore.',
+        'Step 2 (startPreparedSubmission) is payable — attach the LIVE startValue(bountyId) as msg.value (the /start transaction.value): the round\'s prepay plus the hunter bond. The prepare event\'s ethMaxBudget is only the prepay estimate, without the bond. There is NO LINK approval step.',
         `Confirm submission with POST /api/jobs/${jobId}/submissions/confirm after step 1`,
         `Poll GET /api/jobs/${jobId}/submissions after step 2 until evaluation completes, then execute step 3`,
         'Step 3 (finalizeSubmission) is REQUIRED — oracle completion does NOT trigger payment automatically',
-        'If finalizeSubmission reverts with "Verdikta not ready", the oracle has not completed — wait; if it never responds, failTimedOutSubmission works once the aggregator round has settled with no result (it times out 300 s after step 2; before that it reverts "evaluation not settled"). It reverts "result available - use finalizeSubmission" if a result exists. Finalize can revert "earlier submission pending - retry after it resolves" (nextAction AWAIT_EARLIER) — that is NOT a failure. The earlier submission\'s evaluation is often already over (nextAction FINALIZE or FORCE_FAIL) and only waiting for someone to resolve it; anyone may, and it cannot change who wins. POST /finalize (and /diagnose) list them in blockedBy[], each with the transaction that resolves it: send those, then your own finalize. Check GET /api/jobs/:id/submissions/:subId/diagnose for the exact state.',
+        'If finalizeSubmission reverts with "Verdikta not ready", the round has no result yet — wait (it must be drawn and promoted; the keeper or anyone does it: POST .../round-step). If it reverts "no oracle result - use closeFailedRound", the round can get no result: closeFailedRound (POST .../close-failed; anyone) closes it and you may re-run. Finalize can revert "earlier submission pending - retry after it resolves" (nextAction AWAIT_EARLIER) — that is NOT a failure. The earlier submission is often already resolvable (nextAction FINALIZE, CLOSE_FAILED or EXPIRE_RERUN); anyone may resolve it, and it cannot change who wins. POST /finalize (and /diagnose) list them in blockedBy[], each with the transaction that resolves it: send those, then your own finalize. Check GET /api/jobs/:id/submissions/:subId/diagnose for the exact state.',
         ...(job.creatorAssessmentWindowSize > 0 ? [
           `WINDOWED BOUNTY: After step 1, the submission enters PendingCreatorApproval for ${job.creatorAssessmentWindowSize}s. The creator may approve directly. If the window expires, proceed with steps 2-3.`,
           `Poll GET /api/jobs/${jobId}/submissions/:subId/diagnose to check window status before executing step 2.`
-        ] : [])
+        ] : []),
+        ...(requiresCreatorTrust(job) ? [`REQUIRES TRUST IN THE CREATOR: ${CREATOR_TRUST.hunter}`] : [])
       ],
+      ...(requiresCreatorTrust(job) ? { trustNotice: creatorTrustNotice(job) } : {}),
+      ...(jobBondNotice(job) ? { bondNotice: jobBondNotice(job) } : {}),
+      ...jobJuryNoticeFields(job),
       ...(job.creatorAssessmentWindowSize > 0 ? {
         windowedBounty: {
           note: 'This bounty has a creator approval window. After step 1, the submission enters PendingCreatorApproval status. The creator may approve directly during the window. If the window expires without approval, proceed with steps 2-3 to start (ETH-funded) oracle evaluation.',
@@ -5752,6 +6539,7 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
 
     const job = await jobStorage.getJob(jobId);
     if (rejectIfNotOnChain(res, job, jobId)) return;
+    if (await rejectIfJuryUnrunnable(res, job, jobId)) return;
 
     // We need blockchain access to parse the receipt
     let cs;
@@ -5816,7 +6604,19 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
 
     const bountyIdNum = parseInt(jobId);
     const chainId     = config.chainId;
-    const startValue  = BigInt(ethMaxBudget).toString();
+    // v2: the start takes startValue(bountyId) — the live prepay plus the hunter bond. The event's
+    // ethMaxBudget is only the prepay at prepare time; without the bond the start would revert.
+    let startValue;
+    try {
+      startValue = (await getContractService().contract.startValue(bountyIdNum)).toString();
+    } catch (svErr) {
+      return res.status(503).json({
+        success: false,
+        error: 'Could not read startValue(bountyId) from the escrow (the prepay plus the hunter bond); retry shortly',
+        code: 'START_VALUE_UNREADABLE',
+        details: svErr.message
+      });
+    }
 
     // Encode exact calldata for steps 2 (ETH-funded start) and 3 (finalize)
     const startData = bundleEscrowIface.encodeFunctionData('startPreparedSubmission', [
@@ -5846,8 +6646,11 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
     // creator approves or the window expires. Detect that here so we don't hand back
     // step-2 start calldata that's guaranteed to revert (the reported failure mode).
     let windowHold = null;
+    let alreadyStarted = false;
     try {
       const chainSub = await cs.contract.getSubmission(bountyIdNum, submissionId);
+      // a submitAndStart receipt (bounty without a window), or a start that has since been sent
+      alreadyStarted = Number(chainSub.status) !== 5 && Number(chainSub.status) !== 0;
       if (Number(chainSub.status) === 5) {
         const windowEnd = Number(chainSub.creatorWindowEnd) || 0;
         const nowSec = Math.floor(Date.now() / 1000);
@@ -5894,7 +6697,8 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
             data: startData,
             value: startValue,
             chainId,
-            gasLimit: 4000000
+            gasLimit: Number(TX_GAS_CAP),
+            gasNote: 'The per-transaction cap: this call cannot be estimated while the creator window is open. Estimate it yourself when you send it, or ask POST /api/jobs/:id/submissions/:subId/start for a limit then.'
           }
         },
         postEvaluation: {
@@ -5917,6 +6721,41 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
       });
     }
 
+    if (alreadyStarted) {
+      return res.json({
+        success: true,
+        started: true,
+        parsed: {
+          submissionId: Number(submissionId),
+          evalWallet,
+          ethMaxBudget: ethMaxBudget.toString(),
+          ethMaxBudgetFormatted: ethers.formatEther(ethMaxBudget) + ' ETH'
+        },
+        // Nothing to start: submitAndStart did both (a bounty without a creator window), or the
+        // start has been sent already. startPreparedSubmission would revert.
+        transactions: [],
+        postEvaluation: {
+          step: 2,
+          name: 'finalizeSubmission',
+          description: `Finalize submission #${Number(submissionId)} after oracle completes`,
+          to: escrowAddress,
+          data: finalizeData,
+          value: '0',
+          chainId,
+          gasLimit: Number(RESOLVE_GAS_LIMIT_FALLBACK)
+        },
+        confirm: confirmBlock,
+        tips: [
+          `Submission #${Number(submissionId)} is already started: there is no start transaction to send.`,
+          `Register it for API tracking: POST /api/jobs/${jobId}/submissions/confirm`,
+          `Poll GET /api/jobs/${jobId}/submissions until status is EVALUATED_PASSED or EVALUATED_FAILED, then execute postEvaluation (finalize) to claim the reward or close the submission`
+        ]
+      });
+    }
+
+    // a live limit for this bounty and this sender (the prepare transaction's sender is the hunter)
+    const startGas = await startGasGuidance(startData, startValue, receipt.from);
+
     return res.json({
       success: true,
       parsed: {
@@ -5934,9 +6773,10 @@ router.post('/:jobId/submit/bundle/complete', async (req, res) => {
           data: startData,
           value: startValue,
           chainId,
-          gasLimit: 4000000
+          gasLimit: Number(startGas.gasLimit)
         }
       ],
+      gasEstimate: { source: startGas.source, estimatedGas: startGas.estimatedGas, ...(startGas.reason ? { reason: startGas.reason } : {}) },
       postEvaluation: {
         step: 3,
         name: 'finalizeSubmission',
@@ -5996,9 +6836,13 @@ router.get('/:jobId/public-submissions/sign-payload', async (req, res) => {
 
     const { buildPublicSubmissionsMessage } = require('../utils/messageAuth');
     const timestamp = new Date().toISOString();
+    // Bound to this chain and escrow: a signature for bounty N here is not one for bounty N of
+    // another deployment (utils/messageAuth.js).
     const message = buildPublicSubmissionsMessage({
       bountyId: parseInt(jobId, 10),
       publicSubmissions,
+      chainId: config.chainId,
+      escrow: config.bountyEscrowAddress,
       timestamp
     });
 
@@ -6059,6 +6903,9 @@ router.patch('/:jobId/public-submissions', async (req, res) => {
         signature,
         expectedSigner: job.creator,
         expectedBountyId: parseInt(jobId, 10),
+        // checked when the message carries them (the sign payload's does)
+        expectedChainId: config.chainId,
+        expectedEscrow: config.bountyEscrowAddress,
       });
     } catch (err) {
       logger.warn('[public-submissions] signature rejected', { jobId, msg: err.message });
@@ -6072,13 +6919,23 @@ router.patch('/:jobId/public-submissions', async (req, res) => {
     // Apply under the storage lock (re-find the job in a fresh copy) so this
     // PATCH can't be lost to a concurrent sync/mutation write.
     const updatedAt = Math.floor(Date.now() / 1000);
-    const applied = await jobStorage.withStorage((s) => {
+    // Each signed change must be newer than the last one applied. A signature stays valid for five
+    // minutes, so without this anyone who saw a "Public: true" request could replay it right after
+    // the creator revoked, and undo the revocation (sec4-outside).
+    const applied = await jobStorage.withStorage((s, ctx) => {
       const freshJob = s.jobs.find(j => j.jobId === parseInt(jobId, 10));
-      if (!freshJob) return false;
+      if (!freshJob) { ctx.skipWrite = true; return false; }
+      if (Number(freshJob.publicSubmissionsSignedAtMs) >= parsed.timestampMs) { ctx.skipWrite = true; return 'stale'; }
       freshJob.publicSubmissions = publicSubmissions;
       freshJob.publicSubmissionsUpdatedAt = updatedAt;
+      freshJob.publicSubmissionsSignedAtMs = parsed.timestampMs;
       return true;
     });
+    if (applied === 'stale') {
+      return res.status(409).json({ success: false, error: 'A newer signed change was already applied',
+        details: 'This message is not newer than the last publicSubmissions change for this bounty.',
+        fix: 'GET /api/jobs/:id/public-submissions/sign-payload for a fresh message and sign it.' });
+    }
     if (!applied) return res.status(404).json({ success: false, error: 'Job not found' });
 
     logger.info('[public-submissions] updated', { jobId, publicSubmissions, creator: job.creator });
@@ -6221,7 +7078,24 @@ function deadlineMismatchWarning(job, chainBounty) {
 router.patch('/:jobId/bountyId', async (req, res) => {
   try {
     const { jobId } = req.params;
-    const { bountyId, txHash, blockNumber } = req.body;
+    const { bountyId, txHash } = req.body || {};
+
+    // Security: a link must be proven by the createBounty receipt. Without txHash this
+    // route used to renumber any job to any bountyId and mark it onChain, so a caller
+    // could pin its own title/description on someone else's escrow (or fake an on-chain
+    // bounty that does not exist). Every caller (website, skill, scripts) sends it.
+    if (!Number.isSafeInteger(Number(bountyId)) || Number(bountyId) < 0) {
+      return res.status(400).json({ success: false, error: 'Invalid bountyId', details: 'bountyId must be a non-negative integer (from the BountyCreated event)' });
+    }
+    // (shape only; the receipt lookup below is the proof)
+    if (typeof txHash !== 'string' || !/^0x[0-9A-Za-z]{1,128}$/.test(txHash)) {
+      return res.status(400).json({
+        success: false,
+        error: 'txHash required',
+        details: 'Send txHash: the 0x-prefixed 32-byte hash of your createBounty transaction. The server reads its BountyCreated event to link this job.',
+        fix: 'PATCH /api/jobs/:jobId/bountyId with { bountyId, txHash, blockNumber } from the createBounty receipt.'
+      });
+    }
 
     const storage = await jobStorage.readStorage();
     const job = storage.jobs.find(j => j.jobId === parseInt(jobId));
@@ -6230,7 +7104,12 @@ router.patch('/:jobId/bountyId', async (req, res) => {
     // Verify the txHash actually emitted a BountyCreated event with the claimed bountyId
     // on the current contract. This prevents phantom entries from old/wrong contracts.
     const currentContract = jobStorage.getCurrentContractAddress();
+    if (!currentContract) {
+      return res.status(503).json({ success: false, error: 'Server has no escrow address configured', details: 'Cannot verify the createBounty receipt.' });
+    }
     let eventEvaluationCid = null; // from the receipt's BountyCreated — identifies the job authoritatively
+    let eventCreator = null;       // ...and its creator, which must be the job's (sec4-outside)
+    let receiptBlock = null;       // the receipt's block: what is stored (the body's blockNumber is ignored)
     if (txHash && currentContract) {
       try {
         const contractService = getContractService();
@@ -6265,6 +7144,7 @@ router.patch('/:jobId/bountyId', async (req, res) => {
               foundBountyId = Number(parsed.args.bountyId);
               emittingContract = log.address.toLowerCase();
               eventEvaluationCid = parsed.args.evaluationCid || null;
+              eventCreator = parsed.args.creator || null;
               break;
             }
           } catch {}
@@ -6297,6 +7177,7 @@ router.patch('/:jobId/bountyId', async (req, res) => {
           });
         }
 
+        receiptBlock = Number(receipt.blockNumber);
         logger.info('[jobs/bountyId] txHash verified', { txHash, foundBountyId, emittingContract });
       } catch (verifyErr) {
         // Do NOT proceed on an unverified claim: with several bounties created in parallel
@@ -6322,7 +7203,7 @@ router.patch('/:jobId/bountyId', async (req, res) => {
     let chainBounty = null;
     try {
       const cs = getContractService();
-      chainBounty = await readWithLagRetry(() => cs.getBounty(Number(bountyId)),
+      chainBounty = await readWithLagRetry(() => require('../utils/syncService').readChainBounty(cs, Number(bountyId)),
         { revertSubstring: 'bad bountyid', label: `getBounty(${bountyId})` });
     } catch (chainErr) {
       logger.warn('[jobs/bountyId] chain backfill fetch failed (non-fatal, sync will heal later)', {
@@ -6334,7 +7215,7 @@ router.patch('/:jobId/bountyId', async (req, res) => {
     // backfill as ONE serialized critical section on a FRESH storage copy, so
     // the linked job (and the splice) can't be lost to — or clobber — a
     // concurrent sync/API write. All chain I/O happened above, outside the lock.
-    const { applyChainBountyFields } = require('../utils/syncService');
+    const { applyChainBountyFields, creatorMatches } = require('../utils/syncService');
     const nowSec = Math.floor(Date.now() / 1000);
     const outcome = await jobStorage.withStorage((store, ctx) => {
       // Locate the job. The caller names it by the id it got from POST /jobs/create, but a
@@ -6344,9 +7225,10 @@ router.patch('/:jobId/bountyId', async (req, res) => {
       // id is not it.
       let freshJob = store.jobs.find(j => j.jobId === parseInt(jobId));
       const isUnlinked = (j) => !j.onChain && !j.syncedFromBlockchain && j.status !== 'ORPHANED';
-      if (eventEvaluationCid && (!freshJob || (freshJob.evaluationCid && freshJob.evaluationCid !== eventEvaluationCid))) {
-        const byCid = store.jobs.find(j => isUnlinked(j) && j.evaluationCid === eventEvaluationCid)
-          || store.jobs.find(j => j.evaluationCid === eventEvaluationCid && j.jobId === Number(bountyId));
+      // A record with another package, or none, is not this bounty's job.
+      if (!eventEvaluationCid || !freshJob || freshJob.evaluationCid !== eventEvaluationCid) {
+        const byCid = eventEvaluationCid && (store.jobs.find(j => isUnlinked(j) && j.evaluationCid === eventEvaluationCid)
+          || store.jobs.find(j => j.evaluationCid === eventEvaluationCid && j.jobId === Number(bountyId)));
         if (byCid) {
           logger.info('[jobs/bountyId] located job by the receipt evaluationCid (record at the named id is a different job)', {
             namedJobId: parseInt(jobId), foundJobId: byCid.jobId, bountyId: Number(bountyId)
@@ -6360,9 +7242,26 @@ router.patch('/:jobId/bountyId', async (req, res) => {
         }
       }
       if (!freshJob) { ctx.skipWrite = true; return { notFound: true }; }
+      // A job already linked to a bounty (by an earlier PATCH or by the sync) is never moved: the
+      // receipt may only confirm the link it has. An evaluationCid is public, so anyone can create a
+      // dust bounty that carries it and send that receipt here; before this check such a receipt
+      // renumbered the victim's record onto the attacker's bounty (review 2026-11-27, item 4).
+      if (freshJob.onChain || freshJob.syncedFromBlockchain) {
+        if (freshJob.jobId !== Number(bountyId) || freshJob.evaluationCid !== eventEvaluationCid) {
+          ctx.skipWrite = true;
+          return { alreadyLinked: { jobId: freshJob.jobId } };
+        }
+      } else if (!creatorMatches(freshJob, eventCreator)) {
+        // Unlinked (or orphaned): the evaluationCid of a pending job is public too, so the
+        // createBounty must come from the creator the job names.
+        ctx.skipWrite = true;
+        return { creatorMismatch: { jobCreator: freshJob.creator, eventCreator } };
+      }
 
+      // Both from the verified receipt, never from the body (blockNumber used to be stored as sent:
+      // any JSON value up to the body limit, kept by the sync).
       freshJob.txHash      = txHash;
-      freshJob.blockNumber = blockNumber;
+      freshJob.blockNumber = receiptBlock;
       freshJob.onChain     = true;
 
       // Reconcile jobId to match on-chain ID (aligned ID system)
@@ -6457,8 +7356,24 @@ router.patch('/:jobId/bountyId', async (req, res) => {
       return { ok: true, job: freshJob, deadlineWarning };
     });
 
+    if (outcome.creatorMismatch) {
+      return res.status(409).json({
+        success: false,
+        error: 'createBounty was sent by a different creator',
+        details: `This job was created for ${outcome.creatorMismatch.jobCreator}, but the BountyCreated event in this transaction names ${outcome.creatorMismatch.eventCreator}. Nothing was changed.`,
+        fix: 'Link the job with the txHash of the createBounty you sent from the creator address the job names.'
+      });
+    }
     if (outcome.notFound) {
       return res.status(404).json({ success: false, error: 'Job not found' });
+    }
+    if (outcome.alreadyLinked) {
+      return res.status(409).json({
+        success: false,
+        error: 'Job already linked to another bounty',
+        details: `Job ${outcome.alreadyLinked.jobId} is already linked on chain and this receipt is for bounty #${Number(bountyId)}. A linked job is never moved.`,
+        fix: 'Use the jobId returned by your own POST /jobs/create, or GET /api/jobs/lookup?txHash=<your-createBounty-tx>.'
+      });
     }
     if (outcome.conflict) {
       return res.status(409).json({
@@ -6518,10 +7433,10 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
     // Mirrors PATCH /:jobId/bountyId: fetch OUTSIDE the storage lock
     // (fetchChainBounty), apply to the fresh job INSIDE it (applyBackfill).
     // Non-fatal on RPC failure.
-    const { applyChainBountyFields } = require('../utils/syncService');
+    const { applyChainBountyFields, readChainBounty } = require('../utils/syncService');
     const fetchChainBounty = async (resolvedBountyId) => {
       try {
-        return await cs.getBounty(resolvedBountyId);
+        return await readChainBounty(cs, resolvedBountyId);
       } catch (chainErr) {
         logger.warn('[resolve] chain backfill fetch failed (non-fatal, sync will heal later)', {
           bountyId: resolvedBountyId, error: chainErr.message
@@ -6543,6 +7458,37 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
       freshJob.lastSyncedAt = Math.floor(Date.now() / 1000);
     };
 
+    // Security: link only the job that IS this bounty (its own evaluationCid equals the
+    // BountyCreated event's), and never onto an id another linked record holds. Before
+    // this, any caller could renumber its own job onto someone else's bounty (from their
+    // txHash, or a creator address it names) and the site showed its title and description.
+    const linkResolved = async (resolvedBountyId, eventCid, chainBounty, extra = {}) => {
+      if (!eventCid) return { status: 409, error: 'BountyCreated event has no evaluationCid' };
+      return jobStorage.withStorage((store, ctx) => {
+        ctx.skipWrite = true;
+        const freshJob = store.jobs.find(j => j.jobId === parseInt(jobIdParam));
+        if (!freshJob) return { status: 404, error: `Job ${jobIdParam} not found` };
+        if (freshJob.evaluationCid !== eventCid) {
+          return { status: 409, error: `On-chain bounty #${resolvedBountyId} has evaluationCid ${eventCid}; job ${jobIdParam} has ${freshJob.evaluationCid}. It is a different bounty.` };
+        }
+        const colliding = store.jobs.find(j => j !== freshJob && j.jobId === resolvedBountyId);
+        if (colliding) {
+          if (colliding.onChain || colliding.syncedFromBlockchain) {
+            return { status: 409, error: `On-chain bounty #${resolvedBountyId} is already tracked by another record` };
+          }
+          colliding.jobId = freshJob.jobId; // unlinked sibling: swap ids, as PATCH /bountyId does
+        }
+        freshJob.jobId = resolvedBountyId;
+        freshJob.onChain = true;
+        Object.assign(freshJob, extra);
+        const currentContract = jobStorage.getCurrentContractAddress();
+        if (currentContract) freshJob.contractAddress = currentContract;
+        applyBackfill(freshJob, chainBounty, resolvedBountyId);
+        ctx.skipWrite = false;
+        return { status: 200, job: freshJob };
+      });
+    };
+
     if (txHash) {
       try {
         const receipt = await cs.provider.getTransactionReceipt(txHash);
@@ -6551,32 +7497,23 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
             "event BountyCreated(uint256 indexed bountyId, address indexed creator, string evaluationCid, uint64 classId, uint8 threshold, uint256 payoutWei, uint64 submissionDeadline)"
           ]);
           let resolvedBountyId = null;
+          let resolvedCid = null;
           for (const log of receipt.logs) {
             if ((log.address || '').toLowerCase() !== (ESCROW || '').toLowerCase()) continue;
             try {
               const ev = iface.parseLog(log);
               resolvedBountyId = Number(ev.args.bountyId);
+              resolvedCid = ev.args.evaluationCid || null;
               break;
             } catch {}
           }
           if (resolvedBountyId != null) {
             // Chain I/O outside the lock, then apply to the fresh job inside it.
             const chainBounty = await fetchChainBounty(resolvedBountyId);
-            const updated = await jobStorage.withStorage((store, ctx) => {
-              const freshJob = store.jobs.find(j => j.jobId === parseInt(jobIdParam));
-              if (!freshJob) { ctx.skipWrite = true; return null; }
-              freshJob.jobId = resolvedBountyId;
-              freshJob.onChain = true;
-              freshJob.txHash = freshJob.txHash ?? txHash;
-              const currentContract = jobStorage.getCurrentContractAddress();
-              if (currentContract) freshJob.contractAddress = currentContract;
-              applyBackfill(freshJob, chainBounty, resolvedBountyId);
-              return freshJob;
-            });
-            if (updated) {
-              logger.info('[resolve] via tx', { jobId: jobIdParam, bountyId: resolvedBountyId });
-              return res.json({ success: true, method: 'tx', bountyId: resolvedBountyId, job: updated });
-            }
+            const linked = await linkResolved(resolvedBountyId, resolvedCid, chainBounty, { txHash: (job.txHash ?? txHash) });
+            if (linked.status !== 200) return res.status(linked.status).json({ success: false, error: linked.error });
+            logger.info('[resolve] via tx', { jobId: jobIdParam, bountyId: resolvedBountyId });
+            return res.json({ success: true, method: 'tx', bountyId: resolvedBountyId, job: linked.job });
           }
         }
       } catch (txErr) {
@@ -6590,7 +7527,10 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
       const currentBlock = await cs.getBlockNumber();
       const deploymentBlock = config.deploymentBlock || 0;
       const wantCreator = String(creator).toLowerCase();
-      const wantCid = rubricCid ? String(rubricCid) : '';
+      // Only this job's own evaluation package can match (the client's rubricCid hint is
+      // not an evaluationCid, and "no CID" used to match any bounty by that creator).
+      const wantCid = String(job.evaluationCid || '');
+      void rubricCid;
 
       // Query BountyCreated events indexed by creator
       const creatorTopic = ethers.zeroPadValue(wantCreator, 32);
@@ -6607,6 +7547,7 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
       });
 
       let best = null;
+      let bestCid = null;
       let bestDelta = Number.POSITIVE_INFINITY;
 
       for (const log of logs) {
@@ -6616,10 +7557,11 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
           const bCid = ev.args.evaluationCid || '';
           const bDeadline = Number(ev.args.submissionDeadline || 0);
           const delta = Math.abs(bDeadline - deadlineSec);
-          const cidOk = !wantCid || wantCid === bCid;
+          const cidOk = !!wantCid && wantCid === bCid;
           const deadlineOk = delta <= 300;
           if ((cidOk && deadlineOk) || (cidOk && delta < bestDelta)) {
             best = bountyId;
+            bestCid = bCid;
             bestDelta = delta;
             if (delta === 0) break;
           }
@@ -6629,24 +7571,16 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
       if (best != null) {
         // Chain I/O outside the lock, then apply to the fresh job inside it.
         const chainBounty = await fetchChainBounty(best);
-        const updated = await jobStorage.withStorage((store, ctx) => {
-          const freshJob = store.jobs.find(j => j.jobId === parseInt(jobIdParam));
-          if (!freshJob) { ctx.skipWrite = true; return null; }
-          freshJob.jobId = best;
-          freshJob.onChain = true;
-          const currentContract = jobStorage.getCurrentContractAddress();
-          if (currentContract) freshJob.contractAddress = currentContract;
-          applyBackfill(freshJob, chainBounty, best);
-          return freshJob;
-        });
-        if (!updated) return res.status(404).json({ success: false, error: `Job ${jobIdParam} not found` });
+        const linked = await linkResolved(best, bestCid, chainBounty);
+        if (linked.status !== 200) return res.status(linked.status).json({ success: false, error: linked.error });
         logger.info('[resolve] via event query', { jobId: jobIdParam, resolvedId: best, delta: bestDelta });
-        return res.json({ success: true, method: 'event', bountyId: best, delta: bestDelta, job: updated });
+        return res.json({ success: true, method: 'event', bountyId: best, delta: bestDelta, job: linked.job });
       }
 
       await jobStorage.withStorage((store, ctx) => {
         const freshJob = store.jobs.find(j => j.jobId === parseInt(jobIdParam));
-        if (!freshJob) { ctx.skipWrite = true; return; }
+        // A failed lookup (any caller can make one) never unlinks a linked job.
+        if (!freshJob || freshJob.onChain || freshJob.syncedFromBlockchain) { ctx.skipWrite = true; return; }
         freshJob.onChain = false;
       });
       return res.status(404).json({ success: false, error: 'No matching on-chain bounty', onChain: false });
@@ -6667,12 +7601,71 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
    - Removes the submission from local storage
    ======================= */
 
+/**
+ * Who may cancel a Prepared record (review 2026-12-09, second pass: any key could delete any
+ * hunter's):
+ *  - the hunter, by signature: body { message, signature }, the message from
+ *    utils/messageAuth.js buildCancelSubmissionMessage (the 401 below carries it ready to sign);
+ *  - the bot key that created the record (clientType 'bot' and the same clientId);
+ *  - for now, the website's key for a record the website created (or one with no client on
+ *    record): the site does not send a signature yet. Its key is public, so this is a
+ *    transition, ended with REQUIRE_SIGNED_CANCEL=true once the site signs.
+ * A bot key is never enough for a record that is not its own.
+ */
+async function authorizeCancel(req, job, submission) {
+  const { message, signature } = req.body || {};
+  if (message || signature) {
+    if (typeof message !== 'string' || typeof signature !== 'string' || !submission.hunter) {
+      return { ok: false, status: 401, error: 'message and signature (both strings) are required, signed by the submission\'s hunter' };
+    }
+    try {
+      await verifyCancelSubmissionAction({
+        message, signature,
+        expectedSigner: submission.hunter,
+        expectedBountyId: job.jobId,
+        expectedSubmissionId: submission.submissionId,
+        expectedChainId: config.chainId,
+        expectedEscrow: config.bountyEscrowAddress,
+      });
+      return { ok: true, by: 'signature' };
+    } catch (err) {
+      return { ok: false, status: 401, error: err.message };
+    }
+  }
+  if (req.clientType === 'bot' && submission.clientType === 'bot' && req.clientId && submission.clientId === req.clientId) {
+    return { ok: true, by: 'bot-key' };
+  }
+  const signedOnly = String(process.env.REQUIRE_SIGNED_CANCEL || '').toLowerCase() === 'true';
+  if (!signedOnly && req.clientType === 'frontend' && (submission.clientType === 'frontend' || !submission.clientType || submission.clientType === 'unknown')) {
+    return { ok: true, by: 'frontend-unsigned' };
+  }
+  return { ok: false, status: 401, error: 'Only the submission\'s hunter (by signature) or the bot key that created it may cancel it' };
+}
+
 router.delete('/:jobId/submissions/:submissionId', async (req, res) => {
   const { jobId, submissionId } = req.params;
 
-  logger.info('[cancel] Request received', { jobId, submissionId });
+  logger.info('[cancel] Request received', { jobId, submissionId, clientType: req.clientType, clientId: req.clientId });
 
   try {
+    const found = await jobStorage.getJob(jobId);
+    const record = (found.submissions || []).find(s => s.submissionId === parseInt(submissionId));
+    if (!record) return res.status(404).json({ error: `Submission ${submissionId} not found` });
+    const auth = await authorizeCancel(req, found, record);
+    if (!auth.ok) {
+      logger.warn('[cancel] refused', { jobId, submissionId, clientType: req.clientType, clientId: req.clientId, msg: auth.error });
+      return res.status(auth.status).json({
+        success: false,
+        error: auth.error,
+        hunter: record.hunter || null,
+        signPayload: record.hunter ? {
+          message: buildCancelSubmissionMessage({ bountyId: found.jobId, submissionId: record.submissionId, chainId: config.chainId, escrow: config.bountyEscrowAddress }),
+          validForSeconds: 300,
+          sign: 'Sign `message` verbatim with the hunter wallet (personal_sign / signer.signMessage) and repeat the DELETE with JSON body { message, signature }.',
+        } : null,
+      });
+    }
+    logger.info('[cancel] authorized', { jobId, submissionId, by: auth.by });
     const job = await jobStorage.cancelSubmission(jobId, submissionId);
 
     return res.json({
@@ -6778,6 +7771,7 @@ router.post('/:jobId/submissions/:submissionId/refresh', async (req, res) => {
       3: 'APPROVED',            // PassedPaid (winner!)
       4: 'APPROVED',            // PassedUnpaid (passed but someone else won)
       5: 'PendingCreatorApproval',
+      6: 'AWAITING_RERUN',      // v2, item 12: soft fail or no result; may re-run
     };
     // Low-level (chain enum) names — preserved alongside the high-level
     // status so analytics and the public submissions endpoint can
@@ -6792,6 +7786,7 @@ router.post('/:jobId/submissions/:submissionId/refresh', async (req, res) => {
       3: 'PassedPaid',
       4: 'PassedUnpaid',
       5: 'PendingCreatorApproval',
+      6: 'AwaitingRerun',
     };
     const statusIndex = Number(sub.status);
     let chainStatus = statusMap[statusIndex] || 'UNKNOWN';
@@ -6806,28 +7801,33 @@ router.post('/:jobId/submissions/:submissionId/refresh', async (req, res) => {
     let acceptScore = Number(sub.acceptance);
     let rejectScore = Number(sub.rejection);
 
-    // For PendingVerdikta, check if oracle evaluation is already complete on VerdiktaAggregator
+    // For PendingVerdikta, read the round through the escrow's lens: its phase, and its result as
+    // the contract judges it (item 12's Q-of-N rule — not the mean score against the threshold).
+    let roundState = null;
     if (statusIndex === 1) {
       const zeroHash = '0x' + '0'.repeat(64);
       const aggId = sub.verdiktaAggId;
       if (aggId && aggId !== zeroHash) {
         try {
-          const cs = getContractService();
-          const evalResult = await cs.checkEvaluationReady(onChainId, subId);
-          if (evalResult.ready) {
-            const threshold = job.threshold || 50;
-            chainStatus = evalResult.scores.acceptance >= threshold
-              ? 'ACCEPTED_PENDING_CLAIM'
-              : 'REJECTED_PENDING_FINALIZATION';
-            acceptScore = evalResult.scores.acceptance;
-            rejectScore = evalResult.scores.rejection;
-            logger.info('[refresh] Oracle evaluation complete, pending finalization', {
-              jobId, submissionId: subId, chainStatus,
-              acceptance: acceptScore, rejection: rejectScore
-            });
+          roundState = await getContractService().getRoundState(onChainId, subId);
+          if (!roundState.error) {
+            if (roundState.hasResult) {
+              chainStatus = roundState.outcome === 'pass' ? 'ACCEPTED_PENDING_CLAIM'
+                : roundState.outcome === 'hard_fail' ? 'REJECTED_PENDING_FINALIZATION'
+                : 'SOFT_FAIL_PENDING_FINALIZATION';
+              if (roundState.scores) {
+                acceptScore = roundState.scores.acceptance;
+                rejectScore = roundState.scores.rejection;
+              }
+              logger.info('[refresh] Oracle evaluation complete, pending finalization', {
+                jobId, submissionId: subId, chainStatus, outcome: roundState.outcome, passCount: roundState.passCount
+              });
+            } else if (roundState.outcome === 'no_result') {
+              chainStatus = 'NO_RESULT_PENDING_CLOSE';
+            }
           }
         } catch (err) {
-          logger.debug('[refresh] Error checking aggregator', { error: err.message });
+          logger.debug('[refresh] Error reading the round', { error: err.message });
         }
       }
     }
@@ -6838,34 +7838,20 @@ router.post('/:jobId/submissions/:submissionId/refresh', async (req, res) => {
       chainStatus
     });
 
-    // Detect timeout vs actual evaluation failure
-    // Timeout signature: REJECTED status with zero scores and empty justificationCids
-    // This happens when Verdikta oracles don't respond (insufficient commits)
+    // Why a failed submission failed. The escrow emits NO_RESULT (a round with no result that
+    // could not re-run) or RERUN_EXPIRED (a re-run not taken in its window) in place of
+    // justification CIDs; those were recorded by the sync service from the event. Otherwise a
+    // Failed submission had a result that failed (a hard fail, or a soft fail out of re-runs).
     let failureReason = null;
     if (statusIndex === 2) { // Failed/REJECTED
-      const hasZeroScores = acceptScore === 0 && rejectScore === 0;
-      const hasNoJustification = !sub.justificationCids || sub.justificationCids === '';
-      if (hasZeroScores && hasNoJustification) {
-        failureReason = 'ORACLE_TIMEOUT';
-      } else {
-        failureReason = 'EVALUATION_FAILED';
-      }
+      const known = localSubmission?.failureReason;
+      // WORK_UNAVAILABLE: half of the jury declined, all saying the hunter's work could not be
+      // evaluated for the same reason (unreachable, say): no re-run, and the unspent prepay is kept.
+      failureReason = known === 'NO_RESULT' || known === 'RERUN_EXPIRED' || known === 'WORK_UNAVAILABLE' ? known : 'EVALUATION_FAILED';
     }
-
-    // If bounty is expired/closed and submission is still PendingVerdikta AND the oracle
-    // check above didn't find results, treat it as stuck. But do NOT override if the oracle
-    // check already found a passing or failing result (ACCEPTED_PENDING_CLAIM or
-    // REJECTED_PENDING_FINALIZATION) — those submissions are claimable even after expiry.
-    if (statusIndex === 1 && chainStatus === 'PENDING_EVALUATION') {
-      const bountyStatus = job.status?.toUpperCase();
-      if (bountyStatus === 'EXPIRED' || bountyStatus === 'CLOSED') {
-        chainStatus = 'REJECTED';
-        failureReason = 'ORACLE_TIMEOUT';
-        logger.info('[refresh] Submission stuck on expired/closed bounty, marking as failed', {
-          jobId, submissionId: subId, bountyStatus
-        });
-      }
-    }
+    // v2: an undrawn or open round on an expired bounty is NOT failed — it still resolves (a
+    // result, closeFailedRound, or cancellation after a day), and the deadline only stops new
+    // starts and re-runs. So no local "stuck → failed" override any more.
 
     logger.info('[refresh] Parsed submission from chain', {
       jobId,
@@ -6936,9 +7922,21 @@ router.post('/:jobId/submissions/:submissionId/refresh', async (req, res) => {
         finalizedAt: Number(sub.finalizedAt),
         hunter: sub.hunter,
         verdiktaAggId: sub.verdiktaAggId,
-        failureReason,  // null, 'ORACLE_TIMEOUT', or 'EVALUATION_FAILED'
+        failureReason,  // null, 'EVALUATION_FAILED', 'NO_RESULT' or 'RERUN_EXPIRED'
         paidWinner,
-        passedUnpaid
+        passedUnpaid,
+        // v2: the round, as the escrow's lens reports it (PendingVerdikta only), and item 12's fields
+        round: roundState && !roundState.error ? {
+          phase: roundState.phaseName, outcome: roundState.outcome, passCount: roundState.passCount,
+          deadline: roundState.deadline || null, nextAction: roundState.nextAction
+        } : null,
+        rounds: Number(sub.rounds ?? 0),
+        rerunDeadline: Number(sub.rerunDeadline ?? 0) || null,
+        // AWAITING_RERUN: nothing re-runs by itself; who must do what by when (utils/rerunNotice.js)
+        rerun: statusIndex === 6
+          ? rerunNotice({ jobId, submissionId: subId, rerunDeadline: Number(sub.rerunDeadline ?? 0) })
+          : null,
+        bondHeldWei: (sub.bondHeld ?? 0n).toString()
       }
     });
     
@@ -7047,208 +8045,221 @@ router.get('/withdrawable/:address', async (req, res) => {
 });
 
 /**
- * POST /api/jobs/:jobId/submissions/:submissionId/timeout
- * Validate and prepare a force-fail call for a stuck submission.
+ * The calls that move a submission's v2 round, as ready-to-sign transactions. Anyone may send
+ * each of them (the server's keeper usually does — utils/roundKeeper.js); every endpoint checks
+ * the escrow lens's nextAction first, so it never hands out a transaction that would revert.
  *
- * On-chain requirements (from BountyEscrow.failTimedOutSubmission):
- * - Status must be PendingVerdikta (PENDING_EVALUATION)
- * - No timer on-chain. The contract tries finalizeEvaluationTimeout on the
- *   aggregator, then requires: no valid result ("result available - use
- *   finalizeSubmission") AND the round settled ("evaluation not settled").
- *   The aggregator's response timeout is responseTimeoutSeconds (300 s) after
- *   startPreparedSubmission.
- * - Anyone can call (no access restriction)
- *
- * This endpoint applies EXACTLY that rule by reading the aggregator:
- *   eligible iff getEvaluation(aggId).exists === false
- *            AND (getAggregationStatus(aggId).isComplete === true
- *                 OR now >= startTimestamp + responseTimeoutSeconds)
- * If a result exists it answers canTimeout:false and points at /finalize.
- *
- * Returns contract call data for client to execute the transaction.
+ *   POST .../close-failed  closeFailedRound (escrow): a round with no result that can get none —
+ *                          failed, cancelled, past its deadline, or undrawn for a day. The
+ *                          submission then awaits a re-run, keeping its place and bond.
+ *                          (.../timeout is the v1 name, kept as an alias.)
+ *   POST .../draw          drawJury (escrow, through the submission's wallet, so the draw reward
+ *                          is refunded to the round's funder): from two blocks after the start;
+ *                          again after the beacon stage for a beacon bounty.
+ *   POST .../round-step    whichever of draw / closeCommits / promote / closeFailedRound /
+ *                          expireRerun moves the round on now (closeCommits and promote go to the
+ *                          aggregator; the promote reward goes to whoever sends it).
+ *   POST .../rerun         rerunSubmission (escrow, payable: requiredPrepay): the hunter or the
+ *                          bond's funder, while the submission awaits a re-run (item 12).
+ *   POST .../expire-rerun  expireRerun (escrow): a re-run not taken in its window; the bond goes back.
  */
-router.post('/:jobId/submissions/:submissionId/timeout', async (req, res) => {
+const ROUND_STEP_CALLS = {
+  DRAW: { target: 'escrow', method: 'drawJury', abi: 'function drawJury(uint256 bountyId, uint256 submissionId)' },
+  CLOSE_COMMITS: { target: 'aggregator', method: 'closeCommits', abi: 'function closeCommits(bytes32 aggId)' },
+  PROMOTE: { target: 'aggregator', method: 'promote', abi: 'function promote(bytes32 aggId)' },
+  CLOSE_FAILED: { target: 'escrow', method: 'closeFailedRound', abi: 'function closeFailedRound(uint256 bountyId, uint256 submissionId)' },
+  EXPIRE_RERUN: { target: 'escrow', method: 'expireRerun', abi: 'function expireRerun(uint256 bountyId, uint256 submissionId)' },
+};
+
+/** Load the job and the live round for a round endpoint; sends the error response and returns null on failure. */
+async function loadRound(req, res, label) {
   const { jobId, submissionId } = req.params;
-
+  const job = await jobStorage.getJob(jobId);
+  if (rejectIfNotOnChain(res, job, jobId)) return null;
+  const subId = parseInt(submissionId, 10);
+  let cs;
   try {
-    logger.info('[timeout] check', { jobId, submissionId });
+    cs = getContractService();
+  } catch (e) {
+    res.status(503).json({ success: false, error: 'Blockchain service not available', details: e.message });
+    return null;
+  }
+  let chainSub;
+  try {
+    chainSub = await cs.contract.getSubmission(job.jobId, subId);
+  } catch (e) {
+    res.status(404).json({ success: false, error: `Submission ${submissionId} not found on-chain for job ${jobId}`, details: e.message });
+    return null;
+  }
+  const state = await cs.getRoundState(job.jobId, subId);
+  if (state.error) {
+    res.status(503).json({ success: false, error: 'Could not read the round state; retry shortly', details: state.error });
+    return null;
+  }
+  logger.info(`[${label}] check`, { jobId, submissionId, nextAction: state.nextAction, phase: state.phaseName });
+  return { job, cs, subId, chainSub, state, onChainBountyId: job.jobId, status: SUBMISSION_STATUSES[Number(chainSub.status)] };
+}
 
-    const job = await jobStorage.getJob(jobId);
-    if (rejectIfNotOnChain(res, job, jobId, { canTimeout: false })) return;
-    const subId = parseInt(submissionId, 10);
-    const submission = job.submissions?.find(s => s.submissionId === subId);
+/** The transaction for one round step; null data when it can't be encoded. */
+async function roundStepTx(ctx, call, { value = '0' } = {}) {
+  const iface = new ethers.Interface([call.abi]);
+  let to = config.bountyEscrowAddress;
+  let args = [ctx.onChainBountyId, ctx.subId];
+  if (call.target === 'aggregator') {
+    to = await ctx.cs.getAggregatorAddress();
+    args = [ctx.chainSub.verdiktaAggId];
+  }
+  const data = iface.encodeFunctionData(call.method, args);
+  // drawJury costs up to ~13.5M (50 jurors with beacons): its fallback is the per-tx cap.
+  const gas = call.target === 'escrow'
+    ? await resolveGasGuidance(data, undefined, call.method === 'drawJury' ? { fallbackLimit: DRAW_GAS_LIMIT_FALLBACK } : {})
+    : null;
+  return {
+    transaction: { to, data, value, chainId: config.chainId, ...(gas ? { gasLimit: gas.gasLimit } : {}) },
+    ...(gas ? { gas: { ...gas, note: RESOLVE_GAS_NOTE } } : {}),
+    contractCall: { target: call.target, method: call.method, args: args.map(String), abi: call.abi }
+  };
+}
 
-    if (!submission) {
-      return res.status(404).json({
-        success: false,
+/** The reply when the asked-for step is not the one that will succeed now. */
+function wrongStep(res, ctx, wanted, extra = {}) {
+  const { jobId, submissionId } = { jobId: ctx.job.jobId, submissionId: ctx.subId };
+  const next = ctx.state.nextAction;
+  const pointers = {
+    FINALIZE: `The round has a result: POST /api/jobs/${jobId}/submissions/${submissionId}/finalize.`,
+    AWAIT_EARLIER: 'The round passes, but an earlier submission holds priority: see GET .../diagnose for blockedBy.',
+    AWAIT_ORACLE: 'The round is in progress (beacons, commits or reveals): wait.',
+    RERUN: `The submission awaits a re-run: POST /api/jobs/${jobId}/submissions/${submissionId}/rerun.`,
+    AWAIT_EXPIRY: 'A re-run would revert (a lower-index round already passes); wait for the re-run window to close, then expire it.',
+    START: 'The submission has not been started.',
+    DONE: 'The submission is resolved.',
+  };
+  return res.status(400).json({
+    success: false,
+    error: `${wanted} is not the step that succeeds now`,
+    nextAction: next,
+    phase: ctx.state.phaseName,
+    hint: pointers[next] || (ROUND_STEP_CALLS[next] ? `The step that succeeds now is ${next}: POST .../round-step.` : `nextAction is ${next}.`),
+    ...extra
+  });
+}
+
+async function closeFailedHandler(req, res) {
+  const { jobId, submissionId } = req.params;
+  try {
+    const ctx = await loadRound(req, res, 'close-failed');
+    if (!ctx) return;
+    if (ctx.state.nextAction !== 'CLOSE_FAILED') {
+      const gate = await ctx.cs.getCloseFailedEligibility(ctx.onChainBountyId, ctx.subId);
+      return wrongStep(res, ctx, 'closeFailedRound', {
         canTimeout: false,
-        error: 'Submission not found',
-        details: `No submission with ID ${submissionId} found for job ${jobId}`
+        canCloseFailed: false,
+        canFinalize: gate.hasResult === true,
+        onChainStatus: ctx.status,
+        deadline: gate.deadline ?? null,
+        remainingSeconds: gate.secondsUntilDeadline ?? null,
+        closeFailed: gate
       });
     }
-
-    // Get on-chain IDs
-    const onChainBountyId = job.jobId;
-    const onChainSubmissionId = submission.onChainSubmissionId ?? submission.submissionId;
-
-    // No local-status gate here: the ON-CHAIN status read below is the only one that
-    // matters. The local record can lag or be relabeled — /refresh marks a still-pending
-    // submission on an EXPIRED bounty as REJECTED / ORACLE_TIMEOUT for the GUI — and
-    // gating on it turned bounties 56/57 (base, 2026-09-16) into a dead end: chain said
-    // PendingVerdikta, this endpoint said "Submission not pending".
-    if ((submission.status || '').toUpperCase() !== 'PENDING_EVALUATION') {
-      logger.info('[timeout] local status not pending — deferring to chain', {
-        jobId, submissionId, localStatus: submission.status, onChainStatus: submission.onChainStatus
-      });
-    }
-
-    const submittedAt = submission.submittedAt || 0;
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    const elapsedSeconds = nowSeconds - submittedAt;
-
-    // Aggregator-state gate (mirrors the contract). Read the live aggId from chain
-    // so a stale local record can't hand out a tx that reverts.
-    let verdiktaAggId = submission.verdiktaAggId || null;
-    let cs = null;
-    try {
-      cs = getContractService();
-      const chainSub = await cs.contract.getSubmission(onChainBountyId, onChainSubmissionId);
-      const chainStatus = Number(chainSub.status);
-      if (chainStatus !== 1) {
-        const names = ['Prepared', 'PendingVerdikta', 'Failed', 'PassedPaid', 'PassedUnpaid', 'PendingCreatorApproval'];
-        return res.status(400).json({
-          success: false,
-          canTimeout: false,
-          error: 'Submission not pending on-chain',
-          details: `On-chain status is ${names[chainStatus] || chainStatus}; only PendingVerdikta submissions can be force-failed.`,
-          onChainStatus: names[chainStatus] || String(chainStatus),
-          hint: chainStatus === 0 || chainStatus === 5
-            ? 'The evaluation was never started — call /submissions/:submissionId/start (or cancel it).'
-            : 'Already finalized on-chain; run POST /api/jobs/sync/now to refresh the local record.'
-        });
-      }
-      verdiktaAggId = chainSub.verdiktaAggId;
-    } catch (chainErr) {
-      if (!cs) {
-        return res.status(503).json({
-          success: false,
-          canTimeout: false,
-          error: 'Blockchain service not available',
-          details: chainErr.message
-        });
-      }
-      logger.warn('[timeout] live submission read failed; using cached aggId', { jobId, submissionId, msg: chainErr.message });
-    }
-
-    const gate = await cs.getForceFailEligibility(verdiktaAggId);
-
-    if (gate.hasResult) {
-      return res.status(400).json({
-        success: false,
-        canTimeout: false,
-        canFinalize: true,
-        error: 'Oracle result available - use finalizeSubmission',
-        details: 'The aggregator holds a result for this submission, so failTimedOutSubmission would revert with "result available - use finalizeSubmission".',
-        hint: `Call POST /api/jobs/${jobId}/submissions/${submissionId}/finalize instead.`,
-        forceFail: gate
-      });
-    }
-
-    if (!gate.eligible) {
-      const notSettled = gate.reason === 'not_settled';
-      return res.status(notSettled ? 400 : 503).json({
-        success: false,
-        canTimeout: false,
-        error: notSettled ? 'Evaluation not settled' : 'Cannot determine force-fail eligibility',
-        details: gate.hint || gate.error || gate.reason,
-        hint: notSettled
-          ? `The aggregator round is still open; failTimedOutSubmission reverts "evaluation not settled" until it settles (timeout at unix ${gate.timeoutAt}, in ${gate.secondsUntilTimeout}s). If the oracle responds first, use /finalize.`
-          : 'Retry shortly, or check GET /diagnose.',
-        submittedAt,
-        timeoutAt: gate.timeoutAt ?? null,
-        remainingSeconds: gate.secondsUntilTimeout ?? null,
-        forceFail: gate
-      });
-    }
-
-    // All conditions met - return contract call data
-    const contractAddress = config.bountyEscrowAddress;
-
-    if (!contractAddress) {
-      return res.status(500).json({
-        success: false,
-        canTimeout: false,
-        error: 'Contract not configured',
-        details: 'BOUNTY_ESCROW_ADDRESS not set on server'
-      });
-    }
-
-    // Encode the function call data
-    const iface = new ethers.Interface([
-      'function failTimedOutSubmission(uint256 bountyId, uint256 submissionId)'
-    ]);
-    const calldata = iface.encodeFunctionData('failTimedOutSubmission', [
-      onChainBountyId,
-      onChainSubmissionId
-    ]);
-
-    const gas = await resolveGasGuidance(calldata);
-
-    logger.info('[timeout] conditions met', {
-      jobId,
-      submissionId,
-      onChainBountyId,
-      onChainSubmissionId,
-      elapsedSeconds,
-      gasLimit: gas.gasLimit,
-      gasSource: gas.source
-    });
-
+    const tx = await roundStepTx(ctx, ROUND_STEP_CALLS.CLOSE_FAILED);
+    logger.info('[close-failed] conditions met', { jobId, submissionId, gasLimit: tx.transaction.gasLimit });
     return res.json({
       success: true,
       canTimeout: true,
-      message: `Aggregator round settled with no result — the submission can be force-failed. Execute the transaction to trigger the refund. Send it with transaction.gasLimit (${gas.gasLimit}) — this call settles the oracle round and needs ~2M gas; a hand-picked lower limit fails with no revert reason.`,
-      forceFail: gate,
-      // Ready-to-sign transaction object for bots
-      transaction: {
-        to: contractAddress,
-        data: calldata,
-        value: '0',
-        chainId: config.chainId,
-        gasLimit: gas.gasLimit
-      },
-      gas: { ...gas, note: RESOLVE_GAS_NOTE },
-      // Human-readable contract call info
-      contractCall: {
-        method: 'failTimedOutSubmission',
-        args: [onChainBountyId, onChainSubmissionId],
-        abi: 'function failTimedOutSubmission(uint256 bountyId, uint256 submissionId)'
-      },
-      submission: {
-        id: subId,
-        hunter: submission.hunter,
-        status: submission.status,
-        submittedAt,
-        elapsedMinutes: Math.floor(elapsedSeconds / 60)
-      }
+      canCloseFailed: true,
+      message: `The round has no result and can get none — closeFailedRound settles or cancels it, returns what is left of the prepay to the round's funder, and lets the submission re-run (it keeps its place and bond). Send it with transaction.gasLimit (${tx.transaction.gasLimit}): settling a round can need well over 1M gas, and a hand-picked lower limit fails with no revert reason.`,
+      round: { phase: ctx.state.phaseName, deadline: ctx.state.deadline || null, rounds: ctx.state.rounds },
+      ...tx,
+      submission: { id: ctx.subId, hunter: ctx.chainSub.hunter, onChainStatus: ctx.status }
     });
-
   } catch (error) {
-    logger.error('[timeout] error', { jobId, submissionId, msg: error.message });
-    if (error.message.includes('not found')) {
-      return res.status(404).json({
-        success: false,
-        canTimeout: false,
-        error: 'Not found',
-        details: error.message
-      });
-    }
-    return res.status(500).json({
-      success: false,
-      canTimeout: false,
-      error: 'Failed to check timeout conditions',
-      details: error.message
+    logger.error('[close-failed] error', { jobId, submissionId, msg: error.message });
+    return res.status(500).json({ success: false, canTimeout: false, error: 'Failed to prepare closeFailedRound', details: error.message });
+  }
+}
+router.post('/:jobId/submissions/:submissionId/close-failed', closeFailedHandler);
+router.post('/:jobId/submissions/:submissionId/timeout', closeFailedHandler);
+
+router.post('/:jobId/submissions/:submissionId/draw', async (req, res) => {
+  const { jobId, submissionId } = req.params;
+  try {
+    const ctx = await loadRound(req, res, 'draw');
+    if (!ctx) return;
+    if (ctx.state.nextAction !== 'DRAW') return wrongStep(res, ctx, 'drawJury');
+    return res.json({
+      success: true,
+      message: ctx.state.phase === 2
+        ? 'The beacon stage is over: this draws the jury (anyone may send it).'
+        : 'This draws the jury as the submission\'s wallet, so the draw reward comes back to the round\'s funder (anyone may send it). For a beacon bounty the first draw starts the beacon stage; draw again when nextAction says DRAW.',
+      ...(await roundStepTx(ctx, ROUND_STEP_CALLS.DRAW))
     });
+  } catch (error) {
+    logger.error('[draw] error', { jobId, submissionId, msg: error.message });
+    return res.status(500).json({ success: false, error: 'Failed to prepare drawJury', details: error.message });
+  }
+});
+
+router.post('/:jobId/submissions/:submissionId/round-step', async (req, res) => {
+  const { jobId, submissionId } = req.params;
+  try {
+    const ctx = await loadRound(req, res, 'round-step');
+    if (!ctx) return;
+    const call = ROUND_STEP_CALLS[ctx.state.nextAction];
+    if (!call) return wrongStep(res, ctx, 'A round step');
+    return res.json({
+      success: true,
+      nextAction: ctx.state.nextAction,
+      phase: ctx.state.phaseName,
+      ...(await roundStepTx(ctx, call))
+    });
+  } catch (error) {
+    logger.error('[round-step] error', { jobId, submissionId, msg: error.message });
+    return res.status(500).json({ success: false, error: 'Failed to prepare the round step', details: error.message });
+  }
+});
+
+router.post('/:jobId/submissions/:submissionId/rerun', async (req, res) => {
+  const { jobId, submissionId } = req.params;
+  try {
+    const ctx = await loadRound(req, res, 'rerun');
+    if (!ctx) return;
+    if (ctx.state.nextAction !== 'RERUN') return wrongStep(res, ctx, 'rerunSubmission');
+    const from = req.body?.hunter || req.body?.from;
+    if (from && ethers.isAddress(from)) {
+      const allowed = [ctx.chainSub.hunter, ctx.chainSub.bondFunder].map((a) => String(a).toLowerCase());
+      if (!allowed.includes(String(from).toLowerCase())) {
+        return res.status(403).json({ success: false, error: 'Only the hunter or the bond\'s funder may re-run (contract: "only hunter or funder")' });
+      }
+    }
+    const prepay = (await ctx.cs.contract.requiredPrepay(ctx.onChainBountyId)).toString();
+    const call = { target: 'escrow', method: 'rerunSubmission', abi: 'function rerunSubmission(uint256 bountyId, uint256 submissionId) payable' };
+    return res.json({
+      success: true,
+      message: 'A new round with a fresh jury, from the same wallet: the submission keeps its index (payout priority) and its bond. Attach requiredPrepay as msg.value; the unspent part comes back to you. Draw it like the first round.',
+      rerunDeadline: Number(ctx.chainSub.rerunDeadline),
+      rounds: Number(ctx.chainSub.rounds),
+      ...(await roundStepTx(ctx, call, { value: prepay }))
+    });
+  } catch (error) {
+    logger.error('[rerun] error', { jobId, submissionId, msg: error.message });
+    return res.status(500).json({ success: false, error: 'Failed to prepare rerunSubmission', details: error.message });
+  }
+});
+
+router.post('/:jobId/submissions/:submissionId/expire-rerun', async (req, res) => {
+  const { jobId, submissionId } = req.params;
+  try {
+    const ctx = await loadRound(req, res, 'expire-rerun');
+    if (!ctx) return;
+    if (ctx.state.nextAction !== 'EXPIRE_RERUN') return wrongStep(res, ctx, 'expireRerun');
+    return res.json({
+      success: true,
+      message: 'The re-run window has closed (or the submission can no longer re-run): expireRerun fails it, returns the bond to its funder and frees its place in the payout queue. Anyone may send it.',
+      ...(await roundStepTx(ctx, ROUND_STEP_CALLS.EXPIRE_RERUN))
+    });
+  } catch (error) {
+    logger.error('[expire-rerun] error', { jobId, submissionId, msg: error.message });
+    return res.status(500).json({ success: false, error: 'Failed to prepare expireRerun', details: error.message });
   }
 });
 
@@ -7264,6 +8275,7 @@ router.post('/:jobId/submissions/:submissionId/timeout', async (req, res) => {
 async function probeCidAccessibility(cid, perGatewayTimeoutMs = 10000) {
   const gateways = config.ipfsReadGateways;
   const attempts = [];
+  if (!isBareCid(cid)) return { ok: false, attempts: [{ gateway: null, status: null, elapsedMs: 0, ok: false, error: 'not a bare IPFS CID' }] };
   for (const gateway of gateways) {
     const url = `${gateway}/ipfs/${cid}`;
     const startedAt = Date.now();
@@ -7373,24 +8385,17 @@ router.get('/:jobId/submissions/:submissionId/diagnose', async (req, res) => {
 
         const chainSub = await contract.getSubmission(onChainBountyId, subId);
 
-        // Map status enum: 0=Prepared, 1=PendingVerdikta, 2=Failed, 3=PassedPaid, 4=PassedUnpaid, 5=PendingCreatorApproval
-        const statusNames = ['Prepared', 'PendingVerdikta', 'Failed', 'PassedPaid', 'PassedUnpaid', 'PendingCreatorApproval'];
-        const chainStatus = statusNames[Number(chainSub.status)] || `Unknown(${chainSub.status})`;
+        const chainStatus = SUBMISSION_STATUSES[Number(chainSub.status)] || `Unknown(${chainSub.status})`;
 
         const submittedAtChain = Number(chainSub.submittedAt);
         const nowSeconds = Math.floor(Date.now() / 1000);
         const elapsedSeconds = nowSeconds - submittedAtChain;
-        // NOTE: BountyEscrow.failTimedOutSubmission has NO timer. It is gated on
-        // the AGGREGATOR's state: no result AND the round settled (isComplete,
-        // or responseTimeoutSeconds elapsed since the round started). We read
-        // that state below for PendingVerdikta submissions.
-        let forceFail = null;
-        if (Number(chainSub.status) === 1) {
-          forceFail = await cs.getForceFailEligibility(chainSub.verdiktaAggId);
-        }
-        const timeoutEligible = forceFail?.eligible === true;
-        const timeoutAt = forceFail?.timeoutAt ?? null;
-        const secondsUntilTimeout = forceFail?.secondsUntilTimeout ?? null;
+        // v2: the round as the escrow's lens reports it — its phase, its result judged by item 12's
+        // Q-of-N rule, and the call that moves it on now (nextAction). No timer anywhere: a dead
+        // round is closed (closeFailedRound) once the aggregator says it can get no result.
+        let round = null;
+        if (Number(chainSub.status) === 1) round = await cs.getRoundState(onChainBountyId, subId);
+        const closeFailedEligible = round?.nextAction === 'CLOSE_FAILED';
 
         diagnosis.checks.onChain = {
           found: true,
@@ -7402,6 +8407,11 @@ router.get('/:jobId/submissions/:submissionId/diagnose', async (req, res) => {
           evalWallet: chainSub.evalWallet,
           verdiktaAggId: chainSub.verdiktaAggId,
           funder: chainSub.funder,
+          bondFunder: chainSub.bondFunder,
+          bondHeldWei: (chainSub.bondHeld ?? 0n).toString(),
+          rounds: Number(chainSub.rounds ?? 0),
+          passCount: Number(chainSub.passCount ?? 0),
+          rerunDeadline: Number(chainSub.rerunDeadline ?? 0) || null,
           submittedAt: submittedAtChain,
           submittedAtISO: new Date(submittedAtChain * 1000).toISOString(),
           finalizedAt: Number(chainSub.finalizedAt),
@@ -7409,123 +8419,130 @@ router.get('/:jobId/submissions/:submissionId/diagnose', async (req, res) => {
           rejection: Number(chainSub.rejection),
           elapsedMinutes: Math.floor(elapsedSeconds / 60),
           elapsedSeconds,
-          timeoutEligible,
-          timeoutAt,
-          timeoutAtISO: timeoutAt ? new Date(timeoutAt * 1000).toISOString() : null,
-          secondsUntilTimeout,
-          forceFail,
-          timeoutReferenceNote:
-            'failTimedOutSubmission has no timer: it succeeds only when the aggregator round is settled with no result (responseTimeoutSeconds after startPreparedSubmission, or isComplete). If a result exists, use finalizeSubmission.'
+          round: round && !round.error ? {
+            phase: round.phaseName, phaseCode: round.phase, outcome: round.outcome, passCount: round.passCount,
+            deadline: round.deadline || null, deadlineISO: round.deadline ? new Date(round.deadline * 1000).toISOString() : null,
+            requestTime: round.requestTime || null, nextAction: round.nextAction
+          } : (round?.error ? { error: round.error } : null),
+          closeFailedEligible,
+          // v1 name, kept
+          timeoutEligible: closeFailedEligible,
+          roundNote:
+            'A v2 round is drawn (drawJury, from two blocks after the start), commits, is promoted, then revealed. Anyone may send each step (the server\'s keeper usually does): POST .../round-step returns the one that succeeds now. A round with no result that can get none is closed with closeFailedRound; the submission then awaits a re-run, keeping its place and bond.'
         };
 
         // Analyze on-chain state
         if (chainStatus === 'Prepared') {
           diagnosis.issues.push('Submission is still in Prepared state - startPreparedSubmission was never called');
-          diagnosis.recommendations.push('Call startPreparedSubmission (payable — attach the live requiredPrepay(bountyId) as msg.value; POST /start returns it as transaction.value) to begin evaluation');
+          diagnosis.recommendations.push('Call startPreparedSubmission (payable — attach the live startValue(bountyId): the prepay plus the hunter bond; POST /start returns it as transaction.value) to begin evaluation');
+        } else if (chainStatus === 'AwaitingRerun') {
+          const rerunDeadline = Number(chainSub.rerunDeadline);
+          const action = String(await contract.nextAction(onChainBountyId, subId));
+          diagnosis.checks.onChain.nextAction = action;
+          diagnosis.checks.rerun = {
+            rerunDeadline, rerunDeadlineISO: new Date(rerunDeadline * 1000).toISOString(),
+            secondsRemaining: Math.max(0, rerunDeadline - nowSeconds), rounds: Number(chainSub.rounds), maxRounds: 6
+          };
+          if (action === 'RERUN') {
+            diagnosis.recommendations.push(`The last round soft-failed or had no result. Re-run it (the hunter or the bond's funder): POST /api/jobs/${jobId}/submissions/${subId}/rerun, before ${new Date(rerunDeadline * 1000).toISOString()}. It keeps its place and bond.`);
+          } else if (action === 'EXPIRE_RERUN') {
+            diagnosis.recommendations.push(`The re-run window has closed: anyone may expire it — POST /api/jobs/${jobId}/submissions/${subId}/expire-rerun (returns the bond, frees the place).`);
+          } else if (action === 'AWAIT_EXPIRY') {
+            diagnosis.recommendations.push('An earlier submission of this bounty already passes, so a re-run would revert; once the re-run window closes, anyone may expire this submission.');
+          } else {
+            diagnosis.recommendations.push(`nextAction is ${action}.`);
+          }
         } else if (chainStatus === 'PendingVerdikta') {
           if (!chainSub.verdiktaAggId || chainSub.verdiktaAggId === '0x0000000000000000000000000000000000000000000000000000000000000000') {
             diagnosis.issues.push('PendingVerdikta but no verdiktaAggId - evaluation may not have started properly');
+          } else if (!round || round.error) {
+            diagnosis.checks.oracleResult = { complete: false, error: round?.error || 'unreadable' };
+            diagnosis.recommendations.push('Could not read the round state. Retry /diagnose shortly.');
           } else {
             diagnosis.checks.verdiktaAggId = chainSub.verdiktaAggId;
+            if (round.hasResult) {
+              const d = jobDecisionSettings(job);
+              diagnosis.checks.oracleResult = {
+                complete: true,
+                acceptance: round.scores ? round.scores.acceptance : 0,
+                rejection: round.scores ? round.scores.rejection : 0,
+                threshold: job.threshold || 0,
+                outcome: round.outcome,
+                passCount: round.passCount,
+                quota: d.quota,
+                forfeitLine: d.forfeitLine,
+                passed: round.outcome === 'pass'
+              };
+              diagnosis.recommendations.push({
+                pass: 'The round PASSED (Q of N at the threshold) — call finalizeSubmission to claim the bounty (and the bond back)',
+                soft_fail: 'The round soft-failed (R..Q-1 at the threshold) — call finalizeSubmission; the submission then awaits a re-run, keeping its place and bond',
+                hard_fail: 'The round hard-failed (fewer than R at the threshold) — finalizeSubmission fails the submission and the bond goes to the creator',
+                no_result: 'The round\'s result is unusable — call finalizeSubmission; the submission then awaits a re-run, keeping its place and bond'
+              }[round.outcome] || 'Call finalizeSubmission.');
+            } else {
+              diagnosis.checks.oracleResult = { complete: false, phase: round.phaseName };
 
-            // Check if oracle evaluation is already complete on VerdiktaAggregator
-            try {
-              const cs = getContractService();
-              const evalResult = await cs.checkEvaluationReady(onChainBountyId, subId);
-              if (evalResult.ready) {
-                const threshold = job.threshold || 50;
-                const passed = evalResult.scores.acceptance >= threshold;
-                diagnosis.checks.oracleResult = {
-                  complete: true,
-                  acceptance: evalResult.scores.acceptance,
-                  rejection: evalResult.scores.rejection,
-                  threshold,
-                  passed
-                };
-                diagnosis.recommendations.push(
-                  passed
-                    ? 'Oracle evaluation PASSED — call finalizeSubmission to claim bounty'
-                    : 'Oracle evaluation did not meet threshold — call finalizeSubmission to finalize'
-                );
-              } else {
-                diagnosis.checks.oracleResult = { complete: false };
-
-                // A settled round (force-fail callable) in which no polled slot committed
-                // often means the evaluation package is unusable (mirrors example-arbiters'
-                // getAggHistory/getOracleHealth "likely malformed" rule). It can also be a
-                // jury model the arbiters don't serve or no live operator for the class, so
-                // the package is checked before blaming it. Only settled rounds are
-                // inspected: getAggHistory is an archive log scan, and agents poll
-                // /diagnose throughout an evaluation.
-                let aggHistory = null;
-                if (timeoutEligible && isVerdiktaServiceAvailable()) {
-                  try {
-                    aggHistory = await getVerdiktaService().getAggHistory(chainSub.verdiktaAggId);
-                  } catch (aggHistErr) {
-                    logger.warn('[diagnose] getAggHistory failed', { jobId, submissionId, msg: aggHistErr.message });
-                  }
-                }
-
-                if (timeoutEligible) {
-                  // Force-failing is still the only way to refund the unspent prepay and
-                  // unblock closeExpiredBounty, whatever caused the round to fail.
-                  diagnosis.recommendations.push(
-                    `Oracle round settled with no result — call POST /api/jobs/${jobId}/submissions/${subId}/timeout (or failTimedOutSubmission on-chain) to force-fail and refund the prepay.`
-                  );
-
-                  if (aggHistory?.found && aggHistory.outcome === LIKELY_MALFORMED_OUTCOME) {
-                    const totalSlots = aggHistory.analysis.totalSlots;
-                    diagnosis.checks.aggHistory = {
-                      outcome: aggHistory.outcome,
-                      totalSlots,
-                      committed: aggHistory.analysis.committed,
-                      likelyMalformed: true
-                    };
-                    const packageCheck = await diagnosePackage(job, req);
-                    diagnosis.checks.packageValidation = packageCheck;
-                    const noCommits = `No arbiter committed (0 of ${totalSlots} polled slots).`;
-
-                    if (packageCheck?.unverifiable) {
-                      diagnosis.issues.push(
-                        `${noCommits} This often means the evaluation package is malformed, but the package could not be fetched to check it (${packageCheck.unverifiableReason}).`
-                      );
-                      diagnosis.recommendations.push(`Check the evaluation package: GET /api/jobs/${jobId}/validate`);
-                    } else if (packageCheck && !packageCheck.valid) {
-                      diagnosis.issues.push(`${noCommits} The evaluation package fails validation, the likely cause:`);
-                      for (const issue of packageCheck.issues.filter(i => i.severity === IssueSeverity.ERROR && !isTransientIssue(i))) {
-                        diagnosis.issues.push(`Evaluation package: ${issue.message}`);
-                      }
-                      diagnosis.recommendations.push(
-                        `Do not resubmit to this bounty until the package problem is resolved: every round will fail the same way. Details: GET /api/jobs/${jobId}/validate`
-                      );
-                    } else if (packageCheck) {
-                      diagnosis.issues.push(
-                        `${noCommits} The evaluation package passes validation, so the cause is more likely on the oracle side: a jury model the arbiters don't serve, or no live operator for class ${job.classId}.`
-                      );
-                    } else {
-                      diagnosis.issues.push(`${noCommits} This often means the evaluation package is malformed.`);
-                      diagnosis.recommendations.push(`Check the evaluation package: GET /api/jobs/${jobId}/validate`);
-                    }
-                  }
-                } else if (timeoutAt) {
-                  diagnosis.recommendations.push(
-                    `Oracle not yet complete and the aggregator round is still open. Force-fail becomes callable at ${new Date(timeoutAt * 1000).toISOString()} ` +
-                    `(unix ${timeoutAt}, in ${secondsUntilTimeout}s / ~${Math.ceil(secondsUntilTimeout / 60)} min) unless the oracle responds first (then finalize). ` +
-                    `The clock runs from startPreparedSubmission (the aggregator round start), not from prepareSubmission.`
-                  );
-                } else {
-                  diagnosis.recommendations.push(
-                    `Oracle not yet complete; force-fail eligibility could not be determined (${forceFail?.reason || 'unknown'}). Retry /diagnose shortly.`
-                  );
+              // A dead round in which no drawn juror committed often means the evaluation package
+              // is unusable (mirrors example-arbiters' "likely malformed" rule). It can also be a
+              // jury model the arbiters don't serve or no live operator for the class, so the
+              // package is checked before blaming it. Only dead rounds are inspected.
+              let aggHistory = null;
+              if (closeFailedEligible && isVerdiktaServiceAvailable()) {
+                try {
+                  const aggregator = await cs.getAggregatorAddress();
+                  aggHistory = await getVerdiktaService().getAggHistory(chainSub.verdiktaAggId, { aggregator });
+                } catch (aggHistErr) {
+                  logger.warn('[diagnose] getAggHistory failed', { jobId, submissionId, msg: aggHistErr.message });
                 }
               }
-            } catch (aggErr) {
-              diagnosis.checks.oracleResult = { complete: false, error: aggErr.message };
-              if (timeoutEligible) {
-                diagnosis.recommendations.push('Could not read the oracle result, but the aggregator round is settled with no result — call /timeout.');
+
+              if (closeFailedEligible) {
+                diagnosis.recommendations.push(
+                  `The round has no result and can get none — call POST /api/jobs/${jobId}/submissions/${subId}/close-failed (or closeFailedRound on-chain; anyone). It settles or cancels the round, returns what is left of the prepay, and the submission may then re-run with its place and bond.`
+                );
+                if (aggHistory?.found && aggHistory.outcome === LIKELY_MALFORMED_OUTCOME) {
+                  const totalSlots = aggHistory.analysis.totalSlots;
+                  diagnosis.checks.aggHistory = {
+                    outcome: aggHistory.outcome,
+                    totalSlots,
+                    committed: aggHistory.analysis.committed,
+                    likelyMalformed: true
+                  };
+                  const packageCheck = await diagnosePackage(job, req);
+                  diagnosis.checks.packageValidation = packageCheck;
+                  const noCommits = `No arbiter committed (0 of ${totalSlots} drawn jurors).`;
+
+                  if (packageCheck?.unverifiable) {
+                    diagnosis.issues.push(
+                      `${noCommits} This often means the evaluation package is malformed, but the package could not be fetched to check it (${packageCheck.unverifiableReason}).`
+                    );
+                    diagnosis.recommendations.push(`Check the evaluation package: GET /api/jobs/${jobId}/validate`);
+                  } else if (packageCheck && !packageCheck.valid) {
+                    diagnosis.issues.push(`${noCommits} The evaluation package fails validation, the likely cause:`);
+                    for (const issue of packageCheck.issues.filter(i => i.severity === IssueSeverity.ERROR && !isTransientIssue(i))) {
+                      diagnosis.issues.push(`Evaluation package: ${issue.message}`);
+                    }
+                    diagnosis.recommendations.push(
+                      `Do not re-run or resubmit to this bounty until the package problem is resolved: every round will fail the same way. Details: GET /api/jobs/${jobId}/validate`
+                    );
+                  } else if (packageCheck) {
+                    diagnosis.issues.push(
+                      `${noCommits} The evaluation package passes validation, so the cause is more likely on the oracle side: a jury model the arbiters don't serve, or no live operator for class ${job.classId}.`
+                    );
+                  } else {
+                    diagnosis.issues.push(`${noCommits} This often means the evaluation package is malformed.`);
+                    diagnosis.recommendations.push(`Check the evaluation package: GET /api/jobs/${jobId}/validate`);
+                  }
+                }
+              } else if (['DRAW', 'CLOSE_COMMITS', 'PROMOTE'].includes(round.nextAction)) {
+                diagnosis.recommendations.push(
+                  `The round (${round.phaseName} phase) needs its next step: ${round.nextAction}. Anyone may send it — POST /api/jobs/${jobId}/submissions/${subId}/round-step returns it (the server's keeper usually sends it within a sync cycle).`
+                );
               } else {
                 diagnosis.recommendations.push(
-                  `Could not check oracle. ${timeoutAt ? `Force-fail becomes callable at ${new Date(timeoutAt * 1000).toISOString()} (unix ${timeoutAt}, in ${secondsUntilTimeout}s) if no result arrives.` : 'Retry shortly.'}`
+                  round.deadline
+                    ? `The round is in progress (${round.phaseName} phase). If it has no result by its deadline (${new Date(round.deadline * 1000).toISOString()}, in ${Math.max(0, round.deadline - nowSeconds)}s), anyone may close it.`
+                    : `The round is in progress (${round.phaseName} phase).`
                 );
               }
             }
@@ -7623,8 +8640,9 @@ router.get('/:jobId/submissions/:submissionId/diagnose', async (req, res) => {
     };
 
     // The contract's own verdict on what to do next (see BountyEscrow.nextAction):
-    // START | AWAIT_SLOT | AWAIT_CREATOR | AWAIT_ORACLE | AWAIT_EARLIER | FINALIZE |
-    // FORCE_FAIL | RECOVER_REFUND | DONE | DEAD. For AWAIT_EARLIER, blockedBy lists the
+    // START | AWAIT_SLOT | AWAIT_CREATOR | DRAW | CLOSE_COMMITS | PROMOTE | AWAIT_ORACLE |
+    // AWAIT_EARLIER | FINALIZE | CLOSE_FAILED | RERUN | AWAIT_EXPIRY | EXPIRE_RERUN |
+    // RECOVER_REFUND | DONE | DEAD. For AWAIT_EARLIER, blockedBy lists the
     // earlier submissions holding payout priority and the calls that resolve them.
     try {
       if (job && job.onChain !== false && Number.isInteger(Number(job.jobId))) {
@@ -7830,6 +8848,7 @@ router.get('/:jobId/submissions/:submissionId/evaluation', async (req, res) => {
 
     return res.json({
       success: true,
+      untrustedContent: untrustedContent(['evaluation', 'warnings', 'meta.jobTitle']),
       scores,
       evaluation: evaluationContent,
       evaluationAvailable: true,
@@ -7919,11 +8938,20 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
       });
     }
 
+    if (knownBadZip(hunterCid)) {
+      return res.status(422).json({
+        success: false,
+        error: 'Failed to parse submission archive',
+        details: 'The archive may be corrupted or not a valid ZIP file',
+        hunterCid
+      });
+    }
+
     let archiveBuffer;
     try {
       // fetchFromIPFS returns string, but we need buffer for ZIP
       // Try to get raw buffer if available, otherwise use gateway URL
-      const gatewayUrl = `${process.env.PINATA_GATEWAY || 'https://gateway.pinata.cloud'}/ipfs/${hunterCid}`;
+      const gatewayUrl = `${process.env.PINATA_GATEWAY || 'https://gateway.pinata.cloud'}/ipfs/${assertBareCid(hunterCid)}`;
       const response = await withTimeout(
         fetch(gatewayUrl),
         PIN_TIMEOUT_MS * 2, // Give more time for archive download
@@ -7934,7 +8962,8 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
         throw new Error(`Gateway returned ${response.status}`);
       }
 
-      archiveBuffer = Buffer.from(await response.arrayBuffer());
+      // capped: hunterCid is whatever the hunter put on chain; any archive the site accepts is readable
+      archiveBuffer = await readBodyCapped(response, Math.max(archiveShapeValidator.MAX_ARCHIVE_BYTES, DEFAULT_CONTENT_READ_BYTES));
       logger.info('[content] Archive fetched', { jobId, submissionId, size: archiveBuffer.length });
     } catch (ipfsErr) {
       logger.error('[content] Failed to fetch archive', { hunterCid, msg: ipfsErr.message });
@@ -7950,10 +8979,10 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
     // Extract archive contents
     let zip;
     try {
-      zip = new AdmZip(archiveBuffer);
+      zip = openZip(archiveBuffer, { cid: hunterCid });
     } catch (zipErr) {
-      logger.error('[content] Failed to parse archive', { hunterCid, msg: zipErr.message });
-      return res.status(500).json({
+      logger.warn('[content] Failed to parse archive', { hunterCid, msg: zipErr.message });
+      return res.status(422).json({
         success: false,
         error: 'Failed to parse submission archive',
         details: 'The archive may be corrupted or not a valid ZIP file',
@@ -7968,7 +8997,7 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
     const manifestEntry = zipEntries.find(e => e.entryName === 'manifest.json');
     if (manifestEntry) {
       try {
-        manifest = JSON.parse(manifestEntry.getData().toString('utf8'));
+        manifest = JSON.parse(readEntry(manifestEntry).toString('utf8'));
       } catch (e) {
         logger.warn('[content] Failed to parse manifest.json', { msg: e.message });
       }
@@ -7979,7 +9008,7 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
     const queryEntry = zipEntries.find(e => e.entryName === 'primary_query.json');
     if (queryEntry) {
       try {
-        const queryData = JSON.parse(queryEntry.getData().toString('utf8'));
+        const queryData = JSON.parse(readEntry(queryEntry).toString('utf8'));
         narrative = queryData.query || null;
       } catch (e) {
         logger.warn('[content] Failed to parse primary_query.json', { msg: e.message });
@@ -8014,12 +9043,12 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
         return res.status(404).json({
           success: false,
           error: 'File not found in submission',
-          details: `No file named "${requestedFile}" found in the submission archive`,
+          details: 'No file with that name was found in the submission archive',
           availableFiles: submissionFiles.map(f => f.filename)
         });
       }
 
-      const fileData = fileEntry.getData();
+      const fileData = readEntry(fileEntry);
       const fileInfo = submissionFiles.find(f => f.filename === requestedFile || f.path === fileEntry.entryName);
 
       // For text files, return as string; for binary, return base64
@@ -8027,6 +9056,7 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
 
       return res.json({
         success: true,
+        untrustedContent: untrustedContent(['file']),
         file: {
           ...fileInfo,
           content: isTextFile ? fileData.toString('utf8') : fileData.toString('base64'),
@@ -8040,34 +9070,49 @@ router.get('/:jobId/submissions/:submissionId/content', async (req, res) => {
       });
     }
 
-    // Build response with optional file content
+    // Build response with optional file content. The per-file limit is enforced on the bytes
+    // read, not on the size the archive declares (an entry can declare 1 byte and inflate to the
+    // reader's cap), and the whole response is bounded: past the total, files are listed without
+    // content.
+    let inlineBytes = 0;
     const filesWithContent = includeFileContent === 'true'
       ? submissionFiles.map(f => {
           const entry = zipEntries.find(e => e.entryName === f.path);
           if (!entry) return f;
 
           // Only include content for small text files (< 100KB)
-          const isSmallTextFile = f.size < 100000 &&
-            /\.(txt|md|json|js|ts|py|sol|html|css|xml|yaml|yml|csv)$/i.test(f.filename);
-
-          if (isSmallTextFile) {
+          const isText = /\.(txt|md|json|js|ts|py|sol|html|css|xml|yaml|yml|csv)$/i.test(f.filename);
+          if (!isText) {
+            return { ...f, content: null, contentNote: 'Binary file - use ?file=<filename> to fetch' };
+          }
+          if (f.size >= INLINE_FILE_MAX_BYTES) {
+            return { ...f, content: null, contentNote: 'File too large' };
+          }
+          if (inlineBytes >= INLINE_TOTAL_MAX_BYTES) {
+            return { ...f, content: null, contentNote: 'Response size limit reached - use ?file=<filename> to fetch' };
+          }
+          let data;
+          try {
+            // one byte under the limit, as the declared-size test above
+            data = readEntry(entry, Math.min(INLINE_FILE_MAX_BYTES - 1, INLINE_TOTAL_MAX_BYTES - inlineBytes));
+          } catch (e) {
+            const tooLarge = e && e.code === 'TOO_LARGE';
+            const overTotal = tooLarge && INLINE_TOTAL_MAX_BYTES - inlineBytes < INLINE_FILE_MAX_BYTES - 1;
             return {
               ...f,
-              content: entry.getData().toString('utf8'),
-              encoding: 'utf8'
+              content: null,
+              contentNote: overTotal ? 'Response size limit reached - use ?file=<filename> to fetch'
+                : tooLarge ? 'File too large' : 'File could not be read from the archive',
             };
           }
-
-          return {
-            ...f,
-            content: null,
-            contentNote: f.size >= 100000 ? 'File too large' : 'Binary file - use ?file=<filename> to fetch'
-          };
+          inlineBytes += data.length;
+          return { ...f, content: data.toString('utf8'), encoding: 'utf8' };
         })
       : submissionFiles;
 
     return res.json({
       success: true,
+      untrustedContent: untrustedContent(['manifest', 'narrative', 'files', 'meta.jobTitle']),
       manifest,
       narrative,
       files: filesWithContent,
@@ -8130,7 +9175,7 @@ router.get('/:jobId/estimate-fee', async (req, res) => {
 
     // Calculate the fee estimate under the bounty's own oracle settings
     const oracleSettings = jobOracleSettings(job);
-    const estimate = await calculateFeeEstimate(juryNodes, iterations, oracleSettings);
+    const estimate = await calculateFeeEstimate(juryNodes, iterations, oracleSettings, jobDecisionSettings(job));
 
     return res.json({
       success: true,
@@ -8194,109 +9239,93 @@ router.post('/estimate-fee', async (req, res) => {
 });
 
 /**
- * Calculate fee estimate based on jury configuration.
- * @param juryNodes
- * @param iterations
- * @param oracleSettings - optional per-bounty settings ({maxOracleFee, estimatedBaseCost} in wei);
- *   when given they are used as-is (the contract applies them verbatim). Otherwise
- *   the aggregator ceiling (if readable) or config defaults are used.
+ * Estimate one round's prepay (v2): the aggregator's own quote,
+ *   maxTotalFee(maxFee, minFee, withBeacons, K, P) = juror x (K + B x P [+ beacon quorum]) + eff x (draw + promote rewards),
+ * eff = min(maxFee, ceiling), juror = max(eff, minFee), for the bounty's jury. That is exactly what
+ * a start escrows (startValue adds the hunter bond); the unspent part is refunded when the round
+ * resolves. The jury models (juryNodes, iterations) run inside each arbiter and do not change it.
+ *
+ * @param juryNodes, iterations  reported back only (v1 multiplied the fee by them)
+ * @param oracleSettings  the bounty's settings ({maxOracleFee, minOracleFee, withBeacons, ...} in wei);
+ *   server defaults otherwise
+ * @param decision  { jury: {K, M, N, P, timeout}, bond (wei string) }; the Small jury and no bond otherwise
  */
-async function calculateFeeEstimate(juryNodes, iterations, oracleSettings = null) {
-  // Default fee parameters (fallback values)
-  // These are conservative estimates based on typical Verdikta pricing
-  let maxOracleFeeWei = BigInt(config.submissionDefaults.maxOracleFeeWei); // default per-oracle fee (fallback)
-  let aggregatorConfigAvailable = false;
+async function calculateFeeEstimate(juryNodes, iterations, oracleSettings = null, decision = null) {
+  const maxFeeWei = BigInt(String(oracleSettings?.maxOracleFee ?? config.submissionDefaults.maxOracleFeeWei));
+  const minFeeWei = BigInt(String(oracleSettings?.minOracleFee ?? '0'));
+  const withBeacons = Boolean(oracleSettings?.withBeacons);
+  const jury = decision?.jury && typeof decision.jury === 'object' && Number(decision.jury.K) > 0
+    ? decision.jury
+    : presetByKey('small').jury;
+  const bondWei = BigInt(String(decision?.bond ?? '0'));
 
-  if (oracleSettings?.maxOracleFee != null) {
-    maxOracleFeeWei = BigInt(String(oracleSettings.maxOracleFee));
-  } else if (isVerdiktaServiceAvailable()) {
-    // Try to get actual maxOracleFee from Verdikta aggregator
+  // The live quote for the bounty's jury, when the aggregator can be read; v2 defaults otherwise
+  // (bonus 3, rewards 2 + 1, a 2-value beacon quorum, a 0.0004 ETH ceiling).
+  let shape = { bonusMultiplier: 3, maxOracleFee: '0.0004' };
+  let quoteWei = null;
+  let aggregatorConfigAvailable = false;
+  if (isVerdiktaServiceAvailable()) {
     try {
-      const verdiktaService = getVerdiktaService();
-      const aggConfig = await verdiktaService.getAggregatorConfig();
-      if (aggConfig.maxOracleFee) {
-        // Convert from ETH string to wei
-        const parsed = parseFloat(aggConfig.maxOracleFee);
-        if (parsed > 0) {
-          maxOracleFeeWei = BigInt(Math.floor(parsed * 1e18));
-          aggregatorConfigAvailable = true;
-        }
-      }
+      const vs = getVerdiktaService();
+      shape = await vs.getAggregatorConfig();
+      quoteWei = BigInt(await vs.aggregator.maxTotalFee(maxFeeWei, minFeeWei, withBeacons, jury.K, jury.P));
+      aggregatorConfigAvailable = true;
     } catch (err) {
-      logger.warn('[estimate-fee] Could not get aggregator config', { msg: err.message });
+      logger.warn('[estimate-fee] Could not read the aggregator', { msg: err.message });
     }
   }
+  const ceilingWei = ethers.parseEther(String(shape.maxOracleFee || '0.0004'));
+  const effWei = maxFeeWei < ceilingWei ? maxFeeWei : ceilingWei;
+  const jurorWei = minFeeWei > effWei ? minFeeWei : effWei;
+  const slots = BigInt(jury.K) + BigInt(shape.bonusMultiplier) * BigInt(jury.P) + (withBeacons ? 2n : 0n);
+  if (quoteWei == null) quoteWei = jurorWei * slots + effWei * 3n;
+  // The least a finished round spends: the K base fees (+ 2 beacon values) — bonuses and rewards
+  // only go to arbiters who earn them, and the rest comes back.
+  const minAttemptWei = jurorWei * (BigInt(jury.K) + (withBeacons ? 2n : 0n));
 
-  // Calculate total oracle calls
-  // Each jury node makes (runs) calls, repeated for each iteration
   let totalCalls = 0;
-  for (const node of juryNodes) {
-    const runs = node.runs || 1;
-    totalCalls += runs;
-  }
-  totalCalls *= iterations;
+  for (const node of juryNodes || []) totalCalls += node.runs || 1;
+  totalCalls *= iterations || 1;
 
-  // Base cost estimate (fixed overhead per evaluation)
-  const baseCostWei = oracleSettings?.estimatedBaseCost != null
-    ? BigInt(String(oracleSettings.estimatedBaseCost))
-    : BigInt(config.submissionDefaults.estimatedBaseCostWei);
-
-  // Calculate raw cost: baseCost + (totalCalls × maxOracleFee)
-  const oracleCostWei = BigInt(totalCalls) * maxOracleFeeWei;
-  const rawCostWei = baseCostWei + oracleCostWei;
-
-  // Add safety margin (20% buffer for gas price fluctuations, etc.)
-  const safetyMargin = BigInt(120); // 120%
-  const estimatedCostWei = (rawCostWei * safetyMargin) / BigInt(100);
-
-  // Convert to ETH (human-readable)
-  const estimatedEthCost = Number(estimatedCostWei) / 1e18;
-  const rawEthCost = Number(rawCostWei) / 1e18;
-  const maxOracleFeeEth = Number(maxOracleFeeWei) / 1e18;
-
-  // Oracle parameters in effect. Since the September 2026 revision these are set by
-  // the bounty CREATOR at createBounty (the `oracle` struct) — hunters no longer pass
-  // them to prepareSubmission. For a job, they are the bounty's own settings; for the
-  // ad-hoc POST /estimate-fee they are the server defaults a creator would get.
-  //
-  // alpha (0-1000): timeliness-vs-quality blend in ReputationKeeper.getSelectionScore.
-  //   weighted = ((1000 - alpha) * quality + alpha * timeliness) / 1000.
-  //   0 = pure quality; 1000 = pure timeliness; 500 = equal blend.
-  // maxFeeBasedScaling: plain integer N (x-factor) — contract multiplies by 1e18
-  //   internally. Caps the fee-boost multiplier for oracles priced below maxOracleFee.
-  //   Must be >= 1. 3 = up to 3x boost for the cheapest eligible oracles.
-  const recommendedParams = {
-    alpha: String(oracleSettings?.alpha ?? config.submissionDefaults.alpha),
-    maxOracleFee: maxOracleFeeWei.toString(),
-    estimatedBaseCost: baseCostWei.toString(),
-    maxFeeBasedScaling: String(oracleSettings?.maxFeeBasedScaling ?? config.submissionDefaults.maxFeeBasedScaling),
-    note: 'Creator-side createBounty oracle settings; not prepareSubmission arguments.'
-  };
-
+  const eth = (w) => Number(ethers.formatEther(w));
   return {
-    estimatedEthCost: Math.round(estimatedEthCost * 1000000) / 1000000, // 6 decimal places
-    estimatedEthCostWei: estimatedCostWei.toString(),
+    estimatedEthCost: eth(quoteWei),
+    estimatedEthCostWei: quoteWei.toString(),
+    startValueWei: (quoteWei + bondWei).toString(),
+    startValueEth: eth(quoteWei + bondWei),
     breakdown: {
-      baseCost: Number(baseCostWei) / 1e18,
-      oracleCalls: totalCalls,
-      maxOracleFeePerCall: maxOracleFeeEth,
-      oracleCostTotal: Number(oracleCostWei) / 1e18,
-      rawCost: rawEthCost,
-      safetyMarginPercent: 20,
-      finalEstimate: estimatedEthCost
+      jury: { K: Number(jury.K), M: Number(jury.M), N: Number(jury.N), P: Number(jury.P), timeout: Number(jury.timeout) },
+      K: Number(jury.K), M: Number(jury.M), N: Number(jury.N), P: Number(jury.P),
+      bonusMultiplier: Number(shape.bonusMultiplier),
+      feeCeilingEth: eth(effWei),
+      feeFloorEth: eth(minFeeWei),
+      perJurorEth: eth(jurorWei),
+      withBeacons,
+      prepayEth: eth(quoteWei),
+      minAttemptCostEth: eth(minAttemptWei),
+      bondEth: eth(bondWei),
+      juryModelCalls: totalCalls
     },
-    recommendedParams,
+    recommendedParams: {
+      alpha: String(oracleSettings?.alpha ?? config.submissionDefaults.alpha),
+      maxOracleFee: maxFeeWei.toString(),
+      minOracleFee: minFeeWei.toString(),
+      withBeacons,
+      estimatedBaseCost: String(oracleSettings?.estimatedBaseCost ?? config.submissionDefaults.estimatedBaseCostWei),
+      maxFeeBasedScaling: String(oracleSettings?.maxFeeBasedScaling ?? config.submissionDefaults.maxFeeBasedScaling),
+      note: 'Creator-side createBounty oracle settings; not prepareSubmission arguments.'
+    },
     aggregatorConfigAvailable,
     note: aggregatorConfigAvailable
-      ? 'Fee based on current Verdikta aggregator configuration'
-      : 'Fee based on default estimates (Verdikta aggregator not available)',
-    warning: 'This is an estimate. Actual cost may vary based on network conditions and oracle availability.'
+      ? 'The prepay is the aggregator\'s own quote (maxTotalFee) for this bounty\'s jury and settings; a start attaches it plus the bond (startValue). The unspent part of the prepay is refunded when the round resolves; an attempt costs at least minAttemptCostEth.'
+      : 'Estimated with v2 defaults (the aggregator could not be read).',
+    warning: 'The quote moves with the aggregator\'s owner-set parameters; read requiredPrepay / startValue from the escrow (GET /api/jobs/:id/onchain-status) before starting.'
   };
 }
 
 // What routes/wagerRoutes.js reads bounties with (server.js passes it in), so the wager
 // endpoints see a bounty exactly as GET /:id and /:id/onchain-status serve it.
-router._wagerDeps = { readWagerRecords, linkedWagerJobs, resolveOracleSettings };
+router._wagerDeps = { readWagerRecords, linkedWagerJobs, resolveOracleSettings, resolveDecisionSettings };
 
 // Exposed for unit tests only.
 router._chainHelpers = { readWithLagRetry, readChainSubmissionWithRetry, ensureLocalSubmission, submissionRecordFromChain };

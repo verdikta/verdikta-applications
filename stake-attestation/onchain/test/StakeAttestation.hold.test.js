@@ -169,11 +169,31 @@ async function run(f, listingId, start, places, body) {
       const value = await sa.revealTopUp(c);
       return w.tx(`reveal ${c}`, () => w.revealCall(c, value));
     },
-    // the round's result arrives at the aggregator: the claim round's, or the dispute panel's
-    async result(c, vector) {
+    // v2 (beacon): a round is drawn before it can answer, from block B+2. Empty blocks on the
+    // run's own clock first, then the draw (anyone may send it), as a step of the run.
+    async draw(c) {
       const k = await sa.getClaim(c);
       const requestId = k.state === ClaimState.Disputed ? k.disputeRequestId : k.requestId;
+      const r = await aggregator.getRoundInfo(requestId);
+      if (r.phase !== BigInt(H.Phase.Draw)) return requestId;
+      while (BigInt(await ethers.provider.getBlockNumber()) < r.requestBlock + 2n) {
+        await tick();
+        await ethers.provider.send("evm_mine", []);
+      }
+      await w.tx(`draw ${c}`, () => sa.connect(other).drawJury(c));
+      return requestId;
+    },
+    // the round's result arrives at the aggregator: the claim round's, or the dispute panel's
+    async result(c, vector) {
+      const requestId = await w.draw(c);
       return w.tx(`result ${c}`, () => aggregator.scriptResult(requestId, vector.map(BigInt), JUSTIFICATION));
+    },
+    // v2 (beacon): no result in time. The round is drawn and its deadline (from the draw) passes,
+    // so finalize fails it at the aggregator.
+    async expireRound(c) {
+      const requestId = await w.draw(c);
+      const { deadline } = await aggregator.getRoundInfo(requestId);
+      if (now < deadline) now = deadline;
     },
     finalize: (c) => w.tx(`finalize ${c}`, () => sa.connect(other).finalize(c)),
     settle: (c, by = other) => w.tx(`settle ${c}`, () => sa.connect(by).settle(c)),
@@ -474,21 +494,30 @@ describe("StakeAttestation: the maker's hold (P39)", function () {
       expect([await lens.acceptsLateClaims(held), await lens.acceptsLateClaims(never)]).to.deep.equal([true, false]);
     });
 
-    // The merged ABI as it was before the hold: at aa431ca, the 139 fragments of
-    // server/src/chain/abi/StakeAttestation.json, each in ethers' full format (names, indexed flags,
-    // mutability, tuple components), sorted and joined by newlines, keccak256.
-    const ABI_BEFORE_HOLD = "0x0045577ab1303ede3d87ba25f474a47eb39fa98a130a73ad67364cb13bd80a42";
+    // The merged ABI as it was before the hold, on the v2 (beacon) contracts: at 98429691, the 145
+    // fragments of server/src/chain/abi/StakeAttestation.json, each in ethers' full format (names,
+    // indexed flags, mutability, tuple components), sorted and joined by newlines, keccak256. (On main,
+    // before v2, it was 139 fragments at aa431ca.) isLapsed, feeDue and listingCountByHash moved to the
+    // lens with the hold, so they are still in it, unchanged.
+    const ABI_BEFORE_HOLD = "0x73b02d519f0b08a675a160ea7d5fcd8c81b2e6cdb44d8198fc617e66d367f56a";
     const ADDED = [
       "event Held(uint256 indexed listingId, uint64 heldAt)",
       "function heldAt(uint256 listingId) view returns (uint64)",
       "function hold(uint256 listingId)",
     ];
 
+    // added after the hold, also without touching a fragment that was there (review 2026-11-27, item 2)
+    const ADDED_SINCE = ["function claimRetriggered(uint256 claimId) view returns (bool used)", "function MAX_SCORE_SUM() view returns (uint256)",
+      // a listing's excluded classes (owner decision 2026-12-05)
+      "event ListingExcludesClasses(uint256 indexed listingId, uint256 classes)",
+      "function excludeClasses(uint256 listingId, uint256 excluded)",
+      "function excludedClasses(uint256 listingId) view returns (uint256 excluded)"];
+
     it("additive: every fragment the merged ABI had before the hold is unchanged, and the additions are hold, heldAt and Held", function () {
       const lines = mergedAbi(hre.artifacts).map((x) => ethers.Fragment.from(x).format("full"));
-      for (const a of ADDED) expect(lines, a).to.include(a);
-      const before = lines.filter((l) => !ADDED.includes(l)).sort();
-      expect(before.length).to.equal(139);
+      for (const a of [...ADDED, ...ADDED_SINCE]) expect(lines, a).to.include(a);
+      const before = lines.filter((l) => !ADDED.includes(l) && !ADDED_SINCE.includes(l)).sort();
+      expect(before.length).to.equal(145);
       expect(ethers.id(before.join("\n"))).to.equal(ABI_BEFORE_HOLD);
     });
 
@@ -862,7 +891,7 @@ describe("StakeAttestation: the maker's hold (P39)", function () {
         await w.committed();
         await w.disclose(a);
         await w.reveal(a);
-        w.wait(ROUND_TIMEOUT);
+        await w.expireRound(a);
         await w.finalize(a); // no result in time: the round failed
         await w.retrigger(a);
         await w.result(a, V.HIGH);
@@ -1005,15 +1034,17 @@ describe("StakeAttestation: the maker's hold (P39)", function () {
         w.wait(REVEAL);
         await w.expire(b);
         await w.reveal(c);
-        w.wait(ROUND_TIMEOUT);
+        await w.expireRound(c);
         await w.finalize(c);
         w.wait(REVEAL);
         await w.expire(c);
       });
       expect(eventsIn(open, `expire ${a}`)).to.deep.equal([["Expired", plain([a, id, Expiry.Undisclosed])]]);
       expect(eventsIn(open, `expire ${b}`)).to.deep.equal([["Expired", plain([b, id, Expiry.Unrevealed])]]);
-      expect(eventsIn(open, `expire ${c}`)).to.deep.equal([["Expired", plain([c, id, Expiry.RoundsFailed])]]);
-      // Each expiry sent the bond out (to the maker), and the first two the prepay too (to the hunter).
+      // v2 (beacon): c's one round failed at the aggregator with no answer, so it expires as RoundsUnanswered
+      // and its bond goes back to the hunter (RoundsFailed, the bond to the maker, needs a jury's non-verdict).
+      expect(eventsIn(open, `expire ${c}`)).to.deep.equal([["Expired", plain([c, id, Expiry.RoundsUnanswered])]]);
+      // Each expiry sent the bond out (a and b's to the maker, c's to the hunter), and the first two the prepay too (to the hunter).
       for (const [claimId, left] of [[a, BOND + FEE], [b, BOND + FEE], [c, BOND]]) {
         const at = open.same.steps.findIndex(([l]) => l === `expire ${claimId}`);
         expect(BigInt(open.same.steps[at - 1][2]) - BigInt(open.same.steps[at][2]), `claim ${claimId}`).to.equal(left);

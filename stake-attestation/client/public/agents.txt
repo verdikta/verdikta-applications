@@ -1030,8 +1030,10 @@ M6. Read the validation report and the baseline scan. A `ready` answer has `vali
     POST /api/listings/<id>/scan/challenge with no body (action `read-scan`, resource
     `listing:<id>`), sign it, and POST /api/listings/<id>/scan with { "nonce", "signature" }.
     The answer's `scan` is the scan's document: its `status`, each tool's, and the `findings`.
-    A scan that failed is no clean scan: `scan` is then null beside an `error`, or the document
-    has an `error` of its own, and what it did not read it did not judge. Earlier, the second
+    The scan ran only when the answer's `status` is `done` and the document's `status` is `ok`.
+    Any other is no clean scan and its findings are partial: `scan` null beside an `error`, a
+    document with an `error` of its own, or an answer whose `status` is `error` over a document
+    that says `ok`, with no error named. What it did not read it did not judge. Earlier, the second
     POST answers SCAN_NOT_READY and uses up no challenge. Read it before you fund: a bug it
     shows is one a hunter can claim, unless a new request fixes it or lists it as a known issue.
     Tool: none yet.

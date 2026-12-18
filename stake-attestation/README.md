@@ -896,8 +896,11 @@ signs for both sites. A token of its own for `SA_BUILD_WORKFLOW_TOKEN` (the owne
 revoked alone. Each server lists and cancels only runs of its own file under its own prefix.
 
 **The agents' documents.** `client/public/agents.txt` and `llms.txt` name the first site and the `main` branch. Step
-`client` rewrites the built copies so they name this site and the `beacon` branch, and stops if either still names
-the first site or `main`.
+`client` rewrites exactly two strings in the built copies, and nothing else: `https://verifiers.verdikta.org` becomes
+`https://test.verifiers.verdikta.org`, and `git clone --branch main https://github.com/verdikta/verdikta-applications.git`
+clones `--branch beacon`. It stops when either string is missing before the rewrite or left after it, so a change to
+the documents' wording stops the install instead of passing silently. Their other mentions of `main` (the tool's
+branch in prose, the links to the README and the contracts) are left as they are.
 
 **The install**, from a checkout of this branch, each step as root on the host and each one checked before the next.
 The contract first, on the machine with the deployer's key, as launch step 1 (with the v2 aggregator), then

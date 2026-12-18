@@ -134,24 +134,26 @@ set_secret() {
 empty_settings() { grep -E '^[A-Z][A-Z0-9_]*=$' "$ENV_FILE" | cut -d= -f1 || true; }
 is_set() { grep -qE "^$1=.+" "$ENV_FILE"; }
 
-# The client's agents' documents name the first site and its branch (client/public/agents.txt, llms.txt): in this
-# site's build they name this site and the beacon branch, whose tool and contract it runs. Nothing else is changed.
+# The client's agents' documents name the first site and its branch (client/public/agents.txt, llms.txt). In this
+# site's build exactly two strings are rewritten, and nothing else: the first site's origin, https://verifiers.verdikta.org,
+# becomes this site's, and the tool's clone line, `git clone --branch main <the repository>`, clones the beacon branch,
+# whose tool this site runs. Each must be found before and gone after, so a change to the documents' wording stops the
+# install here instead of passing silently (README, "The test site").
+V1_ORIGIN='https://verifiers.verdikta.org'
+V1_CLONE='git clone --branch main https://github.com/verdikta/verdikta-applications.git'
+TEST_CLONE='git clone --branch beacon https://github.com/verdikta/verdikta-applications.git'
 rewrite_agents_docs() { # <folder with agents.txt and llms.txt>
   local f
+  grep -qF "$V1_CLONE" "$1/agents.txt" || die "agents.txt has no line '$V1_CLONE' to rewrite: the documents changed"
   for f in "$1/agents.txt" "$1/llms.txt"; do
     [[ -f "$f" ]] || die "no $f"
-    perl -0777 -pi -e '
-      s{https://verifiers\.verdikta\.org}{https://test.verifiers.verdikta.org}g;
-      s{git clone --branch main (https://github\.com/verdikta/verdikta-applications)}{git clone --branch beacon $1}g;
-      s{(github\.com/verdikta/verdikta-applications/(?:blob|tree))/main/}{$1/beacon/}g;
-      s{(branch\s+)main(,\s+folder\s+stake-attestation/tool)}{$1beacon$2}g;' "$f"
-    if perl -0777 -ne 'exit(/https:\/\/verifiers\.verdikta\.org|--branch main|verdikta-applications\/(?:blob|tree)\/main\/|branch\s+main,\s+folder/ ? 0 : 1)' "$f"; then
-      die "$f still names the first site or the main branch"
-    fi
+    grep -qF "$V1_ORIGIN" "$f" || die "$f names no $V1_ORIGIN to rewrite: the documents changed"
+    FROM_ORIGIN="$V1_ORIGIN" TO_ORIGIN="https://$SITE" FROM_CLONE="$V1_CLONE" TO_CLONE="$TEST_CLONE" \
+      perl -pi -e 's/\Q$ENV{FROM_CLONE}\E/$ENV{TO_CLONE}/g; s/\Q$ENV{FROM_ORIGIN}\E/$ENV{TO_ORIGIN}/g;' "$f"
+    ! grep -nF -e "$V1_ORIGIN" -e "$V1_CLONE" "$f" || die "$f still holds a string the rewrite replaces (above)"
   done
-  grep -q "https://$SITE/" "$1/agents.txt" || die "agents.txt does not name https://$SITE/"
-  grep -q -- '--branch beacon' "$1/agents.txt" || die "agents.txt does not clone the beacon branch"
-  perl -0777 -ne 'exit(/branch\s+beacon,\s+folder\s+stake-attestation\/tool/ ? 0 : 1)' "$1/agents.txt" || die "agents.txt does not name the beacon branch for the tool"
+  grep -qF "$TEST_CLONE" "$1/agents.txt" || die "agents.txt does not clone the beacon branch"
+  grep -qF "https://$SITE/" "$1/agents.txt" || die "agents.txt does not name https://$SITE/"
 }
 
 # The HTTP server alone, between the conf's marker lines: what answers certbot before the certificate exists.

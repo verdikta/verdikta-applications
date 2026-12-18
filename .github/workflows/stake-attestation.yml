@@ -4,6 +4,8 @@ on:
     branches:
       - main
       - claude/stake-attestation
+      # v2's integration branch: pull requests into it are tested as into the other two
+      - beacon
     paths:
       - 'stake-attestation/**'
       - '.github/workflows/stake-attestation.yml'
@@ -281,6 +283,10 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Hardhat tests
         working-directory: stake-attestation/onchain
+        # StakeAttestation.juryProblem.test.js loads example-bounty-program/server/scripts/limitImpact.js, whose
+        # `ethers` is the server's, which no job installs: it resolves to this package's own (the same major)
+        env:
+          NODE_PATH: ${{ github.workspace }}/stake-attestation/onchain/node_modules
         run: npx hardhat test
       - name: Contract sizes (EIP-170; the sizer is strict and fails above 24 KiB)
         working-directory: stake-attestation/onchain
@@ -302,6 +308,9 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Coverage gate (fails below 95% line coverage on a contract)
         working-directory: stake-attestation/onchain
+        # as for the Hardhat tests: limitImpact.js's `ethers`
+        env:
+          NODE_PATH: ${{ github.workspace }}/stake-attestation/onchain/node_modules
         run: npm run coverage:check
 
   client:

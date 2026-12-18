@@ -76,6 +76,9 @@ test('vite build puts agents.txt and llms.txt at the root of the build, as they 
     assert.ok(fs.existsSync(built), `${name} is in the build`);
     assert.ok(fs.readFileSync(built).equals(fs.readFileSync(path.join(CLIENT, 'public', name))), `${name} is the public file, byte for byte`);
   }
+  // node P49: the built guide has both parts, the hunter's and the maker's, and the built index names the maker's
+  assert.match(fs.readFileSync(path.join(outDir, 'agents.txt'), 'utf8'), /\n# Part 1: for a hunter\n[\s\S]*\n# Part 2: for a maker\n/, 'both parts are in the build');
+  assert.match(fs.readFileSync(path.join(outDir, 'llms.txt'), 'utf8'), /Part 2, for a maker: [^\n]*\n[\s\S]*\n## API for a maker /, 'the build\'s index names the maker\'s part and its routes');
 });
 
 test('the shell\'s <head> links both documents as alternates, and its description names /agents.txt', () => {

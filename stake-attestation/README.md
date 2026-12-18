@@ -711,7 +711,10 @@ set (`memory.max` 4294967296). By hand, for memory alone: `docker run --rm --mem
 
    The listing fee, 0.0001 ETH per 30 days, is a testnet launch value (owner decision Q76), revisited before mainnet.
    The script writes `deployments/84532-base_sepolia.json` (the address and `deploymentBlock`) and the merged ABI
-   beside it; keep both, for step 7.
+   beside it; keep both, for step 7. Then, in the same checkout, `node scripts/verify-deployment.js` reads the five
+   contracts back (read-only): their code against this build outside the bytes that differ per deployment, the
+   settings against the constructor arguments, the aggregator as a v2 one, no listing or claim yet, and
+   `deploymentBlock` as the creating transaction's. It exits 0 only when every check holds.
 2. **Fill the env file.** On the host: the release checkout (owned by root, read by the service user), a normal user
    (so it gets the subordinate ids rootless Docker needs), its Docker, and the config.
 
@@ -855,6 +858,78 @@ members ("The feed, the record and the badge"; `readSignedListing`, `shared/src/
 that changes those bytes (the query, the panel, a member's form) makes every listing built under another release fail
 that check: it leaves the record and the feed, shown apart with no amount, until a server on its release runs again.
 Nothing on-chain changes, and the kit does not work around it.
+
+### The test site
+
+https://test.verifiers.verdikta.org is a second instance on the same host: the release this branch builds, on a
+contract of its own on Base Sepolia, for testing before it replaces the first. The two share the host, its nginx,
+Node.js, Docker's packages and the Let's Encrypt account, and nothing else. A change to one never touches the other's
+files, and `deploy/test-site.sh` refuses to write any path of the first site's.
+
+| | The first site | The test site |
+|---|---|---|
+| nginx | `deploy/nginx/verifiers.verdikta.org.conf` (holds the two default servers) | `deploy/nginx/test.verifiers.verdikta.org.conf`: the same with its own zone, map, upstream and TLS cache names, and no default server (nginx takes one per address and port) |
+| Headers | `deploy/nginx/verifiers.verdikta.org-headers.conf` | `deploy/nginx/test.verifiers.verdikta.org-headers.conf`, the same headers |
+| Unit, user | `verdikta-verifiers.service`, `verifiers` | `verdikta-verifiers-test.service`, `verifiers-test`, with its own rootless Docker |
+| Server | 127.0.0.1:5009 | 127.0.0.1:5010 |
+| Checkout | `/opt/verdikta-verifiers` | `/opt/verdikta-verifiers-test`, at its own release commit |
+| Environment | `/etc/verdikta-verifiers/server.env` | `/etc/verdikta-verifiers-test/server.env`: `deploy/server.env.example` with `deploy/test-site.env`'s lines |
+| State | `/var/lib/verdikta-verifiers` | `/var/lib/verdikta-verifiers-test` |
+| Web root | `/var/www/verifiers.verdikta.org` | `/var/www/test.verifiers.verdikta.org` |
+| Keeper | its own account | another account of its own, made on the host by step `keeper` |
+| Signing runs | the caller's `stake-attestation-site-build.yml`, prefix `verifiers` | the caller's `stake-attestation-site-build-v2.yml`, prefix `testverifiers` |
+
+`server/test/deployTestSite.test.js` holds the test site's files to the first site's, so the deploy tests above hold
+for both, and CI's deploy job runs `nginx -t` and the live nginx test with both configs installed side by side.
+
+**Its own user.** The test site's server runs a newer release than the first's. Under a user of its own it can read
+neither the first site's environment file (its keeper key and credentials) nor its state, and its scans run under a
+Docker daemon of their own. The cost is a second rootless daemon and a second copy of the scan's images.
+
+**Its signing workflow.** The caller repository pins one builder commit per workflow file, and the archive a build
+makes must be the one this release's `@verdikta/common` rebuilds ("Upgrade and rollback"). The test site's release
+uses another common than the first site's, so it needs a workflow file of its own in the caller: the caller template
+at the test site's release commit (`docs/builder-kms-signing.md`, the owner's step 4, as
+`stake-attestation-site-build-v2.yml`), with the template's `name:`. The signing role's trust policy names one
+`job_workflow_ref`, so it takes the second commit as a second value of that key (the owner's step 2). The same KMS key
+signs for both sites. A token of its own for `SA_BUILD_WORKFLOW_TOKEN` (the owner's step 6) lets either site's be
+revoked alone. Each server lists and cancels only runs of its own file under its own prefix.
+
+**The agents' documents.** `client/public/agents.txt` and `llms.txt` name the first site and the `main` branch. Step
+`client` rewrites the built copies so they name this site and the `beacon` branch, and stops if either still names
+the first site or `main`.
+
+**The install**, from a checkout of this branch, each step as root on the host and each one checked before the next.
+The contract first, on the machine with the deployer's key, as launch step 1 (with the v2 aggregator), then
+`node scripts/verify-deployment.js` there.
+
+```bash
+ssh <host> 'bash -s' -- pre < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- user < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- checkout <the release commit> < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- scanlimits < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- keeper < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- contract <the address> <deploymentBlock> < stake-attestation/deploy/test-site.sh
+ssh -t <host> bash /opt/verdikta-verifiers-test/stake-attestation/deploy/test-site.sh secrets
+ssh <host> 'bash -s' -- envcheck < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- client <the address> < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- http < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- cert agree-tos < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- start < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- nginx < stake-attestation/deploy/test-site.sh
+ssh <host> 'bash -s' -- status < stake-attestation/deploy/test-site.sh
+```
+
+`keeper` prints only the new account's address, which needs a little Base Sepolia ETH before `start`. `secrets` asks
+for `SA_RPC_URL`, `SA_PINATA_JWT` and `SA_BUILD_WORKFLOW_TOKEN` without echoing them. `http` installs the config's HTTP
+server alone (between its marker lines), so certbot's challenge for the new name is answered before the certificate
+exists. `cert` checks that the name's A and AAAA records are this host. Its renewal hook runs `nginx -t` before it
+reloads. Every step that reloads nginx runs `nginx -t` first and reads the first site's `/api/status` after.
+
+**Rollback.** Step `rollback` stops and removes the test site's unit, takes its config and headers out of nginx,
+checks with `nginx -t`, reloads, and reads the first site's status. Its user, checkout, environment, state, web root
+and certificate stay, so a reinstall is `start` and `nginx` again. `purge yes-delete-keeper-key` removes them too, the
+keeper's key with them.
 
 ## The listing API
 

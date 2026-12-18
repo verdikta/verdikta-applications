@@ -339,7 +339,9 @@ jobs:
     name: Deploy kit (nginx -t, and the site config against a stub server)
     # The site's nginx config as the host installs it (README "Running the site"), with a throwaway self-signed
     # certificate at certbot's paths: nginx -t, then nginx itself in front of a stub on 127.0.0.1:5009, so the
-    # redirect, the headers, the proxy, the body limits and the rate limits are what the README says.
+    # redirect, the headers, the proxy, the body limits and the rate limits are what the README says. The test site's
+    # config (README "The test site") is installed beside it, as the host has both, and checked the same way in front
+    # of a stub on 127.0.0.1:5010.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -366,6 +368,14 @@ jobs:
           sudo cp stake-attestation/deploy/nginx/verifiers.verdikta.org.conf /etc/nginx/sites-available/verifiers.verdikta.org
           sudo ln -sf /etc/nginx/sites-available/verifiers.verdikta.org /etc/nginx/sites-enabled/verifiers.verdikta.org
           sudo cp stake-attestation/deploy/nginx/verifiers.verdikta.org-headers.conf /etc/nginx/snippets/
+          # the test site beside it, in its own names
+          test_live=/etc/letsencrypt/live/test.verifiers.verdikta.org
+          sudo mkdir -p "$test_live" /var/www/test.verifiers.verdikta.org/assets
+          sudo openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=test.verifiers.verdikta.org \
+            -keyout "$test_live/privkey.pem" -out "$test_live/fullchain.pem"
+          sudo cp stake-attestation/deploy/nginx/test.verifiers.verdikta.org.conf /etc/nginx/sites-available/test.verifiers.verdikta.org
+          sudo ln -sf /etc/nginx/sites-available/test.verifiers.verdikta.org /etc/nginx/sites-enabled/test.verifiers.verdikta.org
+          sudo cp stake-attestation/deploy/nginx/test.verifiers.verdikta.org-headers.conf /etc/nginx/snippets/
           sudo rm -f /etc/nginx/sites-enabled/default
       - name: nginx -t
         run: sudo nginx -t
@@ -384,6 +394,19 @@ jobs:
           sudo cp ../client/public/agents.txt ../client/public/llms.txt /var/www/verifiers.verdikta.org/
           echo 'test-token' | sudo tee /var/www/html/.well-known/acme-challenge/test-token > /dev/null
           sudo systemctl restart nginx
+          node --test test/deploy/nginxLive.test.js
+      - name: The test site's config, live, beside the first site's, in front of a stub server on its own port
+        working-directory: stake-attestation/shared
+        env:
+          SA_DEPLOY_NGINX_LIVE: '1'
+          SA_DEPLOY_SITE: test.verifiers.verdikta.org
+          SA_DEPLOY_UPSTREAM_PORT: '5010'
+        run: |
+          set -euo pipefail
+          root=/var/www/test.verifiers.verdikta.org
+          echo '<!doctype html><title>stand-in</title>' | sudo tee "$root/index.html" > /dev/null
+          echo 'export {};' | sudo tee "$root/assets/index-test.js" > /dev/null
+          sudo cp ../client/public/agents.txt ../client/public/llms.txt "$root/"
           node --test test/deploy/nginxLive.test.js
 
   e2e:

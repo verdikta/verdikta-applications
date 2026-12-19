@@ -340,7 +340,9 @@ test('R1-F4 and R1-F5: a dispute window that ends during the pin signs nothing; 
   const { disputeWindow } = await w.sa.getListing(id);
   api.afterPin = async () => { await w.increase(disputeWindow); };
   const signer = recordingSigner(w);
-  await assert.rejects(m({ signer }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true }), (e) => e.code === 'NOT_DISPUTABLE');
+  const n = notices();
+  await assert.rejects(m({ signer, onNotice: n.onNotice }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true }), (e) => e.code === 'NOT_DISPUTABLE' && /Nothing was paid\./.test(e.message) && !/pinned/.test(e.message));
+  assert.ok(n.text().includes('The statement is pinned through the site, and is public from now on'), 'the run says it was pinned');
   assert.deepEqual(signer.signed.transactions, []);
   api.reset();
   // the time: a dry run that takes it all, and the pin is not made
@@ -378,4 +380,31 @@ test('R1-F8: the library holds a statement to the CLI\'s rule: blank, malformed 
     await assert.rejects(m().dispute({ listingDir: dir, claimId, statement: bytes, maxFeeWei: 10n ** 18n, acknowledge: true }), (e) => e.code === 'STATEMENT_INVALID');
   }
   assert.equal(api.posts(`/api/claims/${claimId}/dispute-statement/challenge`).length, 0);
+});
+
+test('R1-F5 (round 2) and R2-F2: a slow challenge signs in and pins nothing past the time given; a dispute mined and not yet final is followed whatever the keeper says now', async () => {
+  const { dir, id } = await openDir();
+  const claimId = await judged(id, 'HIGH');
+  const statement = fs.readFileSync(statementFile());
+  const fee = await w.sa.disputeFee(id);
+  // the challenge takes the time: no sign-in, no pin
+  // the run's clock is this machine's, moved on by the challenge: a sign-in's times are held to it
+  let late = 0;
+  const signer = recordingSigner(w);
+  const slowSite = (url, init) => { if (String(url).endsWith('/dispute-statement/challenge')) late += 5000; return fetch(url, init); };
+  const r = await m({ signer, now: () => Date.now() + late, fetch: slowSite }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true, wait: true, maxWaitMs: 1000 });
+  assert.equal(r.pending, true);
+  assert.deepEqual(signer.signed.messages, [], 'no sign-in signed');
+  assert.equal(api.posts(`/api/claims/${claimId}/dispute-statement`).length, 0, 'nothing pinned');
+  // mined above the finalized block, then the keeper stops: the run again follows it, and sends nothing
+  const { provider, ctl } = finality(w);
+  await ctl.freeze();
+  const first = await m({ provider }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true });
+  assert.equal(first.pending, true);
+  api.status = { ...api.status, keeper: { enabled: false, rounds: true, error: 'KEEPER_OFF' } };
+  const again = await m({ provider }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true });
+  assert.equal(again.pending, true);
+  ctl.number = null;
+  assert.equal((await m({ provider }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true })).status, 'disputed');
+  api.reset();
 });

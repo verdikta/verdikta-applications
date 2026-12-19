@@ -337,7 +337,7 @@ export async function runDispute(ctx, o) {
         if (Number(cf.dispute) !== 0) return { view, refuse: fail('CLAIM_DISPUTED', `Claim ${claimId} has a round of the dispute panel already, and not by a payment of this folder's. Nothing was sent.`) };
         if (deadline === 0n || now >= deadline) return { view, refuse: fail('NOT_DISPUTABLE', `Claim ${claimId} is ${state}${state === 'Judged' ? ` ${OUTCOMES[Number(cf.outcome)]}` : ''}: a dispute takes a judged valid outcome inside its dispute window.`) };
         if (!keeper.drives) return { view, refuse: fail('KEEPER_NOT_DRIVING', `GET /api/status says keeper.enabled ${keeper.enabled}, keeper.rounds ${keeper.rounds}, keeper.error ${keeper.error ?? 'null'}.`) };
-        if (maxFee !== null && feeF > maxFee) return { view, refuse: fail('FEE_ABOVE_AGREED', `The dispute fee is ${eth(feeF)}; the command agrees to ${eth(maxFee)}. Nothing was pinned or sent.`) };
+        if (maxFee !== null && feeF > maxFee) return { view, refuse: fail('FEE_ABOVE_AGREED', `The dispute fee is ${eth(feeF)}; the command agrees to ${eth(maxFee)}. Nothing was paid.`) };
         if (deadlineNow !== deadline || feeN !== feeF) return { view, pending: { what: `claim ${claimId}'s dispute deadline or the dispute fee, which the newest block has otherwise than the finalized one` } };
         return { view, due: { value: feeF, data: ctx.encode('dispute', [claimId, statementCid]), what: { fn: 'dispute', claimId: String(claimId), feeWei: String(feeF), statementCid } } };
       },
@@ -352,9 +352,9 @@ export async function runDispute(ctx, o) {
           `With --max-fee-wei ${fee} (or more) and --yes, this pins the statement and pays the fee once: the same command run again pays nothing more.`,
         ].join('\n');
       },
-      async prepare() {
+      async prepare(_due, { timeOver }) {
         // the statement goes out only for a payment about to be signed, after its dry run; a pin this folder made for
-        // the same bytes is used
+        // the same bytes is used. Nothing is signed in or posted once the time given to wait is over: false, pending
         const saved = f.ws.readOptional(claimFile(claimId, 'statement.json'));
         let pinned = null;
         try {
@@ -363,15 +363,25 @@ export async function runDispute(ctx, o) {
         if (pinned?.cid !== statementCid) {
           const asked = await siteCall(ctx, 'statementChallenge', { id: String(claimId), body: {} });
           if (asked.status !== 200) throw fail('SITE_REFUSED', `The statement's sign-in was refused: ${asked.status}${codeOf(asked.json.error, '') && `, ${codeOf(asked.json.error)}`}. Nothing was paid.`);
-          const auth = await signIn(ctx, asked.json, { action: PIN_DISPUTE, resource: `claim:${claimId}` });
+          const over = new Error('time over');
+          let auth;
+          try {
+            auth = await signIn(ctx, asked.json, { action: PIN_DISPUTE, resource: `claim:${claimId}`, hold: () => { if (timeOver()) throw over; } });
+          } catch (err) {
+            if (err === over) return false;
+            throw err;
+          }
+          if (timeOver()) return false;
           const got = await siteCall(ctx, 'statement', { id: String(claimId), body: { ...auth, statement: text } });
           if (got.status !== 200) throw fail('SITE_REFUSED', `The statement was not pinned: ${got.status}${codeOf(got.json.error, '') && `, ${codeOf(got.json.error)}`}. Nothing was paid.`);
           // the CID is checked against this run's own bytes before anything is paid, as the site's page checks it
           if (got.json.cid !== statementCid || got.json.sha256 !== sha256Hex0x(statement) || got.json.bytes !== statement.length) throw fail('PIN_MISMATCH', `The site answered ${typeof got.json.cid === 'string' && /^[a-z0-9]{1,100}$/.test(got.json.cid) ? got.json.cid : 'another answer'}; the statement's CID is ${statementCid}. Nothing was paid.`);
           f.ws.write(claimFile(claimId, 'statement.json'), Buffer.from(`${JSON.stringify({ claimId: String(claimId), cid: statementCid, bytes: statement.length, sha256: sha256Hex0x(statement) }, null, 2)}\n`));
           f.ws.write(claimFile(claimId, 'statement.txt'), statement);
+          ctx.notice(`The statement is pinned through the site, and is public from now on: ${statementCid}.`);
           await ctx.step('dispute:pinned');
         }
+        return true;
       },
       async gas({ data, value }) {
         // the round's request needs SUBMISSION_GAS_NEEDED after the dispute's own work: more than an estimate is held

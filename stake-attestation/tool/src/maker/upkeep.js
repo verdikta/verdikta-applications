@@ -116,9 +116,9 @@ async function pay(ctx, f, p) {
       if (rec && !resent.has(rec.hash)) {
         resent.add(rec.hash);
         // a saved payment goes out again only while this command would still sign it (dispute: within its fee bound,
-        // with the keeper driving rounds); else nothing is sent, and the run says why
-        await p.mayResend?.(rec);
-        if (await sendSaved(ctx, rec)) {
+        // with the keeper driving rounds): asked only when its bytes are about to go out, so a payment mined already is
+        // followed to its final block whatever is asked now; else nothing is sent, and the run says why
+        if (await sendSaved(ctx, rec, { before: p.mayResend })) {
           await ctx.step(`${p.verb}:resent`);
           continue;
         }
@@ -155,7 +155,7 @@ async function pay(ctx, f, p) {
     if (p.prepare) {
       // nothing is made public past the time given to wait; and what decides the payment is read again after it
       if (timeOver()) return pendingOf(f, fin, { what: p.name });
-      await p.prepare(w.due);
+      if (await p.prepare(w.due, { timeOver }) === false) return pendingOf(f, fin, { what: p.name });
       const again = await p.decide(fin, ledger);
       if (again.refuse) throw again.refuse;
       if (!again.due || again.due.value !== value) continue;

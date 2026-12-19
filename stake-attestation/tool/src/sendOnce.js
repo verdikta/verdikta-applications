@@ -150,12 +150,14 @@ export async function signOnce(ctx, ledger, key, what, { data, value = 0n, gasLi
 
 /**
  * Sends an outstanding record's own bytes, if the chain does not have them: only while its nonce is the wallet's next at
- * the newest block. A node that says it has them already is no failure (context.js broadcast).
+ * the newest block. A node that says it has them already is no failure (context.js broadcast). `before` is asked only
+ * when they are about to go out, and may refuse it by throwing.
  */
-export async function sendSaved(ctx, rec) {
+export async function sendSaved(ctx, rec, { before } = {}) {
   const receipt = await ctx.rpc(() => ctx.provider.getTransactionReceipt(rec.hash));
   if (receipt) return false;
   if ((await countAt(ctx, rec.from, 'latest')) !== rec.nonce) return false;
+  await before?.(rec);
   await ctx.broadcast(rec);
   return true;
 }

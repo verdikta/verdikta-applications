@@ -141,6 +141,7 @@ export const ERROR_TEXTS = Object.freeze({
   PIN_MISMATCH: 'The site did not answer the statement\'s own CID, the one this tool computed from its bytes. Nothing was paid.',
   SITE_REFUSED: 'The site refused the call.',
   STATEMENT_INVALID: 'The statement is not a dispute statement the site and the arbiters take: UTF-8 text, not blank.',
+  STATEMENT_HOLDS_SECRET: 'The statement holds a secret: an age identity (a disclosure key\'s private half) or the wallet\'s key. A statement is published: nothing was pinned or sent. Write it anew, without the key.',
   WRONG_KEY: 'This folder\'s disclosure key is not the listing\'s: the mistake is the folder\'s, not the hunter\'s. Find the listing\'s key, and flag nothing. Nothing was fetched.',
 });
 

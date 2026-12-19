@@ -12,9 +12,11 @@ import path from 'node:path';
 import { MAKER_STEPS } from '../src/index.js';
 import { LEDGER_FILE } from '../src/sendOnce.js';
 import { claimFile, recipientsOf } from '../src/maker/claims.js';
+import { zipStored } from '@verdikta/stake-attestation-shared/zip';
+import { ethers } from 'ethers';
 import { closeRpc, runCli } from './helpers/cli.js';
 import { startListingApi } from './helpers/listingApi.js';
-import { KEY_FILE, makeListingDir, makerEnv, makerOf, recordingSigner, stateFile } from './helpers/maker.js';
+import { KEY_FILE, finality, makeListingDir, makerEnv, makerOf, makerWallet, recordingSigner, stateFile } from './helpers/maker.js';
 import { JUSTIFICATION_CID, POC_MARKER, REPORT, REPORT_MARKER, codeReview, makeClaimDir, makeWorld, tmpDir, vectorOf } from './helpers/world.js';
 
 let w;
@@ -276,4 +278,104 @@ test('the CLI: the claim verbs need --claim, and a malformed value is a usage er
     const r = await runCli(w, ['maker', bad[0], dir, ...bad.slice(1)], env);
     assert.equal(r.code, 2, bad.join(' '));
   }
+});
+
+/** A statement file of its own. */
+function statementFile(text = 'The finding is a known issue: see known_issues.json, the first entry.\n') {
+  const file = path.join(tmpDir('sa-statement-'), 'statement.txt');
+  fs.writeFileSync(file, text);
+  return file;
+}
+
+test('R1-F1: a saved dispute goes out again only within the command\'s fee bound and while the keeper drives rounds', async () => {
+  const { dir, id } = await openDir();
+  const claimId = await judged(id, 'HIGH');
+  const statement = fs.readFileSync(statementFile());
+  const fee = await w.sa.disputeFee(id);
+  await assert.rejects(m({ onStep: (s) => { if (s === 'dispute:signed') throw new Error('stop'); } }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true }), /stop/);
+  const saved = ledgerOf(dir).find((x) => x.key === `dispute:${claimId}`);
+  await assert.rejects(m().dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee - 1n, acknowledge: true }), (e) => e.code === 'FEE_ABOVE_AGREED' && e.message.includes(saved.hash));
+  api.status = { ...api.status, keeper: { enabled: true, rounds: true, error: 'KEEPER_STUCK' } };
+  await assert.rejects(m().dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true }), (e) => e.code === 'KEEPER_NOT_DRIVING');
+  api.reset();
+  assert.equal(await w.provider.getTransactionReceipt(saved.hash), null, 'not sent');
+  const r = await m().dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true });
+  assert.equal(r.tx, saved.hash, 'its own bytes, once allowed');
+});
+
+test('R1-F2: a statement that holds a disclosure key\'s private half or the wallet\'s key is refused, and nothing is pinned', async () => {
+  const { dir, id } = await openDir();
+  const claimId = await judged(id, 'HIGH');
+  const pins = () => api.posts(`/api/claims/${claimId}/dispute-statement`).length + api.posts(`/api/claims/${claimId}/dispute-statement/challenge`).length;
+  const identity = codeReview.generateDisclosureKeyPair().identity;
+  const wallet = makerWallet(w).privateKey;
+  for (const text of [`My key, for the record: ${identity}\n`, `see ${identity.toLowerCase()}\n`, `oops ${wallet.slice(2)}\n`]) {
+    await assert.rejects(m().dispute({ listingDir: dir, claimId, statement: Buffer.from(text), maxFeeWei: 10n ** 18n, acknowledge: true }), (e) => e.code === 'STATEMENT_HOLDS_SECRET');
+  }
+  // the folder's own key file named as the statement, through the CLI
+  const cli = await runCli(w, ['maker', 'dispute', dir, '--claim', String(claimId), '--statement', stateFile(dir, KEY_FILE), '--max-fee-wei', '1000000000000000000', '--yes'], { extra: makerEnv(w, api) });
+  assert.equal(cli.code, 1, cli.stderr);
+  assert.match(cli.stderr, /STATEMENT_HOLDS_SECRET/);
+  assert.equal(pins(), 0);
+});
+
+test('R1-F3: a waiting top-up whose split changes before its block is final signs nothing for the split it did not say', async () => {
+  const { dir, id } = await openDir();
+  const { provider, ctl } = finality(w);
+  await ctl.freeze();
+  await (await w.sa.connect(w.maker).fund(id, 0n, { value: 5n })).wait(); // above the finalized block
+  let caught = false;
+  const sleep = async () => { if (!caught) { caught = true; ctl.number = null; } };
+  const signer = recordingSigner(w);
+  await assert.rejects(m({ provider, sleep, signer }).topUp({ listingDir: dir, amountWei: 3n, nth: 1, acknowledge: true, wait: true, maxWaitMs: 5000 }), (e) => e.code === 'TERMS_CHANGED' && /escrow, debt or state/.test(e.message));
+  assert.equal(caught, true);
+  assert.deepEqual(signer.signed.transactions, []);
+});
+
+test('R1-F4 and R1-F5: a dispute window that ends during the pin signs nothing; time to wait that runs out before the pin pins nothing', async () => {
+  const { dir, id } = await openDir();
+  const claimId = await judged(id, 'HIGH');
+  const statement = fs.readFileSync(statementFile());
+  const fee = await w.sa.disputeFee(id);
+  const { disputeWindow } = await w.sa.getListing(id);
+  api.afterPin = async () => { await w.increase(disputeWindow); };
+  const signer = recordingSigner(w);
+  await assert.rejects(m({ signer }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true }), (e) => e.code === 'NOT_DISPUTABLE');
+  assert.deepEqual(signer.signed.transactions, []);
+  api.reset();
+  // the time: a dry run that takes it all, and the pin is not made
+  const other = await openDir();
+  const second = await judged(other.id, 'HIGH');
+  const clock = { t: 0 };
+  const selector = w.sa.interface.getFunction('dispute').selector;
+  const request = async (call) => {
+    if (call.method === 'eth_call' && String(call.params?.[0]?.data ?? '').startsWith(selector)) clock.t += 5000;
+    return w.hre.network.provider.request(call);
+  };
+  const provider = new ethers.BrowserProvider({ request }, 31337, { cacheTimeout: -1, staticNetwork: true });
+  const r = await m({ provider, now: () => clock.t }).dispute({ listingDir: other.dir, claimId: second, statement, maxFeeWei: fee, acknowledge: true, wait: true, maxWaitMs: 1000 });
+  assert.equal(r.pending, true);
+  assert.equal(api.posts(`/api/claims/${second}/dispute-statement`).length, 0, 'nothing pinned');
+});
+
+test('R1-F7: an archive one of whose members cannot be read leaves none of its members, only the archive', async () => {
+  const { dir, id } = await openDir();
+  const recipient = codeReview.disclosureRecipient(fs.readFileSync(stateFile(dir, KEY_FILE), 'utf8').match(/AGE-SECRET-KEY-1[0-9A-Z]+/)[0]);
+  const zip = zipStored([{ name: 'finding.json', bytes: Buffer.from('{"version":1}') }, { name: 'report.md', bytes: Buffer.from('REPORT-BYTES-TO-SPOIL') }]);
+  const spoiled = Buffer.from(zip);
+  spoiled[spoiled.indexOf('REPORT-BYTES-TO-SPOIL')] ^= 0xff; // its CRC no longer matches
+  const sealed = Buffer.from(codeReview.encryptForDisclosure(new Uint8Array(spoiled), recipient, codeReview.generateDisclosureSecrets()));
+  const claimId = await rawClaim(id, { disclosed: sealed, archiveHash: sha(spoiled) });
+  const r = await m().read({ listingDir: dir, claimId });
+  assert.deepEqual([r.verdict, r.reason, r.files.map((f) => f.name)], ['match', 'ARCHIVE_UNREADABLE', [claimFile(claimId, 'archive.zip')]]);
+  assert.equal(fs.existsSync(stateFile(dir, claimFile(claimId, 'finding.json'))), false);
+});
+
+test('R1-F8: the library holds a statement to the CLI\'s rule: blank, malformed UTF-8 or too long is refused, nothing pinned', async () => {
+  const { dir, id } = await openDir();
+  const claimId = await judged(id, 'HIGH');
+  for (const bytes of [Buffer.from('  \n'), Buffer.from([0x68, 0x69, 0xff]), Buffer.alloc(4097, 0x61)]) {
+    await assert.rejects(m().dispute({ listingDir: dir, claimId, statement: bytes, maxFeeWei: 10n ** 18n, acknowledge: true }), (e) => e.code === 'STATEMENT_INVALID');
+  }
+  assert.equal(api.posts(`/api/claims/${claimId}/dispute-statement/challenge`).length, 0);
 });

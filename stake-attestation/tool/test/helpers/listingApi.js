@@ -30,7 +30,7 @@ const LIMITS = { cpus: 2, memoryMb: 4096, buildSeconds: 13, testSeconds: 5, runS
 export async function startListingApi(w) {
   const api = { calls: [], listings: new Map(), challenges: new Map(), accepted: 0 };
   api.reset = () => Object.assign(api, {
-    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address, keeper: { enabled: true, rounds: true, error: null } }, statusCode: 200, alterPin: null, statementFirst: null, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, submitAnswer: null, submitFirst: null, limited: null, limitedStatus: 429, submitDelayMs: 0, notFound: 'LISTING_NOT_FOUND', dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
+    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address, keeper: { enabled: true, rounds: true, error: null } }, statusCode: 200, alterPin: null, statementFirst: null, afterPin: null, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, submitAnswer: null, submitFirst: null, limited: null, limitedStatus: 429, submitDelayMs: 0, notFound: 'LISTING_NOT_FOUND', dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
   });
   api.reset();
 
@@ -106,6 +106,7 @@ export async function startListingApi(w) {
     } catch { /* below */ }
     if (!c || signer !== c.address) return [c ? 403 : 401, { error: c ? 'NOT_THE_MAKER' : 'CHALLENGE_UNKNOWN' }];
     const cid = w.ipfs.put(bytes);
+    if (api.afterPin) await api.afterPin();
     return [200, { claimId: String(claimId), cid: api.alterPin ? api.alterPin(cid) : cid, bytes: bytes.length, sha256: `0x${crypto.createHash('sha256').update(bytes).digest('hex')}` }];
   }
 

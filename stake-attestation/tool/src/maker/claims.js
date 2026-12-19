@@ -40,6 +40,8 @@ const MEMBER_MAX_BYTES = 32 * 1024 * 1024;
 const DISPUTE_OWN_GAS = 2_000_000n;
 export const PIN_DISPUTE = 'pin-dispute';
 const FLAGGABLE = Object.freeze(['bad', 'unavailable']);
+/** An age identity, the private half of a disclosure key, in any letter case: never in a statement. */
+const AGE_IDENTITY = /AGE-SECRET-KEY-1/i;
 const eth = (wei) => `${formatEther(wei)} ETH`;
 const when = (s) => new Date(Number(s) * 1000).toISOString().replace(/\.000Z$/, 'Z');
 const hash0x = (v) => String(v).toLowerCase();
@@ -150,17 +152,17 @@ export async function runRead(ctx, { listingDir, claimId: given }) {
       files.push({ name, path: `${ws.dir}/${name}`, bytes: bytes.length, sha256: sha256Hex0x(bytes) });
     };
     keep(claimFile(claimId, 'archive.zip'), plaintext);
+    // every member read first, then written: an archive one of whose members cannot be read leaves none of them
+    let members;
     let others = 0;
     try {
       const entries = zipDirectory(plaintext);
-      for (const member of PROOF_MEMBERS) {
-        const entry = entries.get(member);
-        if (entry) keep(claimFile(claimId, member), Buffer.from(readZipMember(plaintext, entry, MEMBER_MAX_BYTES)));
-      }
+      members = PROOF_MEMBERS.filter((m) => entries.has(m)).map((m) => [m, Buffer.from(readZipMember(plaintext, entries.get(m), MEMBER_MAX_BYTES))]);
       others = [...entries.keys()].filter((n) => !PROOF_MEMBERS.includes(n)).length;
     } catch {
       return verdict('match', null, 'ARCHIVE_UNREADABLE', { recipients, files });
     }
+    for (const [member, bytes] of members) keep(claimFile(claimId, member), bytes);
     return verdict('match', null, null, { recipients, files, otherMembers: others });
   });
 }
@@ -227,6 +229,11 @@ export async function runRelease(ctx, o) {
         if (expect !== null && head !== expect) return { refuse: fail('TERMS_CHANGED', `The head of listing ${id}'s queue is claim ${head}, not ${expect}. Nothing was sent.`) };
         return { due: { data: ctx.encode('release', [claimId]), head, revealableAt } };
       },
+      async recheck({ head }) {
+        // the head read once more, after the reads that come before a signature
+        const now = (await readOurs(ctx, f.terms, id)).headClaim;
+        if (now !== head) throw fail('TERMS_CHANGED', `The head of listing ${id}'s queue moved to claim ${now} while the release was made ready. Nothing was sent.`);
+      },
       terms: ({ head, revealableAt }) => [
         `Claim ${claimId} on listing ${id}, this folder's: disclosed, its fix window open until ${when(revealableAt)}.`,
         `release(${claimId}) ends its fix window now, and the record says released. ${head === claimId ? 'It heads the listing\'s queue: its hunter may reveal at once.' : `Claim ${head} heads the listing's queue: this one reveals once every claim before it is settled or expired.`} It cannot be undone. Cost: gas.`,
@@ -251,14 +258,37 @@ export function readStatement(file) {
   } catch {
     throw fail('STATEMENT_INVALID', `It is a regular file of at most ${codeReview.MAX_DISPUTE_STATEMENT_BYTES} bytes.`);
   }
+  statementText(bytes);
+  return Buffer.from(bytes);
+}
+
+/**
+ * The statement's text: UTF-8, not blank, at most MAX_DISPUTE_STATEMENT_BYTES. What is pinned is this text, whose
+ * bytes are the statement's, so the CID the site answers can be held to them.
+ * @throws {ToolError} STATEMENT_INVALID
+ */
+export function statementText(bytes) {
+  if (!Buffer.isBuffer(bytes) || bytes.length > codeReview.MAX_DISPUTE_STATEMENT_BYTES) throw fail('STATEMENT_INVALID', `It is at most ${codeReview.MAX_DISPUTE_STATEMENT_BYTES} bytes.`);
   let text;
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     throw fail('STATEMENT_INVALID', 'It is not UTF-8 text.');
   }
-  if (!text.trim() || bytes.length > codeReview.MAX_DISPUTE_STATEMENT_BYTES) throw fail('STATEMENT_INVALID', `It is blank, or over ${codeReview.MAX_DISPUTE_STATEMENT_BYTES} bytes.`);
-  return Buffer.from(bytes);
+  if (!text.trim() || !Buffer.from(text, 'utf8').equals(bytes)) throw fail('STATEMENT_INVALID', 'It is blank, or not text whose bytes are the file\'s.');
+  return text;
+}
+
+/**
+ * Whether a statement holds a secret: an age identity (the private half of a disclosure key), or a value this run
+ * keeps out of every output (the wallet's key, a token: the scrubber's), or the wallet's own key. A statement is
+ * published: none goes out with one.
+ */
+function holdsSecret(ctx, text) {
+  if (AGE_IDENTITY.test(text)) return true;
+  if (typeof ctx.scrub === 'function' && ctx.scrub(text) !== text) return true;
+  const key = typeof ctx.signer?.privateKey === 'string' ? ctx.signer.privateKey.replace(/^0x/, '').toLowerCase() : null;
+  return key !== null && text.toLowerCase().includes(key);
 }
 
 /** The site's keeper drives rounds: enabled, rounds on, no error (GET /api/status, section 11 of the guide). */
@@ -280,6 +310,8 @@ export async function runDispute(ctx, o) {
   if (maxFee !== null && (typeof maxFee !== 'bigint' || maxFee <= 0n)) throw fail('USAGE', '--max-fee-wei is a whole number of wei above 0.');
   if (!Buffer.isBuffer(o.statement) || o.statement.length === 0) throw fail('USAGE', 'dispute needs --statement, a file of the maker\'s statement.');
   const statement = o.statement;
+  const text = statementText(statement);
+  if (holdsSecret(ctx, text)) throw fail('STATEMENT_HOLDS_SECRET');
   const statementCid = rawCid(statement);
   return onListing(ctx, o, async (f) => {
     const id = f.listingId;
@@ -291,6 +323,12 @@ export async function runDispute(ctx, o) {
       key: maxFee === null ? null : `dispute:${claimId}`,
       missing: 'Run it again with --max-fee-wei, the most you agree to pay, at least the fee its terms say, and --yes.',
       quote: (fin) => ctx.read('disputeFee', [id], { blockTag: fin.number }),
+      async mayResend(rec) {
+        // the saved dispute goes out again only within this command's fee bound, and while the keeper drives rounds
+        if (maxFee !== null && BigInt(rec.value) > maxFee) throw fail('FEE_ABOVE_AGREED', `This folder's saved dispute, transaction ${rec.hash}, pays ${eth(BigInt(rec.value))}; the command agrees to ${eth(maxFee)}. It was not sent again.`);
+        const keeper = await keeperDrives(ctx);
+        if (!keeper.drives) throw fail('KEEPER_NOT_DRIVING', `GET /api/status says keeper.enabled ${keeper.enabled}, keeper.rounds ${keeper.rounds}, keeper.error ${keeper.error ?? 'null'}. This folder's saved dispute, transaction ${rec.hash}, was not sent again.`);
+      },
       async decide(fin) {
         const at = { blockTag: fin.number };
         const cf = await claimOn(ctx, id, claimId, fin.number);
@@ -326,7 +364,7 @@ export async function runDispute(ctx, o) {
           const asked = await siteCall(ctx, 'statementChallenge', { id: String(claimId), body: {} });
           if (asked.status !== 200) throw fail('SITE_REFUSED', `The statement's sign-in was refused: ${asked.status}${codeOf(asked.json.error, '') && `, ${codeOf(asked.json.error)}`}. Nothing was paid.`);
           const auth = await signIn(ctx, asked.json, { action: PIN_DISPUTE, resource: `claim:${claimId}` });
-          const got = await siteCall(ctx, 'statement', { id: String(claimId), body: { ...auth, statement: statement.toString('utf8') } });
+          const got = await siteCall(ctx, 'statement', { id: String(claimId), body: { ...auth, statement: text } });
           if (got.status !== 200) throw fail('SITE_REFUSED', `The statement was not pinned: ${got.status}${codeOf(got.json.error, '') && `, ${codeOf(got.json.error)}`}. Nothing was paid.`);
           // the CID is checked against this run's own bytes before anything is paid, as the site's page checks it
           if (got.json.cid !== statementCid || got.json.sha256 !== sha256Hex0x(statement) || got.json.bytes !== statement.length) throw fail('PIN_MISMATCH', `The site answered ${typeof got.json.cid === 'string' && /^[a-z0-9]{1,100}$/.test(got.json.cid) ? got.json.cid : 'another answer'}; the statement's CID is ${statementCid}. Nothing was paid.`);

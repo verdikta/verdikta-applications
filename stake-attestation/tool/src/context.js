@@ -215,15 +215,18 @@ export function makeContext(options = {}) {
 
   /**
    * Signs a call: the record to save before it is sent. The signed bytes stay on this machine until then. The nonce is
-   * the wallet's next by its pending transactions, unless `nonce` names one (the send-once rule's, sendOnce.js).
+   * the wallet's next by its pending transactions, unless `nonce` names one (the send-once rule's, sendOnce.js). The
+   * fee is read here, unless `fee` is one feeCap answered: a caller that checks its time given to wait signs with the fee
+   * it read before that check, so no read comes between the check and the signature.
    * @throws {ToolError} GAS_LIMIT_ABOVE_MAXIMUM, FEE_ABOVE_CEILING: nothing is signed
    */
-  ctx.sign = async ({ data, value = 0n, gasLimit, nonce: given }) => {
+  ctx.sign = async ({ data, value = 0n, gasLimit, nonce: given, fee: read }) => {
     if (typeof gasLimit !== 'bigint' || gasLimit <= 0n) throw fail('INTERNAL', 'A transaction is signed with a gas limit.');
     if (gasLimit > MAX_GAS_LIMIT) throw fail('GAS_LIMIT_ABOVE_MAXIMUM', `The gas limit would be ${gasLimit}; the most this tool signs is ${MAX_GAS_LIMIT}.`);
     const from = await ctx.hunterAddress();
     const nonce = given ?? await ctx.rpc(() => ctx.provider.getTransactionCount(from, 'pending'));
-    const fee = await ctx.feeCap();
+    // the fee a caller read just before its last check of the time, or read here (feeCap: never above the ceiling)
+    const fee = read ?? await ctx.feeCap();
     // said before the signature, so the most this transaction can cost in fees is on the terminal first
     // The whole of it: the fee and what the call sends. The tip is a part of the fee per gas, never added to it, so
     // gas limit times the maximum fee per gas is the most the fee can be whatever tip the node suggested.

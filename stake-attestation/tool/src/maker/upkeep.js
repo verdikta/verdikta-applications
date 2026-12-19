@@ -26,7 +26,7 @@ import { formatEther } from 'ethers';
 import { fail } from '../errors.js';
 import { blocksAt } from '../settlement.js';
 import { isPending, openLedger, quietNonce, sendSaved, settleKey, signOnce } from '../sendOnce.js';
-import { heldDraft, openListingFolder } from './folder.js';
+import { openListingFolder, readDraft } from './folder.js';
 import { folderListingId, folderState, readOurs, readyFolder, stateOf } from './listing.js';
 
 /** The longest a run waits with --wait: a transaction's block takes about 20 minutes on Base to be final. */
@@ -42,24 +42,30 @@ const renewKey = (listingId, paidUntil) => `renew:${listingId}:${paidUntil}`;
 const topUpKey = (listingId, nth) => `top-up:${listingId}:${nth}`;
 
 /**
- * The folder held for the run, its listing found. The folder's draft is held to its key and its saved answer to the
- * draft as maker open holds them (listing.js readyFolder). Nothing is made in a folder with no request.
+ * The folder held for the run, its listing found. The saved answer is held to the draft as maker open holds it
+ * (listing.js readyFolder). The draft is read and the disclosure key file is not: the private half may be kept
+ * elsewhere while the listing is looked after. Nothing is made in a folder with no request. The time given to wait
+ * runs from the call.
  */
 async function onListing(ctx, o, run) {
+  const until = untilOf(ctx, o);
   const maker = await ctx.hunterAddress();
   await ctx.ensureChain();
-  const { ws, draft } = heldDraft(ctx, o.listingDir);
+  const ws = openListingFolder(o.listingDir);
   folderState(ctx, ws, maker);
+  const draft = readDraft(o.listingDir);
   return ws.withLock(async () => {
     const { terms } = readyFolder(ctx, ws, draft, maker);
     const listingId = await folderListingId(ctx, ws, terms);
     if (listingId === null) throw fail('NOT_LISTED');
-    return run(runOf(ctx, o, { ws, maker, terms, listingId }));
+    return run(runOf(o, until, { ws, maker, terms, listingId }));
   });
 }
 
-function runOf(ctx, o, f) {
-  return { ...f, acknowledge: o.acknowledge === true, wait: o.wait === true, until: ctx.now() + Math.min(UPKEEP_WAIT_MAX_MS, o.maxWaitMs ?? UPKEEP_WAIT_MAX_MS), base: { listingDir: o.listingDir, maker: f.maker, ...(f.listingId !== undefined ? { listingId: f.listingId } : {}) } };
+const untilOf = (ctx, o) => ctx.now() + Math.min(UPKEEP_WAIT_MAX_MS, o.maxWaitMs ?? UPKEEP_WAIT_MAX_MS);
+
+function runOf(o, until, f) {
+  return { ...f, acknowledge: o.acknowledge === true, wait: o.wait === true, until, base: { listingDir: o.listingDir, maker: f.maker, ...(f.listingId !== undefined ? { listingId: f.listingId } : {}) } };
 }
 
 const pendingOf = (f, fin, { what, tx = null, minedIn = null }) => ({ ...f.base, status: 'pending', pending: true, waitingFor: what, tx, minedIn, finalized: fin.number });
@@ -137,9 +143,10 @@ async function pay(ctx, f, p) {
     const gasLimit = ctx.gasLimitFor(await ctx.estimate({ data, value }));
     const price = await ctx.feeCap();
     if (await ctx.rpc(() => ctx.provider.getBalance(f.maker)) < value + gasLimit * price.maxFeePerGas) throw fail('INSUFFICIENT_FUNDS', `${p.name} needs ${eth(value)} and its gas.`);
+    // the last read before the signature is above this check: the wallet signs with the fee read there
     if (timeOver()) return pendingOf(f, fin, { what: p.name });
     signed = true;
-    const rec = await signOnce(ctx, ledger, p.key, what, { data, value, gasLimit, nonce });
+    const rec = await signOnce(ctx, ledger, p.key, what, { data, value, gasLimit, nonce, fee: price });
     await ctx.step(`${p.verb}:signed`);
     await ctx.broadcast(rec);
     await ctx.step(`${p.verb}:sent`);
@@ -190,8 +197,10 @@ async function call(ctx, f, c) {
       continue;
     }
     const gasLimit = ctx.gasLimitFor(await ctx.estimate({ data: w.due.data }));
+    const fee = await ctx.feeCap();
+    // the last read before the signature is above this check: the wallet signs with the fee read there
     if (timeOver()) return pendingOf(f, fin, { what: c.name });
-    const rec = await ctx.sign({ data: w.due.data, gasLimit, nonce: latest });
+    const rec = await ctx.sign({ data: w.due.data, gasLimit, nonce: latest, fee });
     await ctx.step(`${c.verb}:signed`);
     await ctx.broadcast(rec);
     await ctx.step(`${c.verb}:sent`);
@@ -382,8 +391,9 @@ export async function runRollForward(ctx, o) {
   return onListing(ctx, o, async (f) => {
     const id = f.listingId;
     // the successor's folder is read, never written: it is held to the same chain, contract and wallet
-    const { ws: sws, draft: sdraft } = heldDraft(ctx, o.successorDir);
-    const s = readyFolder(ctx, sws, sdraft, f.maker);
+    const sws = openListingFolder(o.successorDir);
+    folderState(ctx, sws, f.maker);
+    const s = readyFolder(ctx, sws, readDraft(o.successorDir), f.maker);
     const sid = await folderListingId(ctx, sws, s.terms);
     if (sid === null) throw fail('BAD_SUCCESSOR', 'The successor\'s folder has no listing on the chain: open it first.');
     const a = f.terms.list.params.artifact;
@@ -457,13 +467,14 @@ export async function runClose(ctx, o) {
  * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
  */
 export async function runWithdraw(ctx, o) {
+  const until = untilOf(ctx, o);
   const maker = await ctx.hunterAddress();
   await ctx.ensureChain();
   const ws = openListingFolder(o.listingDir);
   folderState(ctx, ws, maker);
   return ws.withLock(() => {
     folderState(ctx, ws, maker);
-    const f = runOf(ctx, o, { ws, maker });
+    const f = runOf(o, until, { ws, maker });
     return call(ctx, f, {
       verb: 'withdraw',
       name: 'the withdrawal',

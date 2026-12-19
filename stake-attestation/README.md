@@ -2159,8 +2159,9 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
   the one its opening `fund()` was signed for, or its `list()` made, or else this wallet's newest listing that stores
   every argument of the folder's `list()` (`src/maker/listing.js`), held to those arguments at every block it is read
   at (`LISTING_CHANGED`); a folder with none is `NOT_LISTED`. Before that, every maker verb but `keygen` and `withdraw`
-  holds the folder as `maker open` does: the draft to the folder's key, the saved answer whole, the draft the one the
-  request was made for (`DRAFT_CHANGED`) and the arguments of `list()` the draft's (`LIST_MISMATCH`). An answer of the
+  holds the saved answer as `maker open` does: whole, for the draft the request was made for (`DRAFT_CHANGED`), with
+  the draft's arguments of `list()` (`LIST_MISMATCH`). The upkeep verbs and `status` do not read the disclosure key
+  file: its private half may be kept elsewhere while the listing is looked after. An answer of the
   site's that named another listing's arguments is refused there, and never points a verb at that listing. Each verb that sends prints what it does and costs, sends
   nothing without `--yes`, and is done only once what it did is in the finalized block: until then it ends with
   exit 4, and the same command run again goes on.

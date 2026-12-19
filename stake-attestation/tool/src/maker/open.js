@@ -212,7 +212,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         if (await ctx.rpc(() => ctx.provider.getBalance(maker)) < said + escrow + (gasLimit + FUND_GAS_ALLOWANCE) * price.maxFeePerGas) throw fail('INSUFFICIENT_FUNDS', 'list() and the opening fund() together need the fee, the escrow and their gas.');
         if (timeOver()) return notYet();
         signedNow.add(payKey);
-        const rec = await signOnce(ctx, ledger, 'open:list', { fn: 'list', artifactHash }, { data: listData, gasLimit, nonce });
+        const rec = await signOnce(ctx, ledger, 'open:list', { fn: 'list', artifactHash }, { data: listData, gasLimit, nonce, fee: price });
         await ctx.step('open:list-signed');
         await ctx.broadcast(rec);
         await ctx.step('open:list-sent');
@@ -225,7 +225,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         const gasLimit = ctx.gasLimitFor(await ctx.estimate({ data, value }));
         if (timeOver()) return notYet();
         signedNow.add(payKey);
-        const rec = await signOnce(ctx, ledger, `open:fund:${listingId}`, { fn: 'fund', listingId: String(listingId), feeWei: String(w.fee), escrowWei: String(escrow) }, { data, value, gasLimit, nonce });
+        const rec = await signOnce(ctx, ledger, `open:fund:${listingId}`, { fn: 'fund', listingId: String(listingId), feeWei: String(w.fee), escrowWei: String(escrow) }, { data, value, gasLimit, nonce, fee: price });
         await ctx.step('open:fund-signed');
         await ctx.broadcast(rec);
         await ctx.step('open:fund-sent');

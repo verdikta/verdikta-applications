@@ -51,7 +51,7 @@ export function folderState(ctx, ws, maker = null) {
  * it signs: the answer whole (readyAnswer), the draft the one the request was made for (DRAFT_CHANGED), and the
  * arguments of list() the draft's by the rule the listing page uses (LIST_MISMATCH). The site's answer is trusted only
  * after these: an answer that named another listing's arguments would otherwise send a verb to that listing.
- * @param {object} draft - the folder's draft, held to its key (folder.js heldDraft)
+ * @param {object} draft - the folder's draft (folder.js readDraft; maker open's is held to the folder's key too)
  * @returns {{ maker: string, terms: object }} the wallet the folder is for, and its terms (folderTerms)
  * @throws {ToolError} LISTING_NOT_READY, STATE_MISMATCH, STATE_INVALID, SAVED_ANSWER_CHANGED, DRAFT_CHANGED, LIST_MISMATCH
  */

@@ -563,3 +563,50 @@ test('R1-F4: a ledger with a top-up recorded past the next is refused, and nothi
   for (const nth of [2, 1]) await assert.rejects(m().topUp({ listingDir: dir, amountWei: 3n, nth, acknowledge: true }), (e) => e.code === 'LEDGER_INVALID', String(nth));
   assert.deepEqual(files(dir), broken);
 });
+
+test('R2-F1: with the disclosure key file kept elsewhere, status and every upkeep verb run on the folder; only open needs it', async () => {
+  const { dir, id } = await openDir();
+  const { dir: fixed } = await openDir();
+  for (const d of [dir, fixed]) fs.rmSync(stateFile(d, 'disclosure-key.txt'));
+  const s = await m({ signer: undefined }).status({ listingDir: dir });
+  assert.equal(s.listingId, id);
+  const { fundedUntil } = await w.sa.getListing(id);
+  assert.equal((await m().renew({ listingDir: dir, acknowledge: true, expectPaidUntil: fundedUntil })).status, 'renewed');
+  assert.equal((await m().topUp({ listingDir: dir, amountWei: 2n, nth: 1, acknowledge: true })).status, 'topped-up');
+  assert.equal((await m().hold({ listingDir: dir, acknowledge: true })).status, 'held');
+  assert.equal((await m().rollForward({ listingDir: dir, successorDir: fixed, acknowledge: true })).status, 'rolled');
+  assert.equal((await m().close({ listingDir: dir, acknowledge: true })).status, 'closed');
+  await assert.rejects(m().open({ listingDir: dir, acknowledge: true }), (e) => e.code === 'DISCLOSURE_KEY_MISSING');
+});
+
+/**
+ * A provider of the world's chain whose calls of `methods` take `ms` of the test's clock each: a slow RPC, on a clock
+ * the run reads as its own (the library's `now`).
+ */
+function slow(clock, methods, ms) {
+  const request = async (call) => {
+    if (methods.includes(call.method)) clock.t += ms;
+    return w.hre.network.provider.request(call);
+  };
+  return new ethers.BrowserProvider({ request }, 31337, { cacheTimeout: -1, staticNetwork: true });
+}
+
+test('R1-F6 (round 2): time given to wait that a slow RPC uses up, in the first reads or in the fee read, signs nothing', async () => {
+  const { dir, id } = await openDir();
+  const { fundedUntil } = await w.sa.getListing(id);
+  const runs = [
+    ['hold', (o) => m(o).hold({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 1000 })],
+    ['renew', (o) => m(o).renew({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 1000, expectPaidUntil: fundedUntil })],
+  ];
+  for (const [verb, run] of runs) {
+    for (const [where, methods] of [['the first reads', ['eth_chainId']], ['the fee read', ['eth_gasPrice', 'eth_maxPriorityFeePerGas']]]) {
+      const clock = { t: 0 };
+      const signer = recordingSigner(w);
+      const r = await run({ signer, now: () => clock.t, provider: slow(clock, methods, 1500) });
+      assert.equal(r.pending, true, `${verb}, ${where}`);
+      assert.deepEqual(signer.signed.transactions, [], `${verb}, ${where}`);
+    }
+  }
+  assert.equal((await w.sa.heldAt(id)), 0n);
+  assert.equal((await eventsOf('Renewed', id)).length, 0);
+});

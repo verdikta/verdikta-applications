@@ -74,7 +74,7 @@ export function recipientsOf(bytes) {
 }
 
 /** The folder's saved read of a claim, or null. */
-function savedRead(ws, claimId) {
+export function savedRead(ws, claimId) {
   const bytes = ws.readOptional(claimFile(claimId, 'read.json'));
   if (bytes === null) return null;
   try {

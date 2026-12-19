@@ -193,6 +193,30 @@ describe('GET /api/feed', () => {
     assert.equal((await api.get('/api/feed/events?limit=0')).status, 400);
   });
 
+  test('GET /api/feed/events takes a listing or a maker as a filter (node P53), and pages each as before', async () => {
+    const all = (await (await api.get('/api/feed/events?limit=1000')).json()).events;
+    const id = String(open.listingId);
+    const mine = (await (await api.get(`/api/feed/events?limit=1000&listing=${id}`)).json()).events;
+    assert.ok(mine.length > 0);
+    assert.deepEqual(mine, all.filter((e) => e.listingId === id));
+    // a maker: the events of every listing its Listed events name, and of no other
+    const listed = all.filter((e) => e.name === 'Listed');
+    const maker = listed.find((e) => e.listingId === id).args.maker;
+    const ids = new Set(listed.filter((e) => e.args.maker.toLowerCase() === maker.toLowerCase()).map((e) => e.listingId));
+    const byMaker = (await (await api.get(`/api/feed/events?limit=1000&maker=${maker.toLowerCase()}`)).json()).events;
+    assert.deepEqual(byMaker, all.filter((e) => ids.has(e.listingId)));
+    assert.deepEqual((await (await api.get(`/api/feed/events?limit=1000&maker=0x${'12'.repeat(20)}`)).json()).events, []);
+    // paged: the pages together are the filtered events, in order
+    const first = await (await api.get(`/api/feed/events?limit=2&listing=${id}`)).json();
+    const second = await (await api.get(`/api/feed/events?limit=1000&listing=${id}&after=${encodeURIComponent(first.next)}`)).json();
+    assert.deepEqual([...first.events, ...second.events], mine);
+    // malformed: refused
+    for (const q of ['listing=0', 'listing=x', 'maker=0x12', 'maker=nobody']) {
+      const res = await api.get(`/api/feed/events?${q}`);
+      assert.equal(res.status, 400, q);
+    }
+  });
+
   test('a listing whose fee period lapses leaves the feed; one renewed stays', async () => {
     const fundedUntil = Number((await ctx.sa.getListing(open.listingId)).fundedUntil);
     const now = await latestTimestamp(ctx);

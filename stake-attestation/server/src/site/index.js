@@ -34,7 +34,7 @@
 // of a repository's other listings. It is the projection's (projection.js), of the events up to the answer's block, so
 // it is that block's like the rest of the answer, and no call is made for it. `record` stays the lens's answer, field
 // for field. A held listing is no feed entry (feed.js), its labels never say live, and the badge says it is on hold.
-import { JsonRpcProvider, Network } from 'ethers';
+import { JsonRpcProvider, Network, isAddress } from 'ethers';
 
 import { outcomeRank, stakeAttestation } from '../chain/abi.js';
 import { outputJson } from '../chain/codec.js';
@@ -523,8 +523,12 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
     return { ...drawn.badge, svg: renderBadge({ ...drawn.badge, lines: drawn.lines }) };
   }
 
-  /** The feed's events after `after` ("<block>:<logIndex>"), at most `limit`. */
-  function events({ after = null, limit = 100 } = {}) {
+  /**
+   * The feed's events after `after` ("<block>:<logIndex>"), at most `limit`: of one listing with `listing` (its id), of
+   * one maker's listings with `maker` (an address), or all of them. A filter narrows what is paged; `next` is the
+   * position of the last event answered, as without one.
+   */
+  function events({ after = null, limit = 100, listing = null, maker = null } = {}) {
     const { state, block } = snapshot();
     let from = null;
     if (after !== null) {
@@ -533,8 +537,12 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
       from = [Number(m[1]), Number(m[2])];
     }
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > EVENTS_MAX) throw new SiteError('BAD_LIMIT', `limit is 1 to ${EVENTS_MAX}`, 400);
+    if (listing !== null && !/^[1-9][0-9]{0,19}$/.test(listing)) throw new SiteError('BAD_LISTING', 'listing is a listing id, a whole number from 1', 400);
+    if (maker !== null && !isAddress(maker)) throw new SiteError('BAD_MAKER', 'maker is an address', 400);
     const proj = projectionOf(state);
-    const all = feedEvents(proj, state.events);
+    // node P53: a maker's listings are the ones its Listed events name, as the projection holds them
+    const makers = maker === null ? null : new Set([...proj.listings].filter(([, l]) => String(l.maker).toLowerCase() === maker.toLowerCase()).map(([id]) => String(id)));
+    const all = feedEvents(proj, state.events).filter((e) => (listing === null || e.listingId === listing) && (makers === null || makers.has(e.listingId)));
     const start = from ? all.findIndex((e) => e.blockNumber > from[0] || (e.blockNumber === from[0] && e.logIndex > from[1])) : 0;
     // the chain's events, all of them; each says whether its listing counts at this answer
     const counts = countsAt(state, proj);

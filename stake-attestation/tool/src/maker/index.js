@@ -10,6 +10,7 @@ import { siteUrl } from './site.js';
 import { runMakerStatus } from './status.js';
 import { runClose, runHold, runRenew, runRollForward, runTopUp, runWithdraw } from './upkeep.js';
 import { runDispute, runFlag, runRead, runRelease } from './claims.js';
+import { runDue } from './due.js';
 
 /**
  * @param {object} [options] - createHunter's chain and wallet options (provider, signer, contract, onStep, onNotice,
@@ -117,5 +118,13 @@ export function createMaker(options = {}) {
      * @param {{ listingDir: string, claimId: bigint, statement: Buffer, maxFeeWei?: bigint, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
      */
     dispute: said('dispute', runDispute),
+    /**
+     * What is due on the listings of `dir` (a listing folder, or a folder of them), and until when: each listing's
+     * opening, renewal, funding and close, each open claim's read, flag, decision and dispute, and the wallets'
+     * withdrawals, with their commands. Reads only, and needs no signer. With `wait`, it looks again until something
+     * is due or `maxWaitMs` is over.
+     * @param {{ dir: string, wait?: boolean, maxWaitMs?: number }} o
+     */
+    due: (o) => runDue(ctx, o),
   });
 }

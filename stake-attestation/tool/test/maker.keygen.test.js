@@ -92,12 +92,13 @@ test('maker keygen refuses to replace a key that is there, and never widens or r
 test('maker without a verb, with an unknown one, or with a flag its verb does not take is a usage error', async () => {
   const dir = tmpDir('sa-listing-');
   for (const [argv, said] of [
-    [['maker'], /maker needs a verb: keygen, request, open, status, renew, top-up, hold, roll-forward, close, withdraw, read, flag, release or dispute/],
-    [['maker', 'frobnicate', dir], /maker needs a verb: keygen, request, open, status, renew, top-up, hold, roll-forward, close, withdraw, read, flag, release or dispute/],
+    [['maker'], /maker needs a verb: keygen, request, open, status, renew, top-up, hold, roll-forward, close, withdraw, read, flag, release, dispute or due/],
+    [['maker', 'frobnicate', dir], /maker needs a verb: keygen, request, open, status, renew, top-up, hold, roll-forward, close, withdraw, read, flag, release, dispute or due/],
     [['maker', 'status', dir, '--yes'], /maker status takes no --yes/],
     [['maker', 'hold', dir, '--expect-paid-until', '1'], /maker hold takes no --expect-paid-until/],
     [['maker', 'renew', dir, '--nth', '1'], /maker renew takes no --nth/],
     [['maker', 'read', dir, '--yes'], /maker read takes no --yes/],
+    [['maker', 'due', dir, '--claim', '1'], /maker due takes no --claim/],
     [['maker', 'flag', dir, '--statement', 'x'], /maker flag takes no --statement/],
     [['maker', 'open', dir, '--site', 'http://127.0.0.1:1'], /maker open takes no --site/],
     [['maker', 'request', dir, '--escrow-wei', '1'], /maker request takes no --escrow-wei/],

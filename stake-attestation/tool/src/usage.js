@@ -18,7 +18,7 @@ export const COMMANDS = {
   status: 'Show a claim\'s state and its pending evaluation',
   claim: 'Finalize, settle and withdraw a claim\'s payout',
   appeal: 'Appeal an INVALID to the dispute panel, or re-trigger the appeal\'s round',
-  maker: 'A maker\'s verbs, on a listing folder: keygen, request, open, status, renew, top-up, hold, roll-forward, close, withdraw, read, flag, release, dispute',
+  maker: 'A maker\'s verbs, on a listing folder: keygen, request, open, status, renew, top-up, hold, roll-forward, close, withdraw, read, flag, release, dispute, due',
 };
 
 export const USAGE = `Usage: verdikta-attest <command> [options]
@@ -153,6 +153,14 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      the payments above. --max-fee-wei is the most you agree to pay, which its terms print: without
                      it, or without --yes, nothing is pinned or paid. Refused while the site's keeper does not drive
                      rounds (GET /api/status: keeper.enabled, keeper.rounds, keeper.error)
+                       maker due <listing-dir> [--wait] [--max-wait-ms <n>]
+                     what is due, and until when, on a listing folder or on each listing folder in a folder:
+                     the opening, a renewal (from three days before the paid period ends), a top-up, a close,
+                     and for each claim in the listing's queue, read from the chain: a read, a flag, the fix
+                     window's decision, a dispute; what each claim waits for otherwise; and the wallet's
+                     withdrawal. Each with its command. It reads only, and needs no wallet key. Exit 6 when
+                     something is due, 0 when nothing is, 1 when a folder could not be read and nothing is due.
+                     --wait looks again until something is due, for up to --max-wait-ms (30 minutes at most)
 
 A claim folder holds finding.json, report.md, poc.patch and optionally fix.patch. commit keeps its
 files in <claim-dir>/.verdikta-claim/: back that folder up, since losing its keys forfeits the bond.
@@ -188,6 +196,7 @@ Exit codes:
   3  it needs --yes or --waive-appeal: read what it printed, then run it again with that flag
   4  still pending (a transaction, status --wait out of time, maker request's build, or a maker verb's final block): run the same command again
   5  status --wait: the claim's round ended with no verdict, finalized or not yet: read what it printed
+  6  maker due: something is due for the maker: read what it printed
 
 Options:
   --json             Print the result as JSON

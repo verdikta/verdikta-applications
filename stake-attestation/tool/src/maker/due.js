@@ -35,13 +35,20 @@ export const shellArg = (p) => (/^[\w./@:+-]+$/.test(p) ? p : `'${String(p).repl
  * is one, by name. Links are not followed.
  */
 export function dueFolders(dir) {
-  // a listing folder: its tool folder a folder and its state a file, neither a link (the workspace checks the rest)
+  // a listing folder: its tool folder a folder and its state a file, neither a link (the workspace checks the rest). A
+  // tool folder this user may not look into is one too: its read then fails, and says so, rather than leave it out
   const isListing = (d) => {
+    let st;
     try {
-      const st = fs.lstatSync(path.join(d, LISTING_STATE_DIR));
-      return st.isDirectory() && !st.isSymbolicLink() && fs.lstatSync(path.join(d, LISTING_STATE_DIR, 'state.json')).isFile();
+      st = fs.lstatSync(path.join(d, LISTING_STATE_DIR));
     } catch {
       return false;
+    }
+    if (!st.isDirectory() || st.isSymbolicLink()) return false;
+    try {
+      return fs.lstatSync(path.join(d, LISTING_STATE_DIR, 'state.json')).isFile();
+    } catch (err) {
+      return err.code === 'EACCES' || err.code === 'EPERM';
     }
   };
   let root;

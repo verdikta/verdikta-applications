@@ -297,3 +297,20 @@ test('R1-F6: with --wait, a scan after the first stops once the time given is ov
   assert.equal(r.block, firstBlock, 'the answer is the first scan, whole');
   assert.equal(r.folders[0].claims.length, 3);
 });
+
+test('R3-F1: a listing folder whose tool folder this user may not look into is said, not left out', async () => {
+  const parent = tmpDir('sa-listings-');
+  const { dir } = await openDir({}, parent);
+  const shut = await openDir({}, parent);
+  fs.chmodSync(path.join(shut.dir, '.verdikta-listing'), 0o000);
+  try {
+    const r = await keyless().due({ dir: parent });
+    const named = Object.fromEntries(r.folders.map((f) => [f.listingDir, f]));
+    assert.ok(named[dir].listingId);
+    assert.ok(named[shut.dir].error, 'said by its code');
+    const cli = await runCli(w, ['maker', 'due', parent], { extra: { VERDIKTA_WALLET_KEY: '' } });
+    assert.equal(cli.code, 1, cli.stdout);
+  } finally {
+    fs.chmodSync(path.join(shut.dir, '.verdikta-listing'), 0o700);
+  }
+});

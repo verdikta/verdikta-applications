@@ -1,5 +1,7 @@
 // The round itself: every piece running together, on this machine, against a local chain, a local
-// registry and a local IPFS, with no key that means anything. list -> fund -> commit -> release ->
+// registry and a local IPFS, with no key that means anything. Node P54: every step of the maker's is the tool's
+// (verdikta-attest maker), with no browser: keygen, request, open, read, release, hold, the fixed version's request
+// and open, roll-forward, a dispute of the late claim's verdict, close and withdraw, and what is due between them. list -> fund -> commit -> release ->
 // reveal -> judge (finalize) -> settle -> record, for a claim the jury decides, one the gates settle, one
 // a non-tamper integrity check settles and one every arbiter abstains on. Node P18 adds the settlement
 // safeguards (errata E7-E9): the valid HIGH is above the listing's confirmation size, so the keeper starts
@@ -34,7 +36,8 @@ import {
   arbiterHarness, cleanDockerConfig, leftovers, newRunnerToken, removeRunContainers, removeRunImages, startClient, startIpfs, startLateContainer, startRegistryPair, startServer, startSurvivor, warmSemgrep, LISTING_JURY,
 } from './services.js';
 import { APP_DIR, arbiterCheckout, browserReady, compileContracts, E2E_DIR, installSiblings } from './setup.js';
-import { createTool } from './tool.js';
+import { withStatements } from './statementIpfs.js';
+import { createMakerTool, createTool } from './tool.js';
 
 const CLASS_PLATFORM = codeReview.CLASS_HARD_LIMITS.platform;
 const OPERATOR = '0x0000000000000000000000000000000000000001';
@@ -279,7 +282,8 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
       await owned(late.done, (name) => h.runText(docker, ['rm', '--force', '--volumes', name], { timeoutMs: 60000 }));
     }
     await mined(chain.aggregator.setRequestGasCost(REQUEST_GAS_STAND_IN));
-    const ipfs = await owned(startIpfs(h), (i) => i.close());
+    // the harness's local IPFS, with a dispute's statement taken under its raw CID (node P54, statementIpfs.js)
+    const ipfs = await owned(startIpfs(h).then(withStatements), (i) => i.close());
     const registry = await owned(startRegistryPair(h, docker, instance), (r) => r.remove());
     one('registry.up', Boolean(registry.host && registry.apiUrl), `${registry.host}, read at ${registry.apiUrl}`);
 
@@ -352,8 +356,18 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
 
     // ---------------------------------------------------------------- the project's proof and the listing
     stage('list');
-    const disclosure = codeReview.generateDisclosureKeyPair();
+    // Node P54: the maker's whole life goes through the tool, with no browser: its listing folders, under one folder,
+    // whose disclosure key the tool makes and keeps, and each of its calls, from the request to the withdrawal.
+    const makerTool = createMakerTool({ chain, ipfs, siteUrl: server.url, log });
+    const listingsDir = path.join(workDir, 'listings');
+    const firstDir = path.join(listingsDir, 'first');
+    const stateIn = (dir, name) => JSON.parse(fs.readFileSync(path.join(dir, '.verdikta-listing', name), 'utf8'));
+    const makerDone = (name, r, ok = true) => one(`maker.${name}`, r.code === 0 && ok, `exit ${r.code}: ${r.stderr.slice(0, 400)}`);
+    const keygen = await makerTool('maker', 'keygen', firstDir);
+    makerDone('keygen', keygen, /^age1/.test(keygen.json?.recipient ?? ''));
+    const disclosure = { recipient: keygen.json.recipient };
     const draft = draftSpec({ repo: repository.url, baseCommit: repository.baseCommit, disclosureKey: disclosure.recipient });
+    fs.writeFileSync(path.join(firstDir, 'code_review.json'), `${JSON.stringify(draft, null, 2)}\n`);
     const submit = async (wallet, body) => {
       const challengeRes = await server.post('/api/listings/challenge', body);
       const challenge = await challengeRes.json();
@@ -377,9 +391,14 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     const shell = shellRes.status === 202 ? await follow((await shellRes.json()).id) : await shellRes.json();
     one('listing.shellPrefixRefused', shell.status === 'refused' && shell.validationReport?.refusals?.[0]?.code === 'COMMAND_NOT_ALLOWED' && shell.validationReport.steps?.length === 1, JSON.stringify(shell.validationReport?.refusals ?? shell).slice(0, 400));
 
-    const accepted = await submit(maker, { spec: draft, allowlist: [], maker: maker.address });
-    one('listing.accepted', accepted.status === 202, `HTTP ${accepted.status}`);
-    const view = await follow((await accepted.json()).id);
+    // the tool signs in with the maker's wallet and sends the folder's draft; the round follows the build on the site
+    // as before; and the tool, run again, reads the ready answer and the baseline scan into the folder
+    const firstAsked = await makerTool('maker', 'request', firstDir, '--yes');
+    const requestId = stateIn(firstDir, 'state.json').request?.id;
+    one('listing.accepted', [0, 4].includes(firstAsked.code) && /^[0-9a-f]{32}$/.test(requestId ?? ''), `exit ${firstAsked.code}: ${firstAsked.stderr.slice(0, 400)}`);
+    const view = await follow(requestId);
+    const requested = await makerTool('maker', 'request', firstDir, '--yes');
+    makerDone('request.ready', requested, requested.json?.status === 'ready' && requested.json.listMatches === true && JSON.stringify(stateIn(firstDir, 'list.json')) === JSON.stringify(view.list));
     one('listing.ready', view.status === 'ready', JSON.stringify({ status: view.status, error: view.error, refusal: view.refusal, refusals: view.validationReport?.refusals }));
     const validation = view.validationReport;
     one('listing.commandsAskedFirst', validation.commands?.canary === 'COMMAND_NOT_ALLOWED' && validation.commands.issues?.length === 0 && validation.steps[0]?.name === 'spec', JSON.stringify(validation.commands ?? null));
@@ -401,23 +420,20 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
 
     // The baseline scan: the maker's, through the wallet.
     one('scan.done', view.scan?.status === 'done', JSON.stringify(view.scan));
-    const scanChallenge = await (await server.post(`/api/listings/${view.id}/scan/challenge`, {})).json();
-    const scanRes = await server.post(`/api/listings/${view.id}/scan`, { nonce: scanChallenge.nonce, signature: await maker.signMessage(scanChallenge.message) });
-    const scanAnswer = await scanRes.json();
-    one('scan.makerReads', scanRes.status === 200 && scanAnswer.status === 'done' && Boolean(scanAnswer.scan), `HTTP ${scanRes.status}, ${scanAnswer.status}`);
+    const scanAnswer = stateIn(firstDir, 'scan.json');
+    one('scan.makerReads', requested.json?.scan === 'saved' && scanAnswer.status === 'done' && Boolean(scanAnswer.scan), `the tool's scan ${requested.json?.scan}, ${scanAnswer.status}`);
 
     const sa = chain.sa;
-    const makerSa = sa.connect(maker);
-    const listReceipt = await mined(makerSa.list(view.list.params, view.list.listingCid, view.list.disputeCid, view.list.knownIssueIds));
     const parsedLogs = (receipt) => receipt.logs.map((l) => { try { return sa.interface.parseLog(l); } catch { return null; } }).filter(Boolean);
-    const listed = parsedLogs(listReceipt).find((e) => e.name === 'Listed');
-    const listingId = listed.args.listingId;
+    // list() and the opening fund(), each once, through the tool's send-once rule
+    const opened = await makerTool('maker', 'open', firstDir, '--escrow-wei', String(ESCROW_WEI), '--yes', '--wait');
+    makerDone('open', opened, opened.json?.status === 'opened' && /^0x[0-9a-f]{64}$/.test(opened.json.fundTx ?? ''));
+    const listingId = BigInt(opened.json.listingId);
+    const listed = (await sa.queryFilter(sa.filters.Listed(listingId), chain.fromBlock))[0];
     const artifactHash = listed.args.artifactHash;
-    one('list.artifactHash', artifactHash === view.artifactHash, artifactHash);
+    one('list.artifactHash', artifactHash === view.artifactHash && listed.args.maker === maker.address, artifactHash);
 
     stage('fund');
-    const feeDue = await sa.feeDue(listingId);
-    await mined(makerSa.fund(listingId, feeDue, { value: feeDue + ESCROW_WEI }));
     const listingNow = await sa.getListing(listingId);
     one('fund.opened', Number(listingNow.state) === 1 && listingNow.escrowWei === ESCROW_WEI, `state ${listingNow.state}, escrow ${listingNow.escrowWei}`);
     const inFeed = await settleOutcome(async () => {
@@ -470,7 +486,13 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     });
     const { readExecutionEvidence } = await import(path.join(APP_DIR, 'tool', 'src', 'index.js'));
     const toolDone = (name, r) => one(`tool.${name}`, r.code === 0, `exit ${r.code}: ${r.stderr.slice(0, 400)}`);
-    const makerRelease = (id) => mined(makerSa.release(id));
+    /** The maker's release through the tool: the head of the listing's queue named as the chain has it now. */
+    const makerRelease = async (id) => {
+      const head = (await sa.getListing((await sa.getClaim(id)).listingId)).headClaim;
+      const r = await makerTool('maker', 'release', firstDir, '--claim', String(id), '--expect-head', String(head), '--yes', '--wait');
+      makerDone(`release.${id}`, r, r.json?.status === 'released');
+      return r;
+    };
     const counts = () => ({ runner: runnerProxy.post('/v1/runs').length, ai: aiProxy.post('/api/rank-and-justify').length, provider: providerCalls().length });
     const since = (before) => ({
       runnerCalls: runnerProxy.post('/v1/runs').slice(before.runner),
@@ -508,8 +530,13 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     // The maker reads the proof first: the ciphertext is theirs to decrypt, nothing readable is public.
     const ciphertext = ipfs.get(onChain.ciphertextCid);
     one('valid.disclosure.ciphertextOnIpfs', `0x${sha256(ciphertext)}` === onChain.ciphertextSha256, onChain.ciphertextCid);
-    const plaintext = Buffer.from(codeReview.decryptDisclosure(new Uint8Array(ciphertext), disclosure.identity));
-    one('valid.disclosure.makerDecrypts', `0x${sha256(plaintext)}` === onChain.archiveHash, 'the maker\'s key opens it, and it hashes to the commitment');
+    // what is due says so, and the maker's tool reads the proof into the listing folder alone, printing none of it
+    const dueToRead = await makerTool('maker', 'due', listingsDir);
+    one('maker.due.read', dueToRead.code === 6 && dueToRead.json?.folders?.[0]?.claims?.some((c) => c.claimId === String(validId) && c.due.some((x) => x.action === 'read')), `exit ${dueToRead.code}: ${JSON.stringify(dueToRead.json?.folders?.[0]?.claims ?? dueToRead.stderr).slice(0, 400)}`);
+    const proofRead = await makerTool('maker', 'read', firstDir, '--claim', String(validId));
+    const plaintext = fs.readFileSync(path.join(firstDir, '.verdikta-listing', `claim-${validId}-archive.zip`));
+    one('valid.disclosure.makerDecrypts', proofRead.code === 0 && proofRead.json?.verdict === 'match' && `0x${sha256(plaintext)}` === onChain.archiveHash, `the tool's read: ${proofRead.json?.verdict}; the archive it kept hashes to the commitment`);
+    one('maker.read.printsNoProof', ![proofRead.stdout, proofRead.stderr].some((t) => t.includes(POC_MARKER) || t.includes(REPORT_MARKER)) && fs.readFileSync(path.join(firstDir, '.verdikta-listing', `claim-${validId}-report.md`), 'utf8').includes(REPORT_MARKER), 'the report is in the folder, and on neither stream');
     one('valid.disclosure.notReadable', !ciphertext.includes(POC_MARKER) && !ciphertext.includes(REPORT_MARKER), 'the pinned bytes hold neither the proof nor the report');
     one('valid.embargo.noArbiterYet', runnerProxy.post('/v1/runs').length === runsBeforeCommit && aiProxy.post('/api/rank-and-justify').length === 0 && bridge.rounds.size === 0, 'no arbiter has seen it');
 
@@ -1037,7 +1064,9 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
 
     stage('hold: the maker holds the listing');
     const beforeHold = await listingOnChain(listingId);
-    const holdReceipt = await mined(makerSa.hold(listingId));
+    const held = await makerTool('maker', 'hold', firstDir, '--yes', '--wait');
+    makerDone('hold', held, held.json?.status === 'held' && /^0x[0-9a-f]{64}$/.test(held.json.tx ?? ''));
+    const holdReceipt = await provider.getTransactionReceipt(held.json.tx);
     const heldEvent = parsedLogs(holdReceipt).find((e) => e.name === 'Held');
     const afterHold = await listingOnChain(listingId);
     const heldAt = afterHold.heldAt;
@@ -1243,7 +1272,20 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     const lateJudged = (await eventOf('Judged', lateId))[0];
     one('held.late.judged.outcome', OUTCOMES[Number(lateJudged.args.outcome)] === 'HIGH', OUTCOMES[Number(lateJudged.args.outcome)]);
     const lateJudgedListing = await listingOnChain(listingId);
-    await chain.advance(WINDOWS.dispute + 1);
+    // Node P54: the maker disputes the late claim's verdict with the tool, inside its dispute window: the statement
+    // pinned through the site and held to its CID, the dispute fee paid once. The keeper drives the dispute panel's
+    // round, the panel holds the HIGH, and the claim settles from that verdict, with no wait for the window's end.
+    const statementFile = path.join(workDir, 'dispute-statement.txt');
+    fs.writeFileSync(statementFile, 'This late claim repeats the finding paid twice on this version: the panel is asked to judge it again.\n');
+    const disputeFee = await sa.disputeFee(listingId);
+    const disputed = await makerTool('maker', 'dispute', firstDir, '--claim', String(lateId), '--statement', statementFile, '--max-fee-wei', String(disputeFee), '--yes', '--wait');
+    makerDone('dispute', disputed, disputed.json?.status === 'disputed' && disputed.json.feeWei === String(disputeFee));
+    const disputedEvent = (await eventOf('Disputed', lateId))[0];
+    one('maker.dispute.statement', disputedEvent?.args.statementCid === disputed.json.statementCid && Buffer.from(ipfs.get(disputed.json.statementCid) ?? []).equals(fs.readFileSync(statementFile)), `the chain names ${disputedEvent?.args.statementCid}, pinned as the statement's bytes`);
+    await bridge.done(disputedEvent.args.requestId);
+    const lateDisputeRound = await bridge.quiet(disputedEvent.args.requestId);
+    one('maker.dispute.addendum', codeReview.parseAddendum(String(lateDisputeRound.addendum)).dispute?.statementCid === disputed.json.statementCid, 'the panel\'s request names the statement in its dispute line');
+    const disputeGas = (await provider.getTransactionReceipt(disputed.json.tx)).fee;
     await stateIs(lateId, 'Settled');
     const lateSettled = (await eventOf('Settled', lateId))[0];
     const lateFinal = await sa.getClaim(lateId);
@@ -1261,13 +1303,15 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     // the escrow, twice, asks no confirmation here and moves no wei of the escrow: the bond and the unspent prepay
     // come back to the hunter, and nothing else moves.
     const afterLateSettle = await listingOnChain(listingId);
-    one('held.late.noConfirmation', (await eventOf('ConfirmationRequested', lateId)).length === 0 && (await eventOf('DisputeJudged', lateId)).length === 0, `${(await eventOf('ConfirmationRequested', lateId)).length} confirmation(s) asked for claim ${lateId}`);
+    const lateVerdicts = await eventOf('DisputeJudged', lateId);
+    one('held.late.noConfirmation', (await eventOf('ConfirmationRequested', lateId)).length === 0 && lateVerdicts.length === 1 && DISPUTE_RESULTS[Number(lateVerdicts[0].args.result)] === 'Held' && OUTCOMES[Number(lateVerdicts[0].args.outcome)] === 'HIGH', `${(await eventOf('ConfirmationRequested', lateId)).length} confirmation(s) asked for claim ${lateId}; the maker's dispute: ${lateVerdicts.map((e) => DISPUTE_RESULTS[Number(e.args.result)]).join(', ')}`);
     // the baseline is the escrow once the earlier claim was paid, before this claim's release: a debit while it was
     // revealed or judged shows at Judged, and one at the settle shows at Settled
     expect(lateNoAwardChecks('held', { paidWei: lateFinal.paidWei, owedWei: lateFinal.owedWei, baseline: afterHeldPaid.escrowWei, judged: lateJudgedListing.escrowWei, settled: afterLateSettle.escrowWei }));
     expect(moneyChecks('late', [
       { name: 'bondBack', before: hunterAfterLateReveal, after: await balance(hunter), expected: BOND_WEI + (lateRound.required - lateRound.spent) },
-      { name: 'makerUntouched', before: makerBeforeLateJudge, after: await balance(maker), expected: 0n },
+      // the maker's dispute: its fee and gas, less what the panel's round did not spend, which comes back
+      { name: 'makerPaysTheDispute', before: makerBeforeLateJudge, after: await balance(maker), expected: -disputeGas - disputedEvent.args.prepayWei + (lateDisputeRound.required - lateDisputeRound.spent) },
     ]));
     one('held.late.settled.stillOnHold', afterLateSettle.heldAt === heldAt && afterLateSettle.acceptsCommits === false && afterLateSettle.state === stateAfterHeld && afterLateSettle.pendingClaims === 0n && afterLateSettle.headClaim === 0n, `heldAt ${afterLateSettle.heldAt}, ${afterLateSettle.state}, ${afterLateSettle.pendingClaims} pending, first in the queue ${afterLateSettle.headClaim}`);
     // the site's record: one late claim, a HIGH, none expired; the stake's own claims and verdicts as they were before
@@ -1321,9 +1365,17 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     const fixCommit = repository.publishFix();
     one('held.fix.publishedAfterTheHold', mainBeforeFix === repository.documentsCommit && repository.mirrorHead() === fixCommit && ![repository.baseCommit, repository.documentsCommit].includes(fixCommit) && (await sa.heldAt(listingId)) === heldAt,
       `the repository's main was ${mainBeforeFix} from before the hold until now, and is ${repository.mirrorHead()} with the fix; the listing has been on hold since ${heldAt}`);
-    const fixRes = await submit(maker, { spec: draftSpec({ repo: repository.url, baseCommit: fixCommit, disclosureKey: disclosure.recipient }), allowlist: [], maker: maker.address });
-    one('held.fix.accepted', fixRes.status === 202, `HTTP ${fixRes.status}`);
-    const fixView = await follow((await fixRes.json()).id);
+    // a folder of its own, with a key of its own, beside the first one
+    const fixDir = path.join(listingsDir, 'fixed');
+    const fixKeygen = await makerTool('maker', 'keygen', fixDir);
+    makerDone('fix.keygen', fixKeygen, /^age1/.test(fixKeygen.json?.recipient ?? ''));
+    fs.writeFileSync(path.join(fixDir, 'code_review.json'), `${JSON.stringify(draftSpec({ repo: repository.url, baseCommit: fixCommit, disclosureKey: fixKeygen.json.recipient }), null, 2)}\n`);
+    const fixAsked = await makerTool('maker', 'request', fixDir, '--yes');
+    const fixRequestId = stateIn(fixDir, 'state.json').request?.id;
+    one('held.fix.accepted', [0, 4].includes(fixAsked.code) && /^[0-9a-f]{32}$/.test(fixRequestId ?? ''), `exit ${fixAsked.code}: ${fixAsked.stderr.slice(0, 400)}`);
+    const fixView = await follow(fixRequestId);
+    const fixRequested = await makerTool('maker', 'request', fixDir, '--yes');
+    makerDone('fix.request.ready', fixRequested, fixRequested.json?.status === 'ready' && fixRequested.json.listMatches === true);
     const fixSteps = (fixView.validationReport?.steps ?? []).filter((x) => x.status === 'ok').map((x) => x.name);
     one('held.fix.validated', fixView.status === 'ready' && ['control', 'fetch', 'build', 'listingCheck'].every((x) => fixSteps.includes(x)) && fixView.list?.params?.artifact?.baseCommit === fixCommit,
       JSON.stringify({ status: fixView.status, steps: fixSteps, commit: fixView.list?.params?.artifact?.baseCommit, refusals: fixView.validationReport?.refusals, error: fixView.error }).slice(0, 500));
@@ -1340,11 +1392,11 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
       `the old proof against the fixed version: ${fixedCheck.json?.forecast?.verdict}; ${fixedGates.map((g) => `${g.name} ${g.status}`).join(', ') || fixedCheck.stderr.slice(0, 300)}`);
     // as after the other listings: the image lives in the registry only
     await removeRunImages(h, docker, instance);
-    const successorListed = parsedLogs(await mined(makerSa.list(fixView.list.params, fixView.list.listingCid, fixView.list.disputeCid, fixView.list.knownIssueIds))).find((e) => e.name === 'Listed');
-    const successorId = successorListed.args.listingId;
+    const fixOpened = await makerTool('maker', 'open', fixDir, '--escrow-wei', String(ESCROW_WEI), '--yes', '--wait');
+    makerDone('fix.open', fixOpened, fixOpened.json?.status === 'opened');
+    const successorId = BigInt(fixOpened.json.listingId);
+    const successorListed = (await sa.queryFilter(sa.filters.Listed(successorId), chain.fromBlock))[0];
     const successorHash = successorListed.args.artifactHash;
-    const successorFee = await sa.feeDue(successorId);
-    await mined(makerSa.fund(successorId, successorFee, { value: successorFee + ESCROW_WEI }));
     await settleOutcome(async () => {
       const { json } = await server.get('/api/feed');
       return json.listings?.some((l) => l.listingId === String(successorId)) ? json : null;
@@ -1354,7 +1406,9 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     stage('hold: roll forward to the fixed version');
     const beforeRoll = await listingOnChain(listingId);
     one('held.roll.fromOnHold', beforeRoll.heldAt === heldAt && beforeRoll.state === stateAfterHeld && beforeRoll.pendingClaims === 0n, `the old listing is ${beforeRoll.state} and on hold since ${beforeRoll.heldAt} when it rolls`);
-    const rollReceipt = await mined(makerSa.rollForward(listingId, successorId));
+    const rolledForward = await makerTool('maker', 'roll-forward', firstDir, '--successor', fixDir, '--yes', '--wait');
+    makerDone('rollForward', rolledForward, rolledForward.json?.status === 'rolled' && rolledForward.json.successorId === String(successorId));
+    const rollReceipt = await provider.getTransactionReceipt(rolledForward.json.tx);
     const rolledEvent = parsedLogs(rollReceipt).find((e) => e.name === 'RolledForward');
     const rolledOnChain = { old: await listingOnChain(listingId), successor: await listingOnChain(successorId) };
     const rolledSite = await settleOutcome(async () => {
@@ -1377,6 +1431,25 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     }));
     // the version the record now names as the one that fixed this one is the commit published after the hold
     one('held.roll.toTheFix', rolledEvent?.args.successorArtifactHash === successorHash && rolledSite.successorRecord.artifact?.baseCommit === fixCommit, `rolled to artifact hash ${rolledEvent?.args.successorArtifactHash}, the record of commit ${rolledSite.successorRecord.artifact?.baseCommit}`);
+
+    // ---------------------------------------------------------------- the maker's last steps (node P54)
+    // The old listing rolled forward with nothing left on it: what is due says close it; the tool closes it, its escrow
+    // comes back, and the wallet withdraws what the contract holds for it. Then nothing is due on either listing.
+    stage('maker: close the old listing, and withdraw');
+    const dueAfterRoll = await makerTool('maker', 'due', listingsDir);
+    const firstDue = dueAfterRoll.json?.folders?.find((f) => f.listingDir === firstDir);
+    one('maker.due.close', dueAfterRoll.code === 6 && firstDue?.due?.some((x) => x.action === 'close'), `exit ${dueAfterRoll.code}: ${JSON.stringify(firstDue?.due ?? dueAfterRoll.stderr).slice(0, 400)}`);
+    const escrowAtClose = (await sa.getListing(listingId)).escrowWei;
+    const makerBeforeClose = await balance(maker);
+    const closed = await makerTool('maker', 'close', firstDir, '--yes', '--wait');
+    makerDone('close', closed, closed.json?.status === 'closed' && closed.json.escrowReturnedWei === String(escrowAtClose) && LISTING_STATES[Number((await sa.getListing(listingId)).state)] === 'Closed');
+    const closeGas = (await provider.getTransactionReceipt(closed.json.tx)).fee;
+    const owedToMaker = await sa.withdrawable(maker.address);
+    expect(moneyChecks('close', [{ name: 'escrowBack', before: makerBeforeClose, after: await balanceAfterTx(maker, closed.json.tx), expected: escrowAtClose - closeGas }]));
+    const withdrew = await makerTool('maker', 'withdraw', firstDir, '--yes', '--wait');
+    makerDone('withdraw', withdrew, withdrew.json?.status === (owedToMaker > 0n ? 'withdrawn' : 'nothing') && (await sa.withdrawable(maker.address)) === 0n);
+    const dueAtEnd = await makerTool('maker', 'due', listingsDir);
+    one('maker.due.nothing', dueAtEnd.code === 0 && dueAtEnd.json?.due === 0 && dueAtEnd.json.folders.length === 2, `exit ${dueAtEnd.code}: ${JSON.stringify(dueAtEnd.json?.folders?.map((f) => f.due) ?? dueAtEnd.stderr).slice(0, 400)}`);
 
     // ---------------------------------------------------------------- nothing live
     stage('nothing live');

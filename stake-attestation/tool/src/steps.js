@@ -28,3 +28,8 @@ export const REVEAL_STEPS = Object.freeze([
   'reveal:mined',
   'reveal:saved',
 ]);
+
+/** The maker's long flow (node P50; src/maker/request.js): what is saved is saved before each step. */
+export const MAKER_STEPS = Object.freeze({
+  request: Object.freeze(['request:signed', 'request:sent', 'request:ready', 'request:scan-saved']),
+});

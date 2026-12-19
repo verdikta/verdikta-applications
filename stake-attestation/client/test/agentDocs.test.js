@@ -69,7 +69,8 @@ const inMakerPart = (name, text, at) => name === 'agents.txt' && at >= partTwoAt
 // ------------------------------------------------------------------------------------------- the tool
 
 const toolSrc = (f) => read('tool', 'src', f);
-const toolSources = () => fs.readdirSync(path.join(APP, 'tool', 'src')).filter((f) => f.endsWith('.js')).map(toolSrc).join('\n');
+// every source of the tool, its folders' too (node P50: the maker's verbs are in src/maker/)
+const toolSources = () => fs.readdirSync(path.join(APP, 'tool', 'src'), { recursive: true }).filter((f) => f.endsWith('.js')).sort().map(toolSrc).join('\n');
 const quoted = (text) => [...text.matchAll(/'([^']*)'/g)].map((m) => m[1]);
 
 function commands() {
@@ -1579,6 +1580,8 @@ const [SOL, LOGIC, RULES, LENS] = ['StakeAttestation.sol', 'libraries/ClaimLogic
 const [WALLET_AUTH, SERVER, SERVICE, REQUEST, STATEMENT, KEEPER, SITE_INDEX] = ['auth/walletAuth.js', 'app.js', 'listing/service.js', 'listing/request.js', 'dispute/statement.js', 'site/keeper.js', 'site/index.js'].map((f) => `server/src/${f}`);
 const [LIST_PAGE, FUND_PAGE, ACTIONS, EXTRAS, CLAIM_PAGE, CHECK_PAGE, SCAN_PAGE] = ['ListAndFund', 'FundListing', 'ListingActions', 'ListingExtras', 'ClaimPage', 'CheckPage', 'ScanPanel'].map((f) => `client/src/components/${f}.jsx`);
 const [DRAFT, CHECK, KEY] = ['draft.js', 'check.js', 'disclosure.js'].map((f) => `client/src/lib/${f}`);
+// the check of list()'s arguments: the page's and the tool's, one rule in the shared package (node P50)
+const MISMATCHES = 'shared/src/listMismatches.js';
 const [PROOF, AGE, SPEC] = ['shared/src/controlProof.js', '@common/src/codeReview/disclosure.js', '@common/docs/CODE_REVIEW_SPECIFICATION.md'];
 
 /** The server's codes Part 2 names, and the one of common's, each with the file that answers it. No other is named. */
@@ -1727,13 +1730,13 @@ const FACTS = {
   ],
   checks: [
     ['M7', 'Send them only when they are what you asked for, as the site\'s page does', LIST_PAGE, '{!listed && mismatches.length === 0 && ('],
-    ['M7', '`disclosureKey`: the bytes32 of your own recipient (section 13). This above all', DRAFT, 'if (key === null || lower(p.disclosureKey) !== lower(key)) out.push(\'disclosureKey\');'],
-    ['M7', '`artifact`: its `kind` (0 a repository, 1 a contract), `repo` and `baseCommit`; `chainId` and `addr`, a contract\'s own, and for a repository 0 and the zero address', 'server/src/listing/listParams.js', 'const ARTIFACT_KIND = Object.freeze({ repo: 0, contract: 1 });', DRAFT, 'if (Number(a.kind) !== (contract ? 1 : 0) || a.repo !== spec.repo || a.baseCommit !== spec.baseCommit || String(a.chainId) !== (contract ? String(spec.artifact.chainId) : \'0\')', SOL, 'require(a.chainId == 0 && a.addr == address(0), "repo artifact has a deployment");'],
-    ['M7', '`lowestClassCounted`, from 2 for LOW to 5 for CRITICAL', DRAFT, 'const OUTCOME_OF_CLASS = Object.freeze({ LOW: 2, MEDIUM: 3, HIGH: 4, CRITICAL: 5 });'],
+    ['M7', '`disclosureKey`: the bytes32 of your own recipient (section 13). This above all', MISMATCHES, 'if (key === null || lower(p.disclosureKey) !== lower(key)) out.push(\'disclosureKey\');', DRAFT, 'export { listMismatches } from \'@verdikta/stake-attestation-shared/list-mismatches\';'],
+    ['M7', '`artifact`: its `kind` (0 a repository, 1 a contract), `repo` and `baseCommit`; `chainId` and `addr`, a contract\'s own, and for a repository 0 and the zero address', 'server/src/listing/listParams.js', 'const ARTIFACT_KIND = Object.freeze({ repo: 0, contract: 1 });', MISMATCHES, 'if (num(a.kind) !== (contract ? 1 : 0) || a.repo !== spec.repo || a.baseCommit !== spec.baseCommit || text(a.chainId) !== (contract ? String(spec.artifact.chainId) : \'0\')', SOL, 'require(a.chainId == 0 && a.addr == address(0), "repo artifact has a deployment");'],
+    ['M7', '`lowestClassCounted`, from 2 for LOW to 5 for CRITICAL', MISMATCHES, 'const OUTCOME_OF_CLASS = Object.freeze({ LOW: 2, MEDIUM: 3, HIGH: 4, CRITICAL: 5 });'],
     ['M7', '`awards`, in wei, LOW to CRITICAL', SOL, 'uint256[4] awards; // wei, by class: [LOW, MEDIUM, HIGH, CRITICAL]'],
     ['M8', '`list`, then the opening `fund`: both from the maker\'s wallet, on Base Sepolia', SOL, 'l.maker = msg.sender;', SOL, 'require(msg.sender == l.maker, "not maker");'],
-    ['M7', '`fixWindow`, `disputeWindow`, `disclosureGrace` and `revealWindow`: your days and hours, in seconds', DRAFT, 'if (Number(p.fixWindow) !== spec.stake.fixWindowDays * 86400) out.push(\'fixWindow\'); if (Number(p.disputeWindow) !== spec.stake.disputeWindowHours * 3600) out.push(\'disputeWindow\');'],
-    ['M7', '`knownIssueIds`: each entry\'s `id` without its "sha256:", as 0x hex', DRAFT, 'const ids = (sent.knownIssues ?? []).map((k) => `0x${k.id.slice(\'sha256:\'.length)}`).sort();'],
+    ['M7', '`fixWindow`, `disputeWindow`, `disclosureGrace` and `revealWindow`: your days and hours, in seconds', MISMATCHES, 'if (num(p.fixWindow) !== spec.stake.fixWindowDays * 86400) out.push(\'fixWindow\'); if (num(p.disputeWindow) !== spec.stake.disputeWindowHours * 3600) out.push(\'disputeWindow\');'],
+    ['M7', '`knownIssueIds`: each entry\'s `id` without its "sha256:", as 0x hex', MISMATCHES, 'issues.map((k) => `0x${k.id.slice(\'sha256:\'.length)}`).sort()'],
     ['M7', '`oracle`, in `params`, is the site\'s, not yours: the arbiter class, the fee ceilings an evaluation and a dispute are requested with, and the fee floor `minOracleFee`, as the site sets them for every listing', 'server/src/listing/listParams.js', 'oracle: { ...oracle, ...(oracle.jury ? { jury: { ...oracle.jury } } : {}) },', 'server/src/listing/service.js', 'oracle: listingOracle(config, job.request.juryClass),', SOL, 'uint256 minOracleFee; // fee floor (wei; 0 = none): every juror (and beacon) of every'],
     ['M7', 'Its `jury` and `withBeacons` are your `juryClass`\'s: compare them with that class\'s preset (M3): `jury`, its `K`, `M`, `N`, `P` and `timeout`, and `withBeacons` are what `listingOracleOf` in that file gives for the class, but that `withBeacons` may be true where the site asks for beacons on every listing', 'server/src/listing/listParams.js', 'const preset = listingOracleOf(juryClass);', 'server/src/listing/listParams.js', 'withBeacons: Boolean(config.oracle.withBeacons || preset.withBeacons), jury: { ...(config.oracleJuryFixed ? config.oracle.jury : preset.jury) },', 'shared/src/classPresets.js', 'export function listingOracleOf(key) {', 'shared/src/classPresets.js', 'return { jury: { ...c.jury, timeout: Math.max(c.jury.timeout, LISTING_ROUND_TIMEOUT) }, withBeacons: c.withBeacons };'],
     ['M7', 'A site may give every listing one jury of its own: that too is a jury you did not ask for', 'server/src/config.js', '// SA_ORACLE_JURY was set: every listing has that jury, whatever its class oracleJuryFixed: oracleJury(env) !== null,'],
@@ -2108,9 +2111,11 @@ test('node P49: the disclosure key is an age key: how it is made, its two forms,
 test('node P49: for each call a maker sends, the checks the site\'s page makes before it sends are said as the caller\'s own', () => {
   assert.deepEqual(unsaid(agents(), 'checks'), []);
   holdsInSource('checks');
-  // M7: every argument the page compares with the request is named, and the oracle settings are not among them
-  const compared = [...source(DRAFT).slice(source(DRAFT).indexOf('export function listMismatches')).matchAll(/out\.push\('(\w+)'\)/g)].map((m) => m[1]);
-  assert.deepEqual(compared, ['artifact', 'disclosureKey', 'awards', 'lowestClassCounted', 'bondWei', 'fixWindow', 'disputeWindow', 'disclosureGrace', 'revealWindow', 'allowlist', 'valueAtRiskUsd', 'knownIssueIds']);
+  // M7: every argument the rule compares with the request is named, the jury's two among them (v2: the tool compares
+  // them with the class's; the page shows them), and the rest of the oracle settings are not
+  const compared = [...source(MISMATCHES).slice(source(MISMATCHES).indexOf('export function listMismatches')).matchAll(/out\.push\('(\w+)'\)/g)].map((m) => m[1]);
+  assert.deepEqual(compared, ['artifact', 'disclosureKey', 'awards', 'lowestClassCounted', 'bondWei', 'fixWindow', 'disputeWindow', 'disclosureGrace', 'revealWindow', 'allowlist', 'valueAtRiskUsd', 'knownIssueIds', 'jury', 'withBeacons']);
+  assert.match(source('tool/src/maker/folder.js'), /listMismatches\([^;]*, keyBytes32, listingOracleOf\(draft\.juryClass \?\? DEFAULT_LISTING_CLASS\)\);/, 'the tool gives the rule the class\'s jury');
   const m7 = makerSteps(agents()).get(7).flat;
   for (const name of compared) assert.ok(m7.slice(m7.indexOf('Compare with your request:')).includes(`\`${name}\``), `M7 names ${name}`);
   // each call that is sent has a "Before" in its step, and a statement's size is common's
@@ -2149,6 +2154,11 @@ const sendsIn = (src, fn) => src.split(new RegExp(`(?:send\\(ctx, |encode\\()'${
  * withdrawal (tool/src/claim.js; `status` only tries a finalize and a draw, by a dry run). One more of any is a maker's.
  */
 const HUNTER_SENDS = { drawJury: 1, finalize: 1, settle: 1, withdraw: 1 };
+/**
+ * The calls the tool encodes and never sends (node P50): `maker request` encodes list() once, to hold a ready answer to
+ * arguments the contract can take (tool/src/maker/request.js, whole). One more encoding of any is a send.
+ */
+const ENCODED_ONLY = { list: 1 };
 
 /**
  * Criterion 7: each step says whether a command of the tool does it, and "none" is said only while none does. `src`
@@ -2165,7 +2175,7 @@ function toolProblems(text, src = toolSources(), cli = commands()) {
       for (const c of HUNTER_COMMANDS) if (new RegExp(`\`verdikta-attest ${c}\\b`).test(step.tool)) out.push(`M${n}'s Tool line names the hunter's command ${c}`);
       continue;
     }
-    for (const [m, fn] of SENDS) if (m === n && sendsIn(src, fn) > (HUNTER_SENDS[fn] ?? 0)) out.push(`M${n} says no tool does it, and the tool sends ${fn}`);
+    for (const [m, fn] of SENDS) if (m === n && sendsIn(src, fn) > (HUNTER_SENDS[fn] ?? 0) + (ENCODED_ONLY[fn] ?? 0)) out.push(`M${n} says no tool does it, and the tool sends ${fn}`);
     for (const [m, sign] of TOOL_SIGNS) if (m === n && sign.test(src)) out.push(`M${n} says no tool does it, and the tool's source has ${sign}`);
   }
   const lines = [...steps.values()].map((s) => s.tool ?? '');
@@ -2176,7 +2186,7 @@ function toolProblems(text, src = toolSources(), cli = commands()) {
   return out;
 }
 
-test('node P49: each step says whether a tool verb does it: none does today, and "none" is found out as soon as the tool does the step', () => {
+test('node P49: each step says whether a tool verb does it, and "none" is found out as soon as the tool does the step', () => {
   assert.deepEqual(toolProblems(agents()), []);
   assert.equal(makerSteps(agents()).size, STEPS.length);
   for (const c of HUNTER_COMMANDS) assert.ok(commands().includes(c), c);
@@ -2184,6 +2194,11 @@ test('node P49: each step says whether a tool verb does it: none does today, and
   for (const fn of ['reveal', 'disclose', 'finalize']) assert.ok(sendsIn(toolSources(), fn) >= 1, fn);
   // what the hunter's `claim` and `status` do, in their two files alone: the count a step that says none starts from
   for (const [fn, times] of Object.entries(HUNTER_SENDS)) assert.equal(sendsIn(toolSrc('claim.js') + toolSrc('status.js'), fn), times, fn);
+  // and what `maker request` encodes and does not send, in its file alone: one encoding of list(), inside the check of a
+  // ready answer, and no send of anything
+  for (const [fn, times] of Object.entries(ENCODED_ONLY)) assert.equal(sendsIn(toolSrc('maker/request.js'), fn), times, fn);
+  assert.match(toolSrc('maker/request.js'), /function whole\(ctx, view, maker\) \{[\s\S]{0,300}?ctx\.encode\('list', /);
+  assert.doesNotMatch(toolSources(), /send\(ctx, 'list'/);
   // The cases below run on a guide, a source and a command list of the test's own, so they stay as they are on the
   // day a step of the real guide gets its command: every step says none, and the source sends what the hunter's does
   const head = 'No tool yet. `verdikta-attest` is the hunter\'s: it has no command for a maker.';

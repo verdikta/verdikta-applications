@@ -1,0 +1,49 @@
+// The maker's side of the library (node P50): one object with the maker's verbs, as createHunter is the hunter's.
+// The CLI is a thin layer over it, and an agent drives it directly. No wallet, key or secret is on the returned
+// object: it holds functions only.
+import { makeContext } from '../context.js';
+import { fail } from '../errors.js';
+import { heldDraft, runKeygen } from './folder.js';
+import { runRequest } from './request.js';
+import { siteUrl } from './site.js';
+
+/**
+ * @param {object} [options] - createHunter's chain and wallet options (provider, signer, contract, onStep, onNotice,
+ *   pollMs, waitMs, receiptGraceMs), and:
+ * @param {string} [options.site] - the site's base URL (default: the public site): https, or http on this machine
+ * @param {typeof fetch} [options.fetch] - the fetch the site is called with
+ */
+export function createMaker(options = {}) {
+  const ctx = makeContext({ ...options, site: siteUrl(options.site) });
+  /**
+   * What must be said before anything is signed needs somewhere to go: a caller gives it one. And only `true` is a
+   * yes: a caller's "false", read from a form or the environment, signs and sends nothing.
+   */
+  const said = (verb, run) => async (o) => {
+    if (!ctx.onNotice) throw fail('USAGE', `${verb} needs onNotice, for what must be said before anyone signs.`);
+    return run(ctx, { ...o, acknowledge: o?.acknowledge === true, sendAgain: o?.sendAgain === true });
+  };
+  return Object.freeze({
+    /**
+     * Makes the folder's disclosure key pair: the private half to a file only its owner reads, never replaced; the
+     * public half comes back. Needs no wallet, chain or site.
+     * @param {{ listingDir: string }} o
+     * @returns {Promise<{ listingDir: string, keyFile: string, recipient: string, bytes32: string }>}
+     */
+    keygen: (o) => runKeygen(o),
+    /**
+     * Holds the folder's draft to the folder's key, on this machine alone: what request does first.
+     * @param {{ listingDir: string }} o @returns {{ recipient: string, bytes32: string }} the folder's key
+     */
+    checkDraft: (o) => heldDraft(ctx, o.listingDir).key,
+    /**
+     * Asks the site to build and sign a listing of the folder's draft, follows the build with `wait` for up to
+     * `maxWaitMs`, and saves the answer. Nothing is signed or sent without `acknowledge`. A build not over comes back
+     * with `pending: true`, and a call again goes on from the saved id.
+     * After a request whose answer was lost and whose sign-in the site then refused, another is sent for that draft
+     * only with `sendAgain: true`.
+     * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number, sendAgain?: boolean }} o
+     */
+    request: said('request', runRequest),
+  });
+}

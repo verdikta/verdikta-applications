@@ -35,8 +35,9 @@ after(async () => {
  * run, and `ctl.hideReceipts` holds the hashes whose receipts the node does not serve. Everything else is the chain's.
  */
 function finality() {
-  const ctl = { number: null, down: false, lowFundEstimate: false, hideReceipts: new Set() };
+  const ctl = { number: null, down: false, lowFundEstimate: false, hideReceipts: new Set(), onEstimate: null };
   const request = async (call) => {
+    if (call.method === 'eth_estimateGas') ctl.onEstimate?.(call);
     if (call.method === 'eth_estimateGas' && ctl.lowFundEstimate && String(call.params?.[0]?.data ?? '').startsWith(w.sa.interface.getFunction('fund').selector)) return '0x7530';
     if (call.method === 'eth_getTransactionReceipt' && ctl.hideReceipts.has(String(call.params?.[0]).toLowerCase())) return null;
     if (call.method === 'eth_getBlockByNumber' && ['finalized', 'safe'].includes(call.params?.[0])) {
@@ -401,4 +402,16 @@ test('R1-F5: a fund() in a final block whose receipt the node does not serve is 
   const done = await open(dir, { acknowledge: true }, { provider });
   assert.equal(done.status, 'opened');
   assert.equal(done.fundTx, hash);
+});
+
+test('R1-F3 (round 2): time that runs out during the reads before a signature signs nothing', async () => {
+  const dir = await readyDir();
+  const { provider, ctl } = finality();
+  let skew = 0;
+  ctl.onEstimate = () => { skew = 10 * 60 * 60 * 1000; };
+  const signer = recordingSigner(w);
+  const r = await open(dir, { acknowledge: true, wait: true, maxWaitMs: 60_000 }, { provider, signer, now: () => Date.now() + skew });
+  assert.equal(r.pending, true);
+  assert.deepEqual(signer.signed.transactions, []);
+  assert.equal(ledgerOf(dir).length, 0);
 });

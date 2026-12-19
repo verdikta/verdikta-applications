@@ -209,8 +209,10 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         const last = ledger.records(payKey).at(-1);
         throw fail('PAYMENT_UNPAID', `Transaction ${last?.hash}, signed in this run, ${last?.fate?.kind === 'reverted' ? 'reverted' : 'lost its nonce to another transaction'} in block ${last?.fate?.block}. Nothing more was signed in this run: find out why, then run open again.`);
       }
-      // nothing is signed past the time given to wait
-      if (wait && ctx.now() >= until) return pendingResult({ rec: null, what: w.due === 'list' ? 'list()' : 'the opening fund()', listingId: listingId ?? undefined }, fin);
+      // nothing is signed past the time given to wait: looked at here, and again just before the wallet signs
+      const timeOver = () => wait && ctx.now() >= until;
+      const notYet = () => pendingResult({ rec: null, what: w.due === 'list' ? 'list()' : 'the opening fund()', listingId: listingId ?? undefined }, fin);
+      if (timeOver()) return notYet();
       let nonce;
       try {
         nonce = await quietNonce(ctx, maker, fin);
@@ -227,6 +229,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         // a wallet that cannot pay for both is told before the first, so no listing is left waiting for its payment
         const price = await ctx.feeCap();
         if (await ctx.rpc(() => ctx.provider.getBalance(maker)) < said + escrow + (gasLimit + FUND_GAS_ALLOWANCE) * price.maxFeePerGas) throw fail('INSUFFICIENT_FUNDS', 'list() and the opening fund() together need the fee, the escrow and their gas.');
+        if (timeOver()) return notYet();
         signedNow.add(payKey);
         const rec = await signOnce(ctx, ledger, 'open:list', { fn: 'list', artifactHash }, { data: listData, gasLimit, nonce });
         await ctx.step('open:list-signed');
@@ -239,6 +242,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         const price = await ctx.feeCap();
         if (await ctx.rpc(() => ctx.provider.getBalance(maker)) < value + FUND_GAS_ALLOWANCE * price.maxFeePerGas) throw fail('INSUFFICIENT_FUNDS', `Listing ${listingId} is listed and not yet open: fund() needs ${eth(value)} and its gas.`);
         const gasLimit = ctx.gasLimitFor(await ctx.estimate({ data, value }));
+        if (timeOver()) return notYet();
         signedNow.add(payKey);
         const rec = await signOnce(ctx, ledger, `open:fund:${listingId}`, { fn: 'fund', listingId: String(listingId), feeWei: String(w.fee), escrowWei: String(escrow) }, { data, value, gasLimit, nonce });
         await ctx.step('open:fund-signed');

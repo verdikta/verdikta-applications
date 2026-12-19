@@ -158,11 +158,20 @@ export async function runDue(ctx, { dir, wait = false, maxWaitMs = DUE_WAIT_MAX_
   const until = ctx.now() + Math.min(DUE_WAIT_MAX_MS, maxWaitMs);
   const signer = ctx.signer ? await ctx.hunterAddress() : null;
   await ctx.ensureChain();
-  const dirs = dueFolders(dir);
+  let dirs = dueFolders(dir);
   let last = null;
   for (;;) {
     // the first scan is the answer, however long it takes; a later one, with --wait, stops once the time is over
     const live = () => last === null || ctx.now() < until;
+    // each later scan looks for the listing folders again, so one made during the wait is read; if they cannot be
+    // found now, the folders of the last scan are read again
+    if (last !== null) {
+      try {
+        dirs = dueFolders(dir);
+      } catch (err) {
+        if (!(err instanceof ToolError)) throw err;
+      }
+    }
     try {
       last = await scan(ctx, { dir, dirs, signer, live });
     } catch (err) {

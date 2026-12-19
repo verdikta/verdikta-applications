@@ -314,3 +314,20 @@ test('R3-F1: a listing folder whose tool folder this user may not look into is s
     fs.chmodSync(path.join(shut.dir, '.verdikta-listing'), 0o700);
   }
 });
+
+test('R6-F1: a waiting scan of a folder of listings reads a listing folder made in it during the wait', async () => {
+  const parent = tmpDir('sa-listings-');
+  const first = await openDir(WINDOWS, parent);
+  let added = null;
+  const sleep = async () => {
+    if (added) return;
+    added = await openDir(WINDOWS, parent);
+    await hunterClaim(added.id);
+  };
+  const r = await keyless({ sleep }).due({ dir: parent, wait: true, maxWaitMs: 60_000 });
+  assert.ok(added, 'it waited');
+  assert.deepEqual(r.folders.map((f) => f.listingId).sort(), [first.id, added.id].sort());
+  const found = r.folders.find((f) => f.listingId === added.id);
+  assert.deepEqual(found.claims.flatMap((c) => actions(c.due)), ['read']);
+  assert.ok(r.due > 0);
+});

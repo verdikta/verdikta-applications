@@ -30,7 +30,7 @@ const LIMITS = { cpus: 2, memoryMb: 4096, buildSeconds: 13, testSeconds: 5, runS
 export async function startListingApi(w) {
   const api = { calls: [], listings: new Map(), challenges: new Map(), accepted: 0 };
   api.reset = () => Object.assign(api, {
-    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address }, statusCode: 200, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, submitAnswer: null, submitFirst: null, limited: null, limitedStatus: 429, submitDelayMs: 0, notFound: 'LISTING_NOT_FOUND', dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
+    calls: [], accepted: 0, status: { chainId: 31337, contract: w.address, keeper: { enabled: true, rounds: true, error: null } }, statusCode: 200, alterPin: null, statementFirst: null, afterPin: null, invalid: null, invalidAt: 'challenge', outcome: 'ready', pending: 0, scanStatus: 'done', tamper: null, alterView: null, alterScan: null, submitAnswer: null, submitFirst: null, limited: null, limitedStatus: 429, submitDelayMs: 0, notFound: 'LISTING_NOT_FOUND', dropAnswer: false, noId: false, viewDelayMs: 0, statusDelayMs: 0, scanDelayMs: 0,
   });
   api.reset();
 
@@ -80,9 +80,41 @@ export async function startListingApi(w) {
     };
   }
 
-  function answer(method, route, body) {
+  /**
+   * A dispute's statement (node P52; server/src/dispute/statement.js): the claim's listing's maker signs in, while the
+   * lens's disputeDeadline says the claim can be disputed, and the statement is pinned on the world's store. A test
+   * sets `statementFirst` (what any call is answered) or `alterPin` (a function over the CID answered).
+   */
+  async function statement(method, claimId, isChallenge, body) {
+    if (method !== 'POST') return [404, { error: 'NOT_FOUND' }];
+    if (api.statementFirst) return api.statementFirst;
+    if (claimId > await w.sa.claimCount()) return [404, { error: 'CLAIM_NOT_FOUND' }];
+    const claim = await w.sa.getClaim(claimId);
+    const { maker } = await w.sa.getListing(claim.listingId);
+    const deadline = await w.sa.disputeDeadline(claimId);
+    const now = BigInt((await w.hre.ethers.provider.getBlock('latest')).timestamp);
+    if (deadline === 0n || now >= deadline) return [409, { error: 'CLAIM_NOT_DISPUTABLE' }];
+    if (isChallenge) return [200, challenge('pin-dispute', `claim:${claimId}`, maker)];
+    const text = body?.statement;
+    if (typeof text !== 'string' || !text.trim()) return [400, { error: 'STATEMENT_INVALID' }];
+    const bytes = Buffer.from(text, 'utf8');
+    if (bytes.length > 4096) return [413, { error: 'STATEMENT_TOO_LONG' }];
+    const c = used(body.nonce);
+    let signer = null;
+    try {
+      signer = ethers.verifyMessage(authMessageText({ ...c, action: 'pin-dispute', resource: `claim:${claimId}` }), body.signature);
+    } catch { /* below */ }
+    if (!c || signer !== c.address) return [c ? 403 : 401, { error: c ? 'NOT_THE_MAKER' : 'CHALLENGE_UNKNOWN' }];
+    const cid = w.ipfs.put(bytes);
+    if (api.afterPin) await api.afterPin();
+    return [200, { claimId: String(claimId), cid: api.alterPin ? api.alterPin(cid) : cid, bytes: bytes.length, sha256: `0x${crypto.createHash('sha256').update(bytes).digest('hex')}` }];
+  }
+
+  async function answer(method, route, body) {
     const listing = /^\/api\/listings\/([0-9a-f]{32})(\/scan(?:\/challenge)?)?$/.exec(route);
     const job = listing ? api.listings.get(listing[1]) : null;
+    const claim = /^\/api\/claims\/([1-9][0-9]{0,19})\/dispute-statement(\/challenge)?$/.exec(route);
+    if (claim) return statement(method, BigInt(claim[1]), Boolean(claim[2]), body);
     if (method === 'GET' && route === '/api/status') return [api.statusCode, api.status];
     if (method === 'POST' && route === '/api/listings/challenge') {
       if (api.invalid && api.invalidAt === 'challenge') return [400, { error: 'LISTING_REQUEST_INVALID', issues: api.invalid }];
@@ -129,7 +161,7 @@ export async function startListingApi(w) {
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
+    req.on('end', async () => {
       const text = Buffer.concat(chunks).toString('utf8');
       const body = text ? JSON.parse(text) : null;
       const route = new URL(req.url, 'http://x').pathname;
@@ -141,7 +173,7 @@ export async function startListingApi(w) {
       let status = 500;
       let out = { error: 'INTERNAL' };
       try {
-        [status, out] = answer(req.method, route, body);
+        [status, out] = await answer(req.method, route, body);
       } catch (err) {
         api.failed = err; // a fault of this stand-in: the test's own assertions then fail fast, and say why
       }

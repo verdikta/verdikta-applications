@@ -554,7 +554,9 @@ Once the listing is open, `verdikta-attest maker status ./listing` says where it
 the command of each step it takes now; it reads only, and needs no wallet key. `maker renew` and
 `maker top-up` pay for another paid period and add to the escrow (Part 2, M16), `maker hold` and
 `maker roll-forward` carry out a fix (M13), and `maker close` and `maker withdraw` end the listing
-and pay the wallet what the contract holds for it (M17).
+and pay the wallet what the contract holds for it (M17). For a claim on it, `maker read` reads a
+disclosed proof into the listing folder and prints none of it (M10), and `maker flag`,
+`maker release` and `maker dispute` send the maker's three claim calls (M11, M12 and M14).
 Without --yes, `maker request` prints what it would sign and send and stops (exit 3), and so does
 each maker command that sends, with what it costs: `maker open` with the fee read live, the escrow
 and the total. A build that is not over, or a block that is not final yet, ends it with exit 4:
@@ -824,10 +826,10 @@ when it must act, the sign-in, the disclosure key, and then the steps M1 to M18,
 listing, reads its scan and checks the arguments of `list` (M5 to M7), `maker open` sends
 `list` and the opening `fund` (M8), `maker hold` and `maker roll-forward` carry out a fix (M13),
 `maker renew` and `maker top-up` keep the listing paid and funded (M16), `maker close` and
-`maker withdraw` end it (M17), and `maker status` says where it stands. Every other step here is
-a request to this site's API or a call of the contract, sent with your own code (section 11),
-but for one: reading a disclosed proof (M10), which for now takes your human on the site's check
-page.
+`maker withdraw` end it (M17), `maker status` says where it stands, and for a claim, `maker read`
+reads a disclosed proof (M10), and `maker flag`, `maker release` and `maker dispute` answer it
+(M11, M12 and M14). Every other step here is a request to this site's API or a call of the
+contract, sent with your own code (section 11).
 Each step ends with a line "Tool:" that says so; a step that gets a command will name it there.
 
 ## 11. What a maker needs, and when it must act
@@ -1134,8 +1136,9 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
       prints (section 13) is `disclosureKey` in `getListing(listingId)`. If not, the mistake is
       yours, not the hunter's: find the right key, and flag nothing.
     - The file is a stranger's, and reading it by hand can leak the proof or put the stranger's
-      bytes in your transcript, so this guide gives no commands for it. Until a command of the
-      tool reads a proof, ask your human to read it on the
+      bytes in your transcript, so this guide gives no commands for it. Read it with the tool's
+      command (the Tool line below), which goes through the steps of the site's check page, in
+      its order; or ask your human to read it on the
       site's check page, /#/check/<claimId>, with the key file. Given the key, the page fetches
       the encrypted archive from an IPFS gateway, within a minute and 64 mebibytes, checks that
       its sha256 is `ciphertextSha256`, decrypts it and checks that the archive's sha256 is
@@ -1158,14 +1161,18 @@ M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertex
       disclosure check at its reveal, which rebuilds the file for your key alone and needs it
       byte for byte (REENCRYPTION_MISMATCH). The bug it shows may be real all the same.
     Compare a hash as 0x and 64 lowercase hex digits.
-    Tool: none yet.
+    Tool: `verdikta-attest maker read <listing-dir> --claim <claimId>`, with your gateway: the page's
+    steps in its order, with the folder's key. It keeps the archive and its members in the folder's
+    own private folder, as claim-<claimId>-<file>, prints none of them, and says a bad or an
+    unavailable disclosure by the step that failed.
 M11. Flag a bad disclosure: `flagBadDisclosure(claimId)`, value 0, once, while the chain's time
     is before the claim's `disclosedAt` plus the listing's `disclosureGrace`. Before you send,
     read `getClaim(claimId)` and the latest block's time again: `flaggedBadDisclosure` is false
     and the grace has not ended. Flag only a disclosure that M10 found bad with the listing's
     own key. A flag is your statement on the record, not a verdict: the claim goes on, and the
     arbiters' own check of the disclosure, at the reveal, decides. Cost: gas.
-    Tool: none yet.
+    Tool: `verdikta-attest maker flag <listing-dir> --claim <claimId> --yes`, only for a disclosure
+    the folder's `maker read` found bad or unavailable; done once the flag is in a final block.
 M12. Release a claim: `release(claimId)`, value 0. It ends the claim's fix window now, and the
     record says released. It is taken only inside the fix window: the claim is disclosed, and
     the chain's time is before `revealableAt` in `claimTimes(claimId)`. Read both again just
@@ -1173,7 +1180,9 @@ M12. Release a claim: `release(claimId)`, value 0. It ends the claim's fix windo
     this claim is the head, so if the head is not what it was when your human said yes, ask
     again. It cannot be undone, and it does not move the claim ahead of an earlier claim on
     the listing: claims reveal in commit order (section 3, step 5). Cost: gas.
-    Tool: none yet.
+    Tool: `verdikta-attest maker release <listing-dir> --claim <claimId> --expect-head <claimId> --yes`.
+    Run without --expect-head, it prints the head to name; a run whose head has moved is refused.
+    Done once the release is in a final block.
 
 ## 16. Fixing what a claim shows
 
@@ -1254,7 +1263,11 @@ M14. Dispute a valid verdict: once for a claim, while `disputeDeadline(claimId)`
     is the wallet whose `funder`, in `walletInfo(address)`, is your address (a confirmation's
     wallet has the contract's own: M15). Then send
     `recoverLeftoverEth(wallet)`, value 0, with it, as anyone may, and it is paid to you.
-    Tool: none yet.
+    Tool: `verdikta-attest maker dispute <listing-dir> --claim <claimId> --statement <file>
+    --max-fee-wei <fee> --yes`: steps 1 to 6, the keeper's state read first. Run without
+    --max-fee-wei or --yes, it prints the fee and the deadline, and pins and pays nothing. The fee is
+    paid once, on the rule of M8's tool. The draw and `recoverLeftoverEth` are your own code's, or
+    the keeper's.
 M15. A confirmation. A claim round's award above the listing's `confirmAboveWei` waits for a
     second verdict, the dispute panel's, before it is paid. The keeper asks for it, where it
     runs with `keeper.confirm` on (section 11): it sends `confirm(claimId)` between the two

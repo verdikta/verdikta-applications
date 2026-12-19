@@ -128,6 +128,21 @@ export const ERROR_TEXTS = Object.freeze({
   LISTING_STATE: 'The listing\'s state does not take this call. Nothing was sent.',
   NOT_LISTED: 'This folder\'s version has no listing of this wallet on the chain: maker open lists it. Nothing was sent.',
   TERMS_CHANGED: 'The terms this command names are not the listing\'s or this folder\'s now. Run it without --yes to see them as they are.',
+  CLAIM_DISPUTED: 'The claim has a round of the dispute panel already. Nothing was sent.',
+  CLAIM_NOT_DISCLOSED: 'The claim is not disclosed: there is nothing to read, flag or release yet. Nothing was sent.',
+  CLAIM_NOT_ON_LISTING: 'That claim is not on this folder\'s listing. Nothing was read or sent.',
+  DISPUTE_REFUSED: 'The contract or the aggregator would refuse this dispute now, by a dry run. Nothing was pinned, signed or paid.',
+  FEE_ABOVE_AGREED: 'The live fee is above the most the command agrees to pay.',
+  FLAG_NOT_FOUND_BAD: 'A flag is sent only for a disclosure this folder\'s own maker read found bad or unavailable, with the listing\'s key. Nothing was sent.',
+  GRACE_OVER: 'The claim\'s disclosure grace is over: the contract takes no flag after it. Nothing was sent.',
+  KEEPER_NOT_DRIVING: 'The site\'s keeper does not drive rounds now, and a dispute\'s round needs the steps it sends after the dispute: the fee would be spent and the first verdict would stand. Tell your human; dispute nothing until the status says so again. Nothing was paid.',
+  NOT_DISPUTABLE: 'The claim cannot be disputed now. Nothing was paid.',
+  NOT_IN_FIX_WINDOW: 'The claim\'s fix window is over: the contract takes a release only inside it. Nothing was sent.',
+  PIN_MISMATCH: 'The site did not answer the statement\'s own CID, the one this tool computed from its bytes. Nothing was paid.',
+  SITE_REFUSED: 'The site refused the call.',
+  STATEMENT_INVALID: 'The statement is not a dispute statement the site and the arbiters take: UTF-8 text, not blank.',
+  STATEMENT_HOLDS_SECRET: 'The statement holds a secret: an age identity (a disclosure key\'s private half) or the wallet\'s key. A statement is published: nothing was pinned or sent. Write it anew, without the key.',
+  WRONG_KEY: 'This folder\'s disclosure key is not the listing\'s: the mistake is the folder\'s, not the hunter\'s. Find the listing\'s key, and flag nothing. Nothing was fetched.',
 });
 
 const EXIT = Object.freeze({ USAGE: 2, NOTHING_TO_SEND_AGAIN: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4, WALLET_NOT_FINAL: 4 });

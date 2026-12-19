@@ -9,6 +9,7 @@ import { runRequest } from './request.js';
 import { siteUrl } from './site.js';
 import { runMakerStatus } from './status.js';
 import { runClose, runHold, runRenew, runRollForward, runTopUp, runWithdraw } from './upkeep.js';
+import { runDispute, runFlag, runRead, runRelease } from './claims.js';
 
 /**
  * @param {object} [options] - createHunter's chain and wallet options (provider, signer, contract, onStep, onNotice,
@@ -94,5 +95,27 @@ export function createMaker(options = {}) {
      * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
      */
     withdraw: said('withdraw', runWithdraw),
+    /**
+     * Reads a disclosed proof as the site's check page does, and saves the archive and its members in the folder's own
+     * private folder. Prints and returns no byte of the proof. Needs a gateway, and no signer: the folder names its wallet.
+     * @param {{ listingDir: string, claimId: bigint }} o
+     */
+    read: (o) => runRead(ctx, o),
+    /**
+     * flagBadDisclosure(claimId), for a claim the folder's own read found bad or unavailable. Done once final.
+     * @param {{ listingDir: string, claimId: bigint, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     */
+    flag: said('flag', runFlag),
+    /**
+     * release(claimId), inside the fix window, with `expectHead` the head of the queue its terms gave. Done once final.
+     * @param {{ listingDir: string, claimId: bigint, expectHead?: bigint, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     */
+    release: said('release', runRelease),
+    /**
+     * The statement pinned through the site, and dispute(claimId, cid) for the live fee, at most `maxFeeWei`, on the
+     * send-once rule. Nothing is pinned or paid without `acknowledge` and `maxFeeWei`.
+     * @param {{ listingDir: string, claimId: bigint, statement: Buffer, maxFeeWei?: bigint, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     */
+    dispute: said('dispute', runDispute),
   });
 }

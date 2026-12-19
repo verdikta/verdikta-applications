@@ -82,6 +82,7 @@ async function pay(ctx, f, p) {
   const poll = ctx.pollMs ?? POLL_MS;
   let said = false;
   let saidValue = null; // what this run said it sends: the only value it signs
+  let saidW = null; // what this run's terms were said of: a payment's other terms are held to it (sameTerms)
   let signed = false;
   const resent = new Set();
   for (;;) {
@@ -101,6 +102,7 @@ async function pay(ctx, f, p) {
       // with a payment of the folder's outstanding, what a new one would send now is said too: it is signed in this
       // run if that one is settled and paid nothing
       saidValue = w.due?.value ?? (w.refuse ? null : await p.quote(fin));
+      saidW = w;
       ctx.notice(p.terms(w, s?.live ?? null, saidValue));
       if (w.refuse) throw w.refuse;
       if (p.key === null) throw fail('NEEDS_ACKNOWLEDGEMENT', p.missing);
@@ -113,7 +115,10 @@ async function pay(ctx, f, p) {
       const rec = w.pending.rec ?? null;
       if (rec && !resent.has(rec.hash)) {
         resent.add(rec.hash);
-        if (await sendSaved(ctx, rec)) {
+        // a saved payment goes out again only while this command would still sign it (dispute: within its fee bound,
+        // with the keeper driving rounds): asked only when its bytes are about to go out, so a payment mined already is
+        // followed to its final block whatever is asked now; else nothing is sent, and the run says why
+        if (await sendSaved(ctx, rec, { before: p.mayResend })) {
           await ctx.step(`${p.verb}:resent`);
           continue;
         }
@@ -127,6 +132,9 @@ async function pay(ctx, f, p) {
       throw fail('PAYMENT_UNPAID', `Transaction ${last?.hash}, signed in this run, ${last?.fate?.kind === 'reverted' ? 'reverted' : 'lost its nonce to another transaction'} in block ${last?.fate?.block}. Nothing more was signed in this run: find out why, then run the same command again.`);
     }
     if (w.due.value !== saidValue) throw fail('TERMS_CHANGED', `It would send ${eth(w.due.value)}; this run said ${saidValue === null ? 'no amount' : eth(saidValue)}. Nothing was signed: run the same command again to see the terms.`);
+    // and what else the terms said of it (top-up: how it splits), as it is now
+    const differs = p.sameTerms?.(saidW, w);
+    if (differs) throw fail('TERMS_CHANGED', `${differs} Nothing was signed: run the same command again to see the terms.`);
     // nothing is signed past the time given to wait: looked at here, and again just before the wallet signs
     const timeOver = () => f.wait && ctx.now() >= f.until;
     if (timeOver()) return pendingOf(f, fin, { what: p.name });
@@ -140,9 +148,21 @@ async function pay(ctx, f, p) {
       continue;
     }
     const { data, value, what } = w.due;
-    const gasLimit = ctx.gasLimitFor(await ctx.estimate({ data, value }));
+    // its gas when an estimate cannot give it (a dispute's request needs SUBMISSION_GAS_NEEDED, past the bound for an
+    // estimated call), with a dry run that names a refusal; then what is made only for a payment about to be signed (a
+    // dispute's statement, pinned and so public), once every check that can refuse it has passed
+    const gasLimit = p.gas ? await p.gas({ data, value }) : ctx.gasLimitFor(await ctx.estimate({ data, value }));
+    // the fee under the ceiling and the balance for it, before anything is made public for this payment
     const price = await ctx.feeCap();
     if (await ctx.rpc(() => ctx.provider.getBalance(f.maker)) < value + gasLimit * price.maxFeePerGas) throw fail('INSUFFICIENT_FUNDS', `${p.name} needs ${eth(value)} and its gas.`);
+    if (p.prepare) {
+      // nothing is made public past the time given to wait; and what decides the payment is read again after it
+      if (timeOver()) return pendingOf(f, fin, { what: p.name });
+      if (await p.prepare(w.due, { timeOver }) === false) return pendingOf(f, fin, { what: p.name });
+      const again = await p.decide(fin, ledger);
+      if (again.refuse) throw again.refuse;
+      if (!again.due || again.due.value !== value) continue;
+    }
     // the last read before the signature is above this check: the wallet signs with the fee read there
     if (timeOver()) return pendingOf(f, fin, { what: p.name });
     signed = true;
@@ -185,6 +205,8 @@ async function call(ctx, f, c) {
     if (!said) {
       said = true;
       ctx.notice(c.terms(w.due));
+      // a value the command must name, as its terms give it (release: the head of the queue)
+      if (c.missing) throw fail('NEEDS_ACKNOWLEDGEMENT', c.missing);
       if (!f.acknowledge) throw fail('NEEDS_ACKNOWLEDGEMENT');
     }
     if (timeOver()) return pendingOf(f, fin, { what: c.name });
@@ -197,6 +219,8 @@ async function call(ctx, f, c) {
     }
     const gasLimit = ctx.gasLimitFor(await ctx.estimate({ data: w.due.data }));
     const fee = await ctx.feeCap();
+    // what the terms said, read once more after the reads above (release: the head of the queue)
+    await c.recheck?.(w.due);
     // the last read before the signature is above this check: the wallet signs with the fee read there
     if (timeOver()) return pendingOf(f, fin, { what: c.name });
     const rec = await ctx.sign({ data: w.due.data, gasLimit, nonce: latest, fee });
@@ -330,6 +354,12 @@ export async function runTopUp(ctx, o) {
       missing: 'Run it again with --nth, the number its terms give this top-up, and --yes.',
       // judged with a ledger that writes nothing, so a ledger that breaks the count is refused as it is
       check: (fin) => topUps(ctx, openLedger(f.ws, { write: false }), id, fin),
+      // the split the terms said (to what is owed, to the escrow, whether it reopens) is the one the top-up meets
+      sameTerms(said, now) {
+        const [a, b] = [said?.view?.l, now.view.l];
+        if (a && a.escrowWei === b.escrowWei && a.owedWei === b.owedWei && a.state === b.state) return null;
+        return `Listing ${id}'s escrow, debt or state at the finalized block is not what this run's terms said of it.`;
+      },
       async decide(fin, ledger) {
         const lf = await readOurs(ctx, f.terms, id, fin.number);
         const [ln, heldAt] = [await readOurs(ctx, f.terms, id), await ctx.read('heldAt', [id])];
@@ -533,4 +563,4 @@ async function closedEvent(ctx, listingId, closedAt, fin) {
   }
 }
 
-export { renewKey, topUpKey, topUps, topUpEffect, RENEWABLE, FUNDABLE };
+export { renewKey, topUpKey, topUps, topUpEffect, RENEWABLE, FUNDABLE, onListing, pay, call, eventsIn };

@@ -31,11 +31,14 @@ after(async () => {
 
 /**
  * A provider of the world's chain whose finalized block the test sets: `ctl.number` (a block number; null: the newest),
- * and `ctl.down`, a node that does not serve it. Everything else is the chain's own.
+ * and `ctl.down`, a node that does not serve it. `ctl.lowFundEstimate` answers a gas estimate of fund() too low for it to
+ * run, and `ctl.hideReceipts` holds the hashes whose receipts the node does not serve. Everything else is the chain's.
  */
 function finality() {
-  const ctl = { number: null, down: false };
+  const ctl = { number: null, down: false, lowFundEstimate: false, hideReceipts: new Set() };
   const request = async (call) => {
+    if (call.method === 'eth_estimateGas' && ctl.lowFundEstimate && String(call.params?.[0]?.data ?? '').startsWith(w.sa.interface.getFunction('fund').selector)) return '0x7530';
+    if (call.method === 'eth_getTransactionReceipt' && ctl.hideReceipts.has(String(call.params?.[0]).toLowerCase())) return null;
     if (call.method === 'eth_getBlockByNumber' && ['finalized', 'safe'].includes(call.params?.[0])) {
       if (ctl.down) throw Object.assign(new Error('unknown block tag finalized'), { code: -32602 });
       const n = ctl.number ?? Number(await w.rpc('eth_blockNumber', []));
@@ -323,4 +326,79 @@ test('a listing of this version by the wallet: one with this folder\'s terms is 
   const theirs = await readyDir({ draft: { baseCommit: readState(mine, 'list.json').params.artifact.baseCommit, stake: { bondWei: '30000000000000000' } } });
   assert.equal((await open(theirs, { acknowledge: true })).status, 'opened');
   await assert.rejects(open(mine, { acknowledge: true }), (e) => e.code === 'ALREADY_LISTED');
+});
+
+// review round 1 of #262
+
+test('R1-F1: a folder that paid a listing it found, then closed, lists and pays nothing more', async () => {
+  const dir = await readyDir();
+  const list = readState(dir, 'list.json');
+  await (await w.sa.connect(makerWallet(w)).list(list.params, list.listingCid, list.disputeCid, list.knownIssueIds)).wait();
+  const r = await open(dir, { acknowledge: true });
+  assert.equal(r.status, 'opened');
+  await (await w.sa.connect(makerWallet(w)).close(r.listingId)).wait();
+  const signer = recordingSigner(w);
+  const again = await open(dir, { acknowledge: true }, { signer });
+  assert.equal(again.listingId, r.listingId, 'still the folder\'s one listing');
+  assert.equal(again.state, 'Closed');
+  assert.deepEqual(signer.signed.transactions, []);
+  assert.equal(ledgerOf(dir).length, 1);
+});
+
+test('R1-F2: a run on an outstanding fund() says what that transaction sends, whatever the fee quoted now', async () => {
+  const dir = await readyDir();
+  await assert.rejects(open(dir, { acknowledge: true }, { onStep: (s) => { if (s === 'open:fund-signed') throw new Error('stop'); } }), /stop/);
+  await (await w.sa.setListingFee(0n)).wait();
+  try {
+    const notices = [];
+    await assert.rejects(open(dir, {}, { onNotice: (t) => notices.push(t) }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
+    const said = notices.join('\n');
+    const total = ethers.formatEther(LISTING_FEE_WEI + TOP(dir));
+    assert.match(said, new RegExp(`is signed already, for a fee of ${ethers.formatEther(LISTING_FEE_WEI).replace('.', '\\.')} ETH and an escrow of [0-9.]+ ETH: it sends ${total.replace('.', '\\.')} ETH in all if it is mined`));
+    assert.match(said, /Listing fee, read from the contract now: 0\.0 ETH/);
+    assert.doesNotMatch(said, /Total the opening fund\(\) sends/);
+  } finally {
+    await (await w.sa.setListingFee(LISTING_FEE_WEI)).wait();
+  }
+});
+
+test('R1-F3: a fund() that reverts in a final block is not followed by another in the same run; nothing is signed past the time given', async () => {
+  const dir = await readyDir();
+  const { provider, ctl } = finality();
+  ctl.lowFundEstimate = true;
+  await assert.rejects(open(dir, { acknowledge: true }, { provider }), (e) => e.code === 'PAYMENT_UNPAID');
+  assert.deepEqual(ledgerOf(dir).filter((x) => x.key.startsWith('open:fund:')).map((x) => x.fate?.kind), ['reverted']);
+  ctl.lowFundEstimate = false;
+  // a run with no time left to wait signs nothing
+  const signer = recordingSigner(w);
+  const late = await open(dir, { acknowledge: true, wait: true, maxWaitMs: 0 }, { provider, signer });
+  assert.equal(late.pending, true);
+  assert.deepEqual(signer.signed.transactions, []);
+  // the next run signs the one more it may
+  assert.equal((await open(dir, { acknowledge: true }, { provider })).status, 'opened');
+});
+
+test('R1-F4: the escrow is fixed by the first fund() signed, whatever became of it, and nothing is written for it before', async () => {
+  const dir = await readyDir();
+  const top = TOP(dir);
+  const { provider, ctl } = finality();
+  ctl.lowFundEstimate = true;
+  await assert.rejects(open(dir, { acknowledge: true, escrowWei: top + 5n }, { provider }), (e) => e.code === 'PAYMENT_UNPAID');
+  ctl.lowFundEstimate = false;
+  await assert.rejects(open(dir, { acknowledge: true, escrowWei: top + 6n }, { provider }), (e) => e.code === 'ESCROW_SIGNED');
+  assert.equal((await w.sa.getListing((await open(dir, { acknowledge: true }, { provider })).listingId)).escrowWei, top + 5n);
+  assert.equal(readState(dir).open, undefined, 'no escrow in the state');
+});
+
+test('R1-F5: a fund() in a final block whose receipt the node does not serve is waited for', async () => {
+  const dir = await readyDir();
+  const { provider, ctl } = finality();
+  let hash = null;
+  const r = await open(dir, { acknowledge: true }, { provider, onStep: (s) => { if (s === 'open:fund-signed') { hash = ledgerOf(dir).at(-1).hash; ctl.hideReceipts.add(hash); } } });
+  assert.equal(r.pending, true);
+  assert.match(r.waitingFor, /receipt of the opening fund\(\)/);
+  ctl.hideReceipts.clear();
+  const done = await open(dir, { acknowledge: true }, { provider });
+  assert.equal(done.status, 'opened');
+  assert.equal(done.fundTx, hash);
 });

@@ -2037,7 +2037,12 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
   It refuses arguments of `list()` that are not the draft's, by the rule `request` reports (`LIST_MISMATCH`, the jury of
   the draft's class included), a draft changed since the request (`DRAFT_CHANGED`), and a listing that excludes
   arbiter classes (`CLASSES_EXCLUDED`: the site counts none). It says the terms, the fee read live, the escrow (the top
-  award, or `--escrow-wei`) and the total, and without `--yes` it signs nothing and writes nothing in the folder.
+  award, or `--escrow-wei`; the first `fund()` the folder signs fixes it, whatever becomes of that one) and the total,
+  and without `--yes` it signs nothing and writes nothing in the folder. A run on an outstanding `fund()` says what
+  that transaction sends, which is what goes out again, whatever the fee quoted now. A folder holds one listing: once
+  it has signed a `fund()` for one, that listing is its own, closed or not, and no other is listed or paid. A run
+  signs each payment at most once: one that it signed and that was then settled without paying ends the run
+  (`PAYMENT_UNPAID`), and nothing is signed past the time given to wait.
   - **The rule.** Each payment is signed once, and its bytes and what it pays for are saved in
     `.verdikta-listing/payments.json` before anything is sent. A run again sends those same bytes while they can still
     be mined, and never a second signature.

@@ -80,10 +80,10 @@ test('the ledger: every record kept with its fate, nothing written by a run that
   const first = await signOnce(ctx, ledger, 'k', { fn: 'fund' }, { data: '0x', gasLimit: 21000n, nonce: 7 });
   assert.equal(JSON.parse(ws.files.get(LEDGER_FILE)).records.length, 1, 'saved before it is returned');
   await assert.rejects(signOnce(ctx, ledger, 'k', {}, { data: '0x', gasLimit: 21000n, nonce: 8 }), (e) => e.code === 'INTERNAL', 'one outstanding');
-  ledger.settle(first, { kind: 'replaced', block: 1, blockHash: H(1) });
+  ledger.settle([[first, { kind: 'replaced', block: 1, blockHash: H(1) }]]);
   const second = await signOnce(ctx, ledger, 'k', {}, { data: '0x', gasLimit: 21000n, nonce: 8 });
-  ledger.settle(second, { kind: 'mined', block: 2, blockHash: H(2) });
-  ledger.settle(second, { kind: 'replaced', block: 3, blockHash: H(3) });
+  ledger.settle([[second, { kind: 'mined', block: 2, blockHash: H(2) }]]);
+  ledger.settle([[second, { kind: 'replaced', block: 3, blockHash: H(3) }]]);
   assert.equal(second.fate.kind, 'mined', 'a fate is never changed');
   await assert.rejects(signOnce(ctx, ledger, 'k', {}, { data: '0x', gasLimit: 21000n, nonce: 9 }), (e) => e.code === 'INTERNAL', 'one paid');
   // another key is another payment
@@ -92,7 +92,7 @@ test('the ledger: every record kept with its fate, nothing written by a run that
   // read only: fates are judged and kept in memory, never written
   const saved = ws.files.get(LEDGER_FILE);
   const readOnly = openLedger(ws, { write: false });
-  readOnly.settle(readOnly.records('other')[0], { kind: 'mined', block: 4, blockHash: H(4) });
+  readOnly.settle([[readOnly.records('other')[0], { kind: 'mined', block: 4, blockHash: H(4) }]]);
   assert.ok(ws.files.get(LEDGER_FILE).equals(saved));
   assert.throws(() => readOnly.add(rec()), (e) => e.code === 'INTERNAL');
 });
@@ -120,4 +120,16 @@ test('saved bytes go out again only while the chain has neither them nor their n
     assert.equal(await sendSaved(ctx, rec()), expect, what);
     assert.equal(sent.length, expect ? 1 : 0, what);
   }
+});
+
+test('R1-F6: a ledger whose records break the rule once judged is refused with nothing written', async () => {
+  // two outstanding records of one key, both mined and paid in final blocks
+  const text = JSON.stringify({ version: 1, records: [rec({ hash: H(1), nonce: 7 }), rec({ hash: H(2), nonce: 8 })] });
+  const ws = memWs(text);
+  const { ctx } = node({ blocks: { 90: H(90), 91: H(91) }, receipts: { [H(1)]: { blockNumber: 90, blockHash: H(90), status: 1 }, [H(2)]: { blockNumber: 91, blockHash: H(91), status: 1 } } });
+  await assert.rejects(settleKey(ctx, openLedger(ws, { write: true }), 'k', FIN), (e) => e.code === 'LEDGER_INVALID');
+  assert.equal(ws.files.get(LEDGER_FILE).toString(), text, 'byte for byte');
+  // a record after a paid one
+  const after = JSON.stringify({ version: 1, records: [rec({ hash: H(1), nonce: 7, fate: { kind: 'mined', block: 90, blockHash: H(90) } }), rec({ hash: H(2), nonce: 8, fate: { kind: 'reverted', block: 91, blockHash: H(91) } })] });
+  await assert.rejects(settleKey(ctx, openLedger(memWs(after), { write: true }), 'k', FIN), (e) => e.code === 'LEDGER_INVALID');
 });

@@ -120,6 +120,7 @@ export const ERROR_TEXTS = Object.freeze({
   LISTING_CHANGED: 'The listing is not the one this folder listed, or is not in a state that can be opened. Nothing was sent.',
   LISTING_NOT_READY: 'This folder\'s listing request is not ready: run maker request first. Nothing was sent.',
   PAYMENT_OUTSTANDING: 'A payment of this folder is outstanding.',
+  PAYMENT_UNPAID: 'A payment this run signed was settled in a final block and paid nothing.',
   WALLET_NOT_FINAL: 'A transaction of this wallet is not final yet. Nothing was signed: run the same command again later.',
 });
 

@@ -55,11 +55,15 @@ export function openLedger(ws, { write }) {
       doc.records.push(record);
       save();
     },
-    /** Writes a record's final fate, once: a fate is never changed after. */
-    settle(record, fate) {
-      if (record.fate) return;
-      record.fate = fate;
-      if (write) save();
+    /** Writes final fates, once each: a fate is never changed after. One write for all of them. */
+    settle(fates) {
+      let changed = false;
+      for (const [record, fate] of fates) {
+        if (record.fate) continue;
+        record.fate = fate;
+        changed = true;
+      }
+      if (changed && write) save();
     },
   };
 }
@@ -88,36 +92,33 @@ export async function judge(ctx, rec, fin) {
     if (!tx || tx.blockNumber === null || tx.blockNumber === undefined || tx.blockNumber > fin.number) {
       return { fate: { kind: 'replaced', block: fin.number, blockHash: fin.hash } };
     }
-    return { live: true, receipt: null };
+    // the node knows it in a final block and serves no receipt yet: mined, its outcome not read yet; waited for
+    return { live: true, receipt: null, inFinalBlock: true };
   }
   return { live: true, receipt };
 }
 
 /**
- * The records of `key`, each judged at `fin` and each final fate written to the ledger: { paid, live, records }. `paid`
- * is the one that was mined and paid, `live` the one not settled yet; at most one of each, by the rule.
- * @throws {ToolError} LEDGER_INVALID when the ledger breaks the rule (two outstanding, or one signed after a paid one)
+ * The records of `key`, each judged at `fin`: { paid, live, receipt, inFinalBlock, records }. `paid` is the one that was
+ * mined and paid, `live` the one not settled yet; at most one of each, by the rule. The fates judged are written to the
+ * ledger only once the key is seen to keep the rule with them, so a ledger that breaks it is left as it was.
+ * @throws {ToolError} LEDGER_INVALID when the ledger breaks the rule (two outstanding, two paid, or one signed after a
+ *   paid one)
  */
 export async function settleKey(ctx, ledger, key, fin) {
   const records = ledger.records(key);
-  let paid = null;
-  let live = null;
-  let receipt = null;
-  for (const rec of records) {
-    const j = await judge(ctx, rec, fin);
-    if (j.fate) {
-      ledger.settle(rec, j.fate);
-      if (j.fate.kind === 'mined') {
-        if (paid) throw fail('LEDGER_INVALID', `Two payments of ${key} were mined.`);
-        paid = rec;
-      }
-    } else {
-      if (live) throw fail('LEDGER_INVALID', `Two payments of ${key} are outstanding.`);
-      live = rec;
-      receipt = j.receipt;
-    }
-  }
-  return { paid, live, receipt, records };
+  const judged = [];
+  for (const rec of records) judged.push([rec, await judge(ctx, rec, fin)]);
+  const paid = judged.filter(([, j]) => j.fate?.kind === 'mined');
+  const live = judged.filter(([, j]) => !j.fate);
+  if (paid.length > 1) throw fail('LEDGER_INVALID', `Two payments of ${key} were mined.`);
+  if (live.length > 1) throw fail('LEDGER_INVALID', `Two payments of ${key} are outstanding.`);
+  // a record is signed only after every earlier one is settled and none paid: none comes after a paid one
+  const paidAt = records.indexOf(paid[0]?.[0]);
+  if (paidAt !== -1 && paidAt !== records.length - 1) throw fail('LEDGER_INVALID', `A payment of ${key} was signed after one that paid.`);
+  ledger.settle(judged.filter(([rec, j]) => j.fate && !rec.fate).map(([rec, j]) => [rec, j.fate]));
+  const [rec, j] = live[0] ?? [null, null];
+  return { paid: paid[0]?.[0] ?? null, live: rec, receipt: j?.receipt ?? null, inFinalBlock: j?.inFinalBlock === true, records };
 }
 
 /**

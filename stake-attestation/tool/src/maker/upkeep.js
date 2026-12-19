@@ -152,6 +152,9 @@ async function pay(ctx, f, p) {
     // estimated call), with a dry run that names a refusal; then what is made only for a payment about to be signed (a
     // dispute's statement, pinned and so public), once every check that can refuse it has passed
     const gasLimit = p.gas ? await p.gas({ data, value }) : ctx.gasLimitFor(await ctx.estimate({ data, value }));
+    // the fee under the ceiling and the balance for it, before anything is made public for this payment
+    const price = await ctx.feeCap();
+    if (await ctx.rpc(() => ctx.provider.getBalance(f.maker)) < value + gasLimit * price.maxFeePerGas) throw fail('INSUFFICIENT_FUNDS', `${p.name} needs ${eth(value)} and its gas.`);
     if (p.prepare) {
       // nothing is made public past the time given to wait; and what decides the payment is read again after it
       if (timeOver()) return pendingOf(f, fin, { what: p.name });
@@ -160,8 +163,6 @@ async function pay(ctx, f, p) {
       if (again.refuse) throw again.refuse;
       if (!again.due || again.due.value !== value) continue;
     }
-    const price = await ctx.feeCap();
-    if (await ctx.rpc(() => ctx.provider.getBalance(f.maker)) < value + gasLimit * price.maxFeePerGas) throw fail('INSUFFICIENT_FUNDS', `${p.name} needs ${eth(value)} and its gas.`);
     // the last read before the signature is above this check: the wallet signs with the fee read there
     if (timeOver()) return pendingOf(f, fin, { what: p.name });
     signed = true;

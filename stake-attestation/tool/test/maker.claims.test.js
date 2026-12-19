@@ -408,3 +408,31 @@ test('R1-F5 (round 2) and R2-F2: a slow challenge signs in and pins nothing past
   assert.equal((await m({ provider }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true })).status, 'disputed');
   api.reset();
 });
+
+test('R3: a judgement not final yet is waited for; a status of another deployment is no keeper; a fee above the ceiling pins nothing', async () => {
+  const { dir, id } = await openDir();
+  const statement = fs.readFileSync(statementFile());
+  const fee = await w.sa.disputeFee(id);
+  // judged above the frozen finalized block: pending, not refused
+  const { claimDir, claimId } = await hunterClaim(id);
+  await w.hunter().reveal({ claimDir, acknowledge: true });
+  await (await w.scriptResult((await w.sa.getClaim(claimId)).requestId, vectorOf('HIGH'), JUSTIFICATION_CID)).wait();
+  const { provider, ctl } = finality(w);
+  await ctl.freeze();
+  await (await w.sa.finalize(claimId)).wait();
+  const r = await m({ provider }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true });
+  assert.equal(r.pending, true);
+  assert.match(r.waitingFor, /judgement, which the newest block has/);
+  ctl.number = null;
+  // the site's status names another contract after the pin: no keeper of this one's
+  api.afterPin = async () => { api.status = { ...api.status, contract: ethers.Wallet.createRandom().address }; };
+  const signer = recordingSigner(w);
+  await assert.rejects(m({ signer }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, acknowledge: true }), (e) => e.code === 'KEEPER_NOT_DRIVING' && /OTHER_DEPLOYMENT/.test(e.message));
+  assert.deepEqual(signer.signed.transactions, []);
+  api.reset();
+  // a network fee above the ceiling: refused before the statement is pinned
+  const other = await openDir();
+  const second = await judged(other.id, 'HIGH');
+  await assert.rejects(m({ maxFeePerGasWei: 1n }).dispute({ listingDir: other.dir, claimId: second, statement, maxFeeWei: fee, acknowledge: true }), (e) => e.code === 'FEE_ABOVE_CEILING');
+  assert.equal(api.posts(`/api/claims/${second}/dispute-statement/challenge`).length, 0, 'nothing pinned');
+});

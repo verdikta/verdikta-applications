@@ -291,11 +291,15 @@ function holdsSecret(ctx, text) {
   return key !== null && text.toLowerCase().includes(key);
 }
 
-/** The site's keeper drives rounds: enabled, rounds on, no error (GET /api/status, section 11 of the guide). */
+/**
+ * The site's keeper drives rounds: enabled, rounds on, no error (GET /api/status, section 11 of the guide), in an answer
+ * that names this tool's chain and contract: a keeper of another deployment drives none of this one's rounds.
+ */
 async function keeperDrives(ctx) {
   const { status, json } = await siteCall(ctx, 'status');
-  const k = status === 200 && json.keeper && typeof json.keeper === 'object' ? json.keeper : null;
-  return { drives: Boolean(k) && k.enabled === true && k.rounds === true && k.error === null, enabled: k?.enabled === true, rounds: k?.rounds === true, error: k ? codeOf(k.error, k.error === null ? '' : 'UNNAMED') || null : 'NO_KEEPER_STATE' };
+  const ours = status === 200 && String(json.chainId) === String(ctx.chainId()) && typeof json.contract === 'string' && json.contract.toLowerCase() === ctx.contract.toLowerCase();
+  const k = ours && json.keeper && typeof json.keeper === 'object' ? json.keeper : null;
+  return { drives: Boolean(k) && k.enabled === true && k.rounds === true && k.error === null, enabled: k?.enabled === true, rounds: k?.rounds === true, error: k ? codeOf(k.error, k.error === null ? '' : 'UNNAMED') || null : ours ? 'NO_KEEPER_STATE' : 'OTHER_DEPLOYMENT' };
 }
 
 /**
@@ -335,6 +339,8 @@ export async function runDispute(ctx, o) {
         const [state, deadline, deadlineNow, feeF, feeN, now, keeper] = [CLAIM_STATES[Number(await ctx.read('claimState', [claimId], at))], await ctx.read('disputeDeadline', [claimId], at), await ctx.read('disputeDeadline', [claimId]), await ctx.read('disputeFee', [id], at), await ctx.read('disputeFee', [id]), await ctx.chainTime(), await keeperDrives(ctx)];
         const view = { c: cf, state, deadline, fee: feeF, keeper };
         if (Number(cf.dispute) !== 0) return { view, refuse: fail('CLAIM_DISPUTED', `Claim ${claimId} has a round of the dispute panel already, and not by a payment of this folder's. Nothing was sent.`) };
+        // a judgement the newest block has and the finalized one not yet is waited for, not refused
+        if (deadline === 0n && deadlineNow !== 0n) return { view, pending: { what: `claim ${claimId}'s judgement, which the newest block has and the finalized one not yet` } };
         if (deadline === 0n || now >= deadline) return { view, refuse: fail('NOT_DISPUTABLE', `Claim ${claimId} is ${state}${state === 'Judged' ? ` ${OUTCOMES[Number(cf.outcome)]}` : ''}: a dispute takes a judged valid outcome inside its dispute window.`) };
         if (!keeper.drives) return { view, refuse: fail('KEEPER_NOT_DRIVING', `GET /api/status says keeper.enabled ${keeper.enabled}, keeper.rounds ${keeper.rounds}, keeper.error ${keeper.error ?? 'null'}.`) };
         if (maxFee !== null && feeF > maxFee) return { view, refuse: fail('FEE_ABOVE_AGREED', `The dispute fee is ${eth(feeF)}; the command agrees to ${eth(maxFee)}. Nothing was paid.`) };

@@ -187,6 +187,7 @@ async function scan(ctx, { dir, dirs, signer, live }) {
   // the wallets' withdrawals: once each
   const wallets = [];
   for (const maker of [...new Set(folders.filter((f) => f.maker).map((f) => f.maker.toLowerCase()))]) {
+    if (!live()) throw OVER;
     const owner = folders.find((f) => f.maker?.toLowerCase() === maker);
     const withdrawableWei = await ctx.read('withdrawable', [owner.maker], at);
     wallets.push({ maker: owner.maker, withdrawableWei, due: withdrawableWei > 0n ? [item('withdraw', null, `the contract holds ${withdrawableWei} wei for this wallet`, `verdikta-attest maker withdraw ${shellArg(owner.listingDir)} --yes`)] : [] });

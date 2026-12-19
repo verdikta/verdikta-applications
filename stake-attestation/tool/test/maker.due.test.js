@@ -351,3 +351,28 @@ test('R7-F1: a folder of listings replaced by a link during the wait is not read
   assert.equal(r.due, 0, 'the last whole scan, from before the link');
   assert.deepEqual(r.folders[0].claims, []);
 });
+
+test('R7-F1 (round 8): a trailing slash does not lead through a link, at the first look or during the wait', async () => {
+  const home = tmpDir('sa-listings-');
+  const parent = path.join(home, 'listings');
+  fs.mkdirSync(parent);
+  const first = await openDir(WINDOWS, parent);
+  // a link to the folder, named with a trailing slash: refused
+  const link = path.join(tmpDir('sa-link-'), 'listings');
+  fs.symlinkSync(parent, link);
+  await assert.rejects(keyless().due({ dir: `${link}/` }), (e) => e.code === 'USAGE');
+  await assert.rejects(keyless().due({ dir: `${link}//` }), (e) => e.code === 'USAGE');
+  // the folder itself, named with a trailing slash, and swapped for a link during the wait
+  let swapped = false;
+  const sleep = async () => {
+    if (swapped) return;
+    swapped = true;
+    fs.renameSync(parent, `${parent}-moved`);
+    fs.symlinkSync(`${parent}-moved`, parent);
+    await hunterClaim(first.id);
+  };
+  const r = await keyless({ sleep }).due({ dir: `${parent}/`, wait: true, maxWaitMs: 60_000 });
+  assert.equal(swapped, true);
+  assert.equal(r.due, 0);
+  assert.deepEqual(r.folders[0].claims, []);
+});

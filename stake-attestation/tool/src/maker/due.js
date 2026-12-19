@@ -34,7 +34,10 @@ export const shellArg = (p) => (/^[\w./@:+-]+$/.test(p) ? p : `'${String(p).repl
  * The listing folders under `dir`: `dir` itself when it is one (it has a listing state), else each of its folders that
  * is one, by name. Links are not followed.
  */
-export function dueFolders(dir) {
+export function dueFolders(named) {
+  // without its trailing separators: lstat of "a-link/" follows the link, and of "a-link" does not
+  // (a backslash is a separator only on Windows; elsewhere it may end a name)
+  const dir = named.replace(path.sep === '\\' ? /[\\/]+$/ : /\/+$/, '') || path.parse(named).root || named;
   // a listing folder: its tool folder a folder and its state a file, neither a link (the workspace checks the rest). A
   // tool folder this user may not look into is one too: its read then fails, and says so, rather than leave it out
   const isListing = (d) => {

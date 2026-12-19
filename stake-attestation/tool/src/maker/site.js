@@ -25,6 +25,9 @@ export const SITE_ROUTES = Object.freeze({
   view: 'GET /api/listings/:id',
   scanChallenge: 'POST /api/listings/:id/scan/challenge',
   scan: 'POST /api/listings/:id/scan',
+  // node P52: a dispute's statement, pinned by the site for the claim's listing's maker
+  statementChallenge: 'POST /api/claims/:id/dispute-statement/challenge',
+  statement: 'POST /api/claims/:id/dispute-statement',
 });
 
 /**

@@ -1989,7 +1989,8 @@ ended with no verdict.
 
 A maker lists a version on the site's pages. Its first steps also have verbs of the same tool, so that an agent can do
 them: making the disclosure key and requesting the listing (node P50, issue #255), sending `list()` and the opening
-`fund()` (node P57, issue #258), and keeping the listing paid, funded and ended (node P51, issue #263). The listing page sends those two only for a request it made itself, so a listing
+`fund()` (node P57, issue #258), keeping the listing paid, funded and ended (node P51, issue #263), and answering the
+claims on it (node P52, issue #265). The listing page sends those two only for a request it made itself, so a listing
 requested with the tool is opened with `maker open`. `maker` is one command word
 with verbs under it; the library's `createMaker` (`src/maker/index.js`) is what the CLI wraps. `request` needs the
 wallet, `VERDIKTA_CONTRACT` and the RPC, as a hunter's verbs do, and takes the site's address (`--site` or
@@ -2011,6 +2012,10 @@ verdikta-attest maker hold ./listing --yes              # no commit from its blo
 verdikta-attest maker roll-forward ./listing --successor ./fixed --yes          # the stake to the fixed version's listing
 verdikta-attest maker close ./listing --yes             # ends the listing; its escrow comes back
 verdikta-attest maker withdraw ./listing --yes          # what the contract holds for the wallet
+verdikta-attest maker read ./listing --claim <id> --gateway <url>             # a disclosed proof, into the folder; prints none of it
+verdikta-attest maker flag ./listing --claim <id> --yes # a disclosure the folder's read found bad
+verdikta-attest maker release ./listing --claim <id> --expect-head <id> --yes # ends the claim's fix window now
+verdikta-attest maker dispute ./listing --claim <id> --statement s.txt --max-fee-wei <fee> --yes   # pin, then one fee
 ```
 
 **The listing folder.** The maker writes the draft in it: `code_review.json` (what the listing API takes as `spec`) and,
@@ -2198,7 +2203,30 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
     both are paid, and both stay the maker's escrow. A call that moves no funds is not saved before it is sent: after a node
     drops it, a run again signs another at the same nonce, so only one of the two can be mined.
 
-Not among these verbs: claims, a contract listing's signature, a
+- **The claims** (node P52, issue #265; `src/maker/claims.js`) name a claim by its id (`--claim`), and refuse one
+  that is not on the folder's listing (`CLAIM_NOT_ON_LISTING`).
+  - **`maker read`** reads a disclosed proof as the site's check page does (`client/src/lib/check.js`), in its order:
+    the folder's key is the listing's (`WRONG_KEY`: nothing is fetched), the ciphertext from the gateway within the
+    page's bounds (a minute, 64 mebibytes), its sha256, a binary age file, its decryption with the folder's key, the
+    archive's sha256. A failed step is a bad disclosure, or an unavailable one for the fetch, said by the step's name
+    (exit 1). The proof is a stranger's: no byte of it is printed, and nothing decrypted is written anywhere but
+    `.verdikta-listing/`, 0600 in 0700: the archive and its members, as `claim-<id>-<file>`, and what the read
+    found, `claim-<id>-read.json`. It says when the file names more than one recipient. It needs the gateway and the
+    folder's disclosure key file, and no wallet key; it is the one maker verb after `open` that reads that file.
+  - **`maker flag`** sends `flagBadDisclosure` only for a claim whose disclosure the folder's own read found bad or
+    unavailable (`FLAG_NOT_FOUND_BAD`), inside the grace (`GRACE_OVER`). **`maker release`** sends `release` inside the
+    fix window (`NOT_IN_FIX_WINDOW`), for the head of the listing's queue the command names (`--expect-head`): its
+    terms say whether the hunter may reveal at once, and a run whose head has moved is `TERMS_CHANGED`. Both move no
+    funds and run as `hold` does: the chain is their resume, and `WALLET_BUSY` while a transaction is pending.
+  - **`maker dispute`** is a payment on the rule of `open`, its key `dispute:<claimId>`: one dispute a claim. It
+    refuses while the site's keeper does not drive rounds (`KEEPER_NOT_DRIVING`: `keeper.enabled`, `keeper.rounds`,
+    `keeper.error` in GET /api/status), and a live fee above `--max-fee-wei` (`FEE_ABOVE_AGREED`). Its gas is
+    `SUBMISSION_GAS_NEEDED` and the dispute's own, with a dry run first (`DISPUTE_REFUSED`). Only then, for a payment
+    about to be signed, it pins the statement (UTF-8, not blank, at most 4,096 bytes; `STATEMENT_INVALID`) through
+    the site, with a sign-in the tool builds itself, and holds the answer to the statement's own raw CID
+    (`PIN_MISMATCH`). A pin of the same bytes is kept in the folder and used again.
+
+Not among these verbs: a dispute's deferred refund (`recoverLeftoverEth`), a contract listing's signature, a
 wallet that is not a key file, a contract wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API
 (`tool/test/helpers/listingApi.js`): its sign-in is the shared package's own, and `tool/test/maker.shapes.test.js` holds
 its routes and the fields of its answers to the server's source.

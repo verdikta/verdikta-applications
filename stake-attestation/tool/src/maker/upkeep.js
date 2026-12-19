@@ -140,7 +140,11 @@ async function pay(ctx, f, p) {
       continue;
     }
     const { data, value, what } = w.due;
-    const gasLimit = ctx.gasLimitFor(await ctx.estimate({ data, value }));
+    // its gas when an estimate cannot give it (a dispute's request needs SUBMISSION_GAS_NEEDED, past the bound for an
+    // estimated call), with a dry run that names a refusal; then what is made only for a payment about to be signed (a
+    // dispute's statement, pinned and so public), once every check that can refuse it has passed
+    const gasLimit = p.gas ? await p.gas({ data, value }) : ctx.gasLimitFor(await ctx.estimate({ data, value }));
+    if (p.prepare) await p.prepare(w.due);
     const price = await ctx.feeCap();
     if (await ctx.rpc(() => ctx.provider.getBalance(f.maker)) < value + gasLimit * price.maxFeePerGas) throw fail('INSUFFICIENT_FUNDS', `${p.name} needs ${eth(value)} and its gas.`);
     // the last read before the signature is above this check: the wallet signs with the fee read there
@@ -185,6 +189,8 @@ async function call(ctx, f, c) {
     if (!said) {
       said = true;
       ctx.notice(c.terms(w.due));
+      // a value the command must name, as its terms give it (release: the head of the queue)
+      if (c.missing) throw fail('NEEDS_ACKNOWLEDGEMENT', c.missing);
       if (!f.acknowledge) throw fail('NEEDS_ACKNOWLEDGEMENT');
     }
     if (timeOver()) return pendingOf(f, fin, { what: c.name });
@@ -533,4 +539,4 @@ async function closedEvent(ctx, listingId, closedAt, fin) {
   }
 }
 
-export { renewKey, topUpKey, topUps, topUpEffect, RENEWABLE, FUNDABLE };
+export { renewKey, topUpKey, topUps, topUpEffect, RENEWABLE, FUNDABLE, onListing, pay, call, eventsIn };

@@ -1673,7 +1673,7 @@ const FACTS = {
     ['M10', 'Your key is the listing\'s: the bytes32 of the recipient `age-keygen -y disclosure.key` prints (section 13) is `disclosureKey` in `getListing(listingId)`', CHECK, 'if (disclosureKeyBytes32(recipient).toLowerCase() !== String(listingKey).toLowerCase()) return result(\'wrongKey\', \'key\');'],
     ['M10', 'If not, the mistake is yours, not the hunter\'s: find the right key, and flag nothing', CHECK, 'const FLAGGABLE = new Set([\'bad\', \'unavailable\']);'],
     ['M10', 'where the hunter\'s archive, encrypted to your disclosure key, is pinned, the sha256 of that file, and the sha256 of the archive inside it', SOL, 'bytes32 archiveHash; // sha256 of the plaintext archive bytes32 ciphertextSha256; // sha256 of the archive encrypted to the disclosure key'],
-    ['M10', 'Until a command of the tool reads a proof, ask your human to read it on the site\'s check page, /#/check/<claimId>, with the key file', 'client/src/App.jsx', '// #/check[/id] decrypt-and-check a disclosed claim', 'client/src/strings.js', 'keyFile: \'Or load the key file\','],
+    ['M10', 'or ask your human to read it on the site\'s check page, /#/check/<claimId>, with the key file', 'client/src/App.jsx', '// #/check[/id] decrypt-and-check a disclosed claim', 'client/src/strings.js', 'keyFile: \'Or load the key file\','],
     ['M10', 'Given the key, the page fetches the encrypted archive from an IPFS gateway, within a minute and 64 mebibytes, checks that its sha256 is `ciphertextSha256`, decrypts it and checks that the archive\'s sha256 is `archiveHash`, all in the browser: it sends the key nowhere', 'client/src/lib/fetchCiphertext.js', 'export const MAX_CIPHERTEXT_BYTES = 64 * 1024 * 1024; export const GATEWAY_TIMEOUT_MS = 60_000;', CHECK, 'plaintext = decryptDisclosure(ciphertext, key);', CHECK, 'if (archiveHash !== String(claim.archiveHash).toLowerCase()) {', 'client/src/strings.js', 'all in this browser. Your key is never sent anywhere.'],
     ['M10', 'Then it saves the archive, claim-<claimId>.zip, for your human to read', CHECK_PAGE, 'saveLocally(`claim-${claimId}.zip`, result.plaintext, \'application/zip\')'],
     ['M10', 'A ciphertext no gateway delivers, a sha256 that differs, or a file that does not decrypt is a bad disclosure (M11)', CHECK, 'return result(\'unavailable\', \'fetch\',', CHECK, 'return result(\'bad\', \'decrypt\','],
@@ -2105,6 +2105,14 @@ test('node P49: the disclosure key is an age key: how it is made, its two forms,
   const order = ['wrongKey', 'unavailable', 'ciphertextSha256', 'decryptDisclosure(ciphertext, key)', 'claim.archiveHash'].map((s) => source(CHECK).indexOf(s, source(CHECK).indexOf('export async function checkDisclosure')));
   assert.deepEqual(order, [...order].sort((a, b) => a - b));
   assert.ok(order.every((at) => at > 0));
+  // the tool's read (node P52) goes through the page's steps, in the page's order, within the page's bounds
+  const read = /export async function runRead[\s\S]*?\n\}/.exec(toolSrc('maker/claims.js'))?.[0];
+  assert.ok(read, 'tool/src/maker/claims.js: runRead');
+  const steps = ['WRONG_KEY', 'gatewayGet(', 'CIPHERTEXT_HASH_DIFFERS', 'decryptDisclosure(', 'ARCHIVE_HASH_DIFFERS'].map((x) => read.indexOf(x));
+  assert.ok(steps.every((at) => at > 0) && steps.join() === [...steps].sort((a, b) => a - b).join(), 'maker read checks in the page\'s order');
+  assert.match(toolSrc('maker/claims.js'), new RegExp(`export const CIPHERTEXT_MAX_BYTES = ${maxCiphertextBytes() / 1024 / 1024} \\* 1024 \\* 1024;`));
+  assert.match(toolSrc('maker/claims.js'), new RegExp(`export const GATEWAY_TIMEOUT_MS = ${gatewaySeconds()}_000;`));
+  assert.match(toolSrc('maker/claims.js'), new RegExp(`export const AGE_VERSION_LINE = '${ageVersionLine().replace(/\./g, '\\.')}';`));
   const m10 = makerSteps(agents()).get(10).flat;
   const told = ['Your key is the listing\'s', 'fetches the encrypted archive', 'its sha256 is `ciphertextSha256`', 'decrypts it', 'sha256 is `archiveHash`'].map((s) => m10.indexOf(s));
   assert.ok(told.every((at) => at > 0) && told.join() === [...told].sort((a, b) => a - b).join(), 'M10 gives the steps in the page\'s order');
@@ -2166,7 +2174,7 @@ const ENCODED_ONLY = { list: 1 };
  * list() and the opening fund() (M8); a fund() elsewhere would be a top-up (M16). The upkeep verbs (node P51) send
  * hold() and rollForward() (M13), renew() and a top-up (M16), close() and withdraw() (M17).
  */
-const STEP_FILES = { 'maker/open.js': [8], 'maker/upkeep.js': [13, 16, 17] };
+const STEP_FILES = { 'maker/open.js': [8], 'maker/upkeep.js': [13, 16, 17], 'maker/claims.js': [10, 11, 12, 14] };
 
 /**
  * Criterion 7: each step says whether a command of the tool does it, and "none" is said only while none does. `src`
@@ -2222,6 +2230,12 @@ test('node P49: each step says whether a tool verb does it, and "none" is found 
   assert.deepEqual(toolProblems(noneAt(16)).filter((p) => p.startsWith('M16')), ['M16 says no tool does it, and the tool sends renew', 'M16 says no tool does it, and the tool sends fund']);
   assert.deepEqual(toolProblems(noneAt(13)).filter((p) => p.startsWith('M13')), ['M13 says no tool does it, and the tool sends hold', 'M13 says no tool does it, and the tool sends rollForward']);
   assert.deepEqual(toolProblems(noneAt(17)).filter((p) => p.startsWith('M17')), ['M17 says no tool does it, and the tool sends close', 'M17 says no tool does it, and the tool sends withdraw']);
+  // and the claim verbs (node P52) are M10's to M14's: a read decrypts, the three calls are sent, the statement pinned
+  for (const fn of ['flagBadDisclosure', 'release', 'dispute']) assert.equal(sendsIn(toolSrc('maker/claims.js'), fn), 1, fn);
+  assert.deepEqual(toolProblems(noneAt(10)).filter((p) => p.startsWith('M10')), ['M10 says no tool does it, and the tool\'s source has /decryptDisclosure/']);
+  assert.deepEqual(toolProblems(noneAt(11)).filter((p) => p.startsWith('M11')), ['M11 says no tool does it, and the tool sends flagBadDisclosure']);
+  assert.deepEqual(toolProblems(noneAt(12)).filter((p) => p.startsWith('M12')), ['M12 says no tool does it, and the tool sends release']);
+  assert.ok(toolProblems(noneAt(14)).includes('M14 says no tool does it, and the tool sends dispute'));
   // The cases below run on a guide, a source and a command list of the test's own, so they stay as they are on the
   // day a step of the real guide gets its command: every step says none, and the source sends what the hunter's does
   const head = 'No tool yet. `verdikta-attest` is the hunter\'s: it has no command for a maker.';
@@ -2284,9 +2298,9 @@ test('node P49: llms.txt links the maker\'s part and lists the maker\'s API rout
   assert.deepEqual(indexProblems(llms), []);
   assert.ok(llms.indexOf('\n## API for a maker') > llms.indexOf('\n## API (plain GET, JSON)') && llms.indexOf('\n## API for a maker') < llms.indexOf('\n## Reference'), 'after the plain reads, before the reference');
   assert.match(llms, /^> .*Agents read \/agents\.txt before they claim or list\.$/m);
-  assert.match(flatOf(llms), /A maker lists and looks after a version in the site's pages, or with no browser, with the maker commands of verdikta-attest, the API and the contract: Part 2 of the guide\. For now one step still takes a human with a browser: reading a disclosed proof on the site's check page\./);
-  // and Part 2's head says the same of M10, which a test above holds to the check page
-  assert.ok(flatOf(makerPart()).includes('but for one: reading a disclosed proof (M10), which for now takes your human on the site\'s check page'));
+  assert.match(flatOf(llms), /A maker lists and looks after a version in the site's pages, or with no browser, with the maker commands of verdikta-attest, the API and the contract: Part 2 of the guide\. A disclosed proof is read with verdikta-attest's maker read, or by a human on the site's check page\./);
+  // and Part 2's head names the command of M10, which a test above holds to the check page's steps (node P52)
+  assert.ok(flatOf(makerPart()).includes('`maker read` reads a disclosed proof (M10)'));
 });
 
 // v2 (beacon): a listing's jury is a class preset, named in the request. M3 names the classes a listing may pick, in

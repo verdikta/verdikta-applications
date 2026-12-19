@@ -41,4 +41,8 @@ export const MAKER_STEPS = Object.freeze({
   'roll-forward': Object.freeze(['roll-forward:signed', 'roll-forward:sent']),
   close: Object.freeze(['close:signed', 'close:sent']),
   withdraw: Object.freeze(['withdraw:signed', 'withdraw:sent']),
+  // node P52 (src/maker/claims.js): two calls that move no funds, and a payment whose statement is pinned first
+  flag: Object.freeze(['flag:signed', 'flag:sent']),
+  release: Object.freeze(['release:signed', 'release:sent']),
+  dispute: Object.freeze(['dispute:pinned', 'dispute:signed', 'dispute:sent', 'dispute:resent']),
 });

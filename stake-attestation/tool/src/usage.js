@@ -18,7 +18,7 @@ export const COMMANDS = {
   status: 'Show a claim\'s state and its pending evaluation',
   claim: 'Finalize, settle and withdraw a claim\'s payout',
   appeal: 'Appeal an INVALID to the dispute panel, or re-trigger the appeal\'s round',
-  maker: 'A maker\'s verbs, on a listing folder: keygen, request, open, status, renew, top-up, hold, roll-forward, close, withdraw',
+  maker: 'A maker\'s verbs, on a listing folder: keygen, request, open, status, renew, top-up, hold, roll-forward, close, withdraw, read, flag, release, dispute',
 };
 
 export const USAGE = `Usage: verdikta-attest <command> [options]
@@ -71,7 +71,7 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      address or another), its transaction and block, and what its Settled event paid and left owed
   appeal <claim-dir|claim-id> [--yes]
                      pays the live dispute fee for one round of the dispute panel; prints it, and sends only with --yes
-  maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--max-wait-ms <n>] [--site <url>] [--escrow-wei <n>] [--expect-paid-until <s>] [--amount-wei <n>] [--nth <n>] [--successor <listing-dir>]
+  maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--max-wait-ms <n>] [--site <url>] [--escrow-wei <n>] [--expect-paid-until <s>] [--amount-wei <n>] [--nth <n>] [--successor <listing-dir>] [--claim <id>] [--expect-head <id>] [--statement <file>] [--max-fee-wei <n>]
                      a maker's verbs. Another verb's option is a usage error; of the options every command
                      takes (below), keygen reads only --json, since it needs no wallet, chain or site:
                        maker keygen <listing-dir>
@@ -135,6 +135,24 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                        maker withdraw <listing-dir> [--yes] [--wait] [--max-wait-ms <n>]
                      pays this wallet what the contract holds for it. Each of the last four sends nothing while
                      a transaction of the wallet is not mined (WALLET_BUSY, exit 4)
+                       maker read <listing-dir> [--claim <id>]
+                     reads a disclosed proof as the site's check page does, in its order: this folder's key is the
+                     listing's, the ciphertext from the gateway (a minute, 64 mebibytes), its sha256, the
+                     decryption, the archive's sha256. It prints no byte of the proof: the archive and its members
+                     go to <listing-dir>/.verdikta-listing/, readable by you alone, as claim-<id>-<file>. Exit 1 for
+                     a bad or an unavailable disclosure, which it says by the step that failed. It needs the gateway
+                     and the folder's disclosure key file, and no wallet key
+                       maker flag <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--claim <id>]
+                     flags a disclosure that this folder's maker read found bad or unavailable, inside the grace
+                       maker release <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--claim <id>] [--expect-head <id>]
+                     ends a claim's fix window now. --expect-head is the head of the listing's queue its terms
+                     print: whether the hunter may reveal at once depends on it, and a run whose head moved is refused
+                       maker dispute <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--site <url>] [--claim <id>] [--statement <file>] [--max-fee-wei <n>]
+                     disputes a judged valid outcome: the statement (UTF-8, at most 4096 bytes) is pinned through
+                     the site, its CID checked against its bytes, and the live dispute fee paid once, on the rule of
+                     the payments above. --max-fee-wei is the most you agree to pay, which its terms print: without
+                     it, or without --yes, nothing is pinned or paid. Refused while the site's keeper does not drive
+                     rounds (GET /api/status: keeper.enabled, keeper.rounds, keeper.error)
 
 A claim folder holds finding.json, report.md, poc.patch and optionally fix.patch. commit keeps its
 files in <claim-dir>/.verdikta-claim/: back that folder up, since losing its keys forfeits the bond.
@@ -164,7 +182,8 @@ check warns, and refuses nothing, when report.md has no such section; commit say
 
 Exit codes:
   0  done
-  1  refused or failed (check: its forecast short of a pass; maker request: the site refused the draft or its build)
+  1  refused or failed (check: its forecast short of a pass; maker request: the site refused the draft or its build;
+     maker read: a disclosure that is bad or unavailable)
   2  usage error (maker request: also --send-again with nothing to send again)
   3  it needs --yes or --waive-appeal: read what it printed, then run it again with that flag
   4  still pending (a transaction, status --wait out of time, maker request's build, or a maker verb's final block): run the same command again

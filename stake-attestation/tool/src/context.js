@@ -127,6 +127,25 @@ export function makeContext(options = {}) {
     }
   };
 
+  /**
+   * The chain's finalized block, as the node serves it: { number, hash }. Nothing is read in its place: a node that does
+   * not serve it, or serves one above its own newest block, is refused by name (node P57).
+   * @throws {ToolError} FINALIZED_UNAVAILABLE
+   */
+  ctx.finalizedBlock = async () => {
+    let block = null;
+    let head = null;
+    try {
+      [block, head] = await ctx.rpc(() => Promise.all([ctx.provider.send('eth_getBlockByNumber', ['finalized', false]), ctx.provider.getBlockNumber()]));
+    } catch (err) {
+      if (err.code === 'RPC_UNAVAILABLE' || err.code === 'CONTRACT_REFUSED') throw fail('FINALIZED_UNAVAILABLE');
+      throw err;
+    }
+    const number = typeof block?.number === 'string' && /^0x[0-9a-f]+$/i.test(block.number) ? Number(BigInt(block.number)) : null;
+    if (number === null || !Number.isSafeInteger(number) || number > head || !/^0x[0-9a-fA-F]{64}$/.test(block?.hash ?? '')) throw fail('FINALIZED_UNAVAILABLE');
+    return { number, hash: block.hash.toLowerCase() };
+  };
+
   ctx.chainTime = async () => {
     const block = await ctx.rpc(() => ctx.provider.getBlock('latest'));
     return BigInt(block.timestamp);
@@ -195,14 +214,15 @@ export function makeContext(options = {}) {
   };
 
   /**
-   * Signs a call: the record to save before it is sent. The signed bytes stay on this machine until then.
+   * Signs a call: the record to save before it is sent. The signed bytes stay on this machine until then. The nonce is
+   * the wallet's next by its pending transactions, unless `nonce` names one (the send-once rule's, sendOnce.js).
    * @throws {ToolError} GAS_LIMIT_ABOVE_MAXIMUM, FEE_ABOVE_CEILING: nothing is signed
    */
-  ctx.sign = async ({ data, value = 0n, gasLimit }) => {
+  ctx.sign = async ({ data, value = 0n, gasLimit, nonce: given }) => {
     if (typeof gasLimit !== 'bigint' || gasLimit <= 0n) throw fail('INTERNAL', 'A transaction is signed with a gas limit.');
     if (gasLimit > MAX_GAS_LIMIT) throw fail('GAS_LIMIT_ABOVE_MAXIMUM', `The gas limit would be ${gasLimit}; the most this tool signs is ${MAX_GAS_LIMIT}.`);
     const from = await ctx.hunterAddress();
-    const nonce = await ctx.rpc(() => ctx.provider.getTransactionCount(from, 'pending'));
+    const nonce = given ?? await ctx.rpc(() => ctx.provider.getTransactionCount(from, 'pending'));
     const fee = await ctx.feeCap();
     // said before the signature, so the most this transaction can cost in fees is on the terminal first
     // The whole of it: the fee and what the call sends. The tip is a part of the fee per gas, never added to it, so

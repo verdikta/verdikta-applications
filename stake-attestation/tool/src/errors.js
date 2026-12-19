@@ -109,9 +109,21 @@ export const ERROR_TEXTS = Object.freeze({
   WALLET_KEY_FILE: 'The wallet key file must be a regular file only you can read (0600 or 0400). A Windows drive, mounted in WSL or not, cannot give a file that mode: keep it on a Linux or macOS path.',
   WALLET_KEY_INVALID: 'The wallet key is not 32 bytes of hex.',
   WALLET_KEY_MISSING: 'This needs a wallet: VERDIKTA_WALLET_KEY in the environment, or --key-file <path>.',
+  ALREADY_LISTED: 'This wallet already lists this version, with terms that are not this folder\'s. Nothing was sent: close that listing before this folder\'s are listed.',
+  CLASSES_EXCLUDED: 'The listing excludes arbiter classes.',
+  ESCROW_BELOW_TOP_AWARD: 'The escrow must be at least the listing\'s top award: the contract refuses an opening below it. Nothing was sent.',
+  ESCROW_SIGNED: 'The escrow cannot change while a fund() of this folder is outstanding or paid. Nothing was sent.',
+  FEE_CHANGED: 'The listing fee changed since this run said it.',
+  FINALIZED_UNAVAILABLE: 'The RPC does not serve the chain\'s finalized block, which this tool reads before it signs a payment. Nothing was signed or sent: use an RPC that answers eth_getBlockByNumber with "finalized".',
+  LEDGER_INVALID: 'This folder\'s ledger of signed payments (payments.json) cannot be read as the tool wrote it. Nothing was signed or sent, and nothing in it was changed: restore it from a backup.',
+  LIST_MISMATCH: 'The arguments of list() the site answered are not the draft\'s. Nothing was signed or sent.',
+  LISTING_CHANGED: 'The listing is not the one this folder listed, or is not in a state that can be opened. Nothing was sent.',
+  LISTING_NOT_READY: 'This folder\'s listing request is not ready: run maker request first. Nothing was sent.',
+  PAYMENT_OUTSTANDING: 'A payment of this folder is outstanding.',
+  WALLET_NOT_FINAL: 'A transaction of this wallet is not final yet. Nothing was signed: run the same command again later.',
 });
 
-const EXIT = Object.freeze({ USAGE: 2, NOTHING_TO_SEND_AGAIN: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4 });
+const EXIT = Object.freeze({ USAGE: 2, NOTHING_TO_SEND_AGAIN: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4, WALLET_NOT_FINAL: 4 });
 
 export class ToolError extends Error {
   /**

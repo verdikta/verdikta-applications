@@ -610,3 +610,50 @@ test('R1-F6 (round 2): time given to wait that a slow RPC uses up, in the first 
   assert.equal((await w.sa.heldAt(id)), 0n);
   assert.equal((await eventsOf('Renewed', id)).length, 0);
 });
+
+test('R4-F1: a folder whose open stopped before fund() keeps the listing its own list() made: a later listing of the same arguments never becomes the folder\'s', async () => {
+  const dir = await readyDir();
+  await assert.rejects(m({ onStep: (s) => { if (s === 'open:list-sent') throw new Error('stop'); } }).open({ listingDir: dir, acknowledge: true }), /stop/);
+  assert.equal(ledgerOf(dir).find((x) => x.key === 'open:list').fate, null, 'open did not settle its list()');
+  const first = (await m({ signer: undefined }).status({ listingDir: dir })).listingId;
+  assert.equal((await m().close({ listingDir: dir, acknowledge: true })).listingId, first);
+  // the same arguments listed again, elsewhere
+  const list = JSON.parse(fs.readFileSync(stateFile(dir, 'list.json'), 'utf8'));
+  await (await asMaker().list(list.params, list.listingCid, list.disputeCid, list.knownIssueIds)).wait();
+  const later = await w.sa.listingCount();
+  assert.notEqual(later, first);
+  const signer = recordingSigner(w);
+  const again = await m({ signer }).close({ listingDir: dir, acknowledge: true });
+  assert.deepEqual([again.status, again.listingId, again.tx], ['closed', first, null]);
+  assert.deepEqual(signer.signed.transactions, []);
+  assert.equal(Number((await w.sa.getListing(later)).state), 0, 'the later listing is Listed still');
+  assert.equal((await m({ signer: undefined }).status({ listingDir: dir })).listingId, first);
+});
+
+test('R4-F2: a call whose block is replaced before it is final is not reported done from the receipt it had', async () => {
+  const { dir, id } = await openDir();
+  const { provider, ctl } = finality(w);
+  await ctl.freeze();
+  const before_ = await w.rpc('evm_snapshot', []);
+  try {
+    await (await w.sa.setFeeRecipient(maker)).wait();
+    await (await asMaker().renew(id, { value: LISTING_FEE_WEI })).wait();
+  } finally {
+    await (await w.sa.setFeeRecipient(w.feeRecipient.address)).wait();
+  }
+  // the withdrawal is mined, then the blocks of the credit and of the withdrawal are replaced, and the chain goes past
+  // the withdrawal's height and is final there: both balances and both counts agree again
+  let replaced = false;
+  const sleep = async () => {
+    if (replaced) return;
+    replaced = true;
+    await w.rpc('evm_revert', [before_]);
+    await w.mine(8);
+    ctl.number = null;
+  };
+  const r = await m({ provider, sleep }).withdraw({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 2000 });
+  assert.equal(replaced, true);
+  assert.equal(r.pending, true, 'not withdrawn: its block is gone');
+  assert.equal(await w.provider.getTransactionReceipt(r.tx), null);
+  assert.equal(await w.sa.withdrawable(maker), 0n);
+});

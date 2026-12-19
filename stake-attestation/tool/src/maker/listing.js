@@ -3,10 +3,12 @@
 // list(), the ready answer's (request.js readyAnswer), encoded again from the chain, and is this wallet's.
 //
 // Which listing that is, for the verbs that come after open: the one the folder's opening fund() was signed for, or the
-// one its own list() made, read from that transaction's receipt once open has found it final; else, a folder whose
-// listing was made elsewhere (the site's page, or an earlier tool), this wallet's newest listing of the version that
-// stores the folder's arguments. A verb then reads that listing at the block it decides on, and holds it to the
-// folder's arguments there too: an id a replaced block gave another listing is refused, never acted on.
+// one its own list() made, read from that transaction's receipt whether or not open has settled it yet; else, for a
+// folder whose listing was made elsewhere (the site's page, or an earlier tool), this wallet's first listing of the
+// version that stores the folder's arguments. The first, so that a later listing of the same arguments, made after
+// that one was closed, never becomes the folder's: a folder holds one listing. A verb then reads that listing at the
+// block it decides on, and holds it to the folder's arguments there too: an id a replaced block gave another listing
+// is refused, never acted on.
 import { LISTING_STATES } from '../abi.js';
 import { fail } from '../errors.js';
 import { openLedger } from '../sendOnce.js';
@@ -75,16 +77,16 @@ export async function folderListingId(ctx, ws, terms) {
   const fundIds = [...new Set(ledger.all().filter((r) => r.key.startsWith('open:fund:')).map((r) => r.key.slice('open:fund:'.length)))];
   if (fundIds.length > 1 || (fundIds.length && !/^[1-9][0-9]*$/.test(fundIds[0]))) throw fail('LEDGER_INVALID', 'It holds fund() records of more than one listing.');
   if (fundIds.length) return BigInt(fundIds[0]);
-  const listed = ledger.records('open:list').find((r) => r.fate?.kind === 'mined');
-  if (listed) {
-    const receipt = await ctx.rpc(() => ctx.provider.getTransactionReceipt(listed.hash));
-    const log = receipt ? terms.listedIn(receipt) : null;
-    if (!log) throw fail('RPC_UNAVAILABLE', `The receipt of this folder's list(), transaction ${listed.hash}, cannot be read.`);
-    return log.args.listingId;
+  // the folder's own list(), mined, settled by open or not yet: the listing its Listed event names
+  for (const rec of ledger.records('open:list')) {
+    if (rec.fate && rec.fate.kind !== 'mined') continue; // reverted, or its nonce used by another: it made none
+    const receipt = await ctx.rpc(() => ctx.provider.getTransactionReceipt(rec.hash));
+    const log = receipt?.status === 1 ? terms.listedIn(receipt) : null;
+    if (log) return log.args.listingId;
+    if (rec.fate) throw fail('RPC_UNAVAILABLE', `The receipt of this folder's list(), transaction ${rec.hash}, final at block ${rec.fate.block}, cannot be read.`);
   }
-  // none recorded: this wallet's newest listing of the version that stores the folder's arguments
-  const ids = [...await ctx.read('listingsByHash', [terms.artifactHash])].reverse();
-  for (const id of ids) {
+  // none of its own: this wallet's first listing of the version that stores the folder's arguments
+  for (const id of await ctx.read('listingsByHash', [terms.artifactHash])) {
     if (terms.isOurs(await ctx.read('getListing', [id]))) return id;
   }
   return null;

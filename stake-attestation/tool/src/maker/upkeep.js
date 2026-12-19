@@ -167,15 +167,14 @@ async function call(ctx, f, c) {
   let sent = null; // this run's call: { hash, nonce, block, receipt } once it is mined
   for (;;) {
     const fin = await ctx.finalizedBlock();
-    if (sent && sent.receipt === null) {
+    if (sent) {
+      // read again on every look: a receipt of a block that was replaced is no receipt
       const receipt = await ctx.rpc(() => ctx.provider.getTransactionReceipt(sent.hash));
-      if (receipt) {
-        if (receipt.status !== 1) throw fail('CONTRACT_REFUSED', `Transaction ${sent.hash} reverted.`);
-        Object.assign(sent, { block: receipt.blockNumber, receipt });
-      }
+      if (receipt && receipt.status !== 1) throw fail('CONTRACT_REFUSED', `Transaction ${sent.hash} reverted.`);
+      Object.assign(sent, { block: receipt?.blockNumber ?? null, receipt: receipt ?? null });
     }
     const w = await c.decide(fin);
-    if (w.done && (!sent || (sent.receipt !== null && sent.block <= fin.number))) return c.done(w.done, fin, sent);
+    if (w.done && (!sent || await finalReceipt(ctx, sent, fin))) return c.done(w.done, fin, sent);
     if (w.refuse) throw w.refuse;
     if (w.pending || w.done || sent) {
       const what = w.pending?.what ?? `${c.name}, sent by this run, to be ${sent?.receipt ? 'in a final block' : 'mined'}`;
@@ -207,6 +206,13 @@ async function call(ctx, f, c) {
     sent = { hash: rec.hash, nonce: rec.nonce, block: null, receipt: null };
     // looked at again at once: on a chain whose blocks are final as soon as they are mined, it is done in this run
   }
+}
+
+/** Whether this run's call has a receipt in a block at or below the finalized one, and that block is the final chain's. */
+async function finalReceipt(ctx, sent, fin) {
+  if (!sent.receipt || sent.block > fin.number) return false;
+  const block = await ctx.rpc(() => ctx.provider.getBlock(sent.block));
+  return block?.hash?.toLowerCase() === String(sent.receipt.blockHash).toLowerCase();
 }
 
 /** The events of the contract's in a receipt, by name. */

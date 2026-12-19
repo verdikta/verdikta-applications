@@ -2156,8 +2156,10 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
     nonce is used.
 
 - **The upkeep** (node P51, issue #263; `src/maker/upkeep.js`, `src/maker/status.js`) acts on the folder's listing:
-  the one its opening `fund()` was signed for, or its `list()` made, or else this wallet's newest listing that stores
-  every argument of the folder's `list()` (`src/maker/listing.js`), held to those arguments at every block it is read
+  the one its opening `fund()` was signed for, or the one its own `list()` made (from that transaction's receipt,
+  settled by `open` or not yet), or else this wallet's first listing that stores every argument of the folder's
+  `list()` (`src/maker/listing.js`): the first, so that a later listing of the same arguments, made after that one
+  was closed, never becomes the folder's, held to those arguments at every block it is read
   at (`LISTING_CHANGED`); a folder with none is `NOT_LISTED`. Before that, every maker verb but `keygen` and `withdraw`
   holds the saved answer as `maker open` does: whole, for the draft the request was made for (`DRAFT_CHANGED`), with
   the draft's arguments of `list()` (`LIST_MISMATCH`). The upkeep verbs and `status` do not read the disclosure key

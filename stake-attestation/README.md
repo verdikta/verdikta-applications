@@ -1988,8 +1988,8 @@ ended with no verdict.
 ### The maker's verbs
 
 A maker lists a version on the site's pages. Its first steps also have verbs of the same tool, so that an agent can do
-them: making the disclosure key and requesting the listing (node P50, issue #255), and sending `list()` and the opening
-`fund()` (node P57, issue #258). The listing page sends those two only for a request it made itself, so a listing
+them: making the disclosure key and requesting the listing (node P50, issue #255), sending `list()` and the opening
+`fund()` (node P57, issue #258), and keeping the listing paid, funded and ended (node P51, issue #263). The listing page sends those two only for a request it made itself, so a listing
 requested with the tool is opened with `maker open`. `maker` is one command word
 with verbs under it; the library's `createMaker` (`src/maker/index.js`) is what the CLI wraps. `request` needs the
 wallet, `VERDIKTA_CONTRACT` and the RPC, as a hunter's verbs do, and takes the site's address (`--site` or
@@ -2003,6 +2003,14 @@ verdikta-attest maker request ./listing --yes --wait    # sign in, send, follow 
 verdikta-attest maker request ./listing --yes --send-again   # only after REQUEST_UNANSWERED: a new request, a second build
 verdikta-attest maker open ./listing                    # the terms, the fee read live, the escrow and the total; nothing sent
 verdikta-attest maker open ./listing --yes              # list(); once its block is final, the opening fund(); exit 4 meanwhile
+verdikta-attest maker status ./listing                  # where the listing stands, and the command of each step it takes now
+verdikta-attest maker renew ./listing                   # the terms and the fee; prints the --expect-paid-until to pass
+verdikta-attest maker renew ./listing --expect-paid-until <fundedUntil> --yes   # one renewal for that paid period
+verdikta-attest maker top-up ./listing --amount-wei <wei> --nth <n> --yes      # the folder's top-up n of the listing
+verdikta-attest maker hold ./listing --yes              # no commit from its block on; done once the hold is final
+verdikta-attest maker roll-forward ./listing --successor ./fixed --yes          # the stake to the fixed version's listing
+verdikta-attest maker close ./listing --yes             # ends the listing; its escrow comes back
+verdikta-attest maker withdraw ./listing --yes          # what the contract holds for the wallet
 ```
 
 **The listing folder.** The maker writes the draft in it: `code_review.json` (what the listing API takes as `spec`) and,
@@ -2147,7 +2155,50 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
     and decides nothing on it. A transaction underpriced for good: it is sent again as it is, and settled only once its
     nonce is used.
 
-Not among these verbs: upkeep and claims, a contract listing's signature, a
+- **The upkeep** (node P51, issue #263; `src/maker/upkeep.js`, `src/maker/status.js`) acts on the folder's listing:
+  the one its opening `fund()` was signed for, or the one its own `list()` made (from that transaction's receipt,
+  settled by `open` or not yet), or else this wallet's first listing that stores every argument of the folder's
+  `list()` (`src/maker/listing.js`): the first, so that a later listing of the same arguments, made after that one
+  was closed, never becomes the folder's. A renewal or a top-up the folder signed binds it to that listing as an
+  opening `fund()` does: `maker open` then lists and pays nothing more from the folder. The listing is held to those
+  arguments at every block it is read at (`LISTING_CHANGED`); a folder with none is `NOT_LISTED`. Before that, every maker verb but `keygen` and `withdraw`
+  holds the saved answer as `maker open` does: whole, for the draft the request was made for (`DRAFT_CHANGED`), with
+  the draft's arguments of `list()` (`LIST_MISMATCH`). The upkeep verbs and `status` do not read the disclosure key
+  file: its private half may be kept elsewhere while the listing is looked after. An answer of the
+  site's that named another listing's arguments is refused there, and never points a verb at that listing. Each verb that sends prints what it does and costs, sends
+  nothing without `--yes`, and is done only once what it did is in the finalized block: until then it ends with
+  exit 4, and the same command run again goes on.
+  - **`maker status`** reads the listing at the newest block and at the finalized one and names the fields that
+    differ, with the folder's payments and their fates, the wallet's `withdrawable` amount and the command of each step
+    the listing takes now. It signs nothing, writes nothing and needs no wallet key: the folder names its wallet.
+  - **`maker renew`** and **`maker top-up`** are payments on the rule of `maker open`, in the same `payments.json`.
+    The contract takes a second of either as readily as the first, so the key of each in the ledger is a value the
+    command names, and the same command pays once. A renewal names the end of the paid period it extends
+    (`--expect-paid-until`, its key `renew:<listingId>:<fundedUntil>`): every renewal moves it later and nothing else
+    moves it after the opening, and a value the listing no longer has is refused (`TERMS_CHANGED`), so a renewal sent
+    elsewhere meanwhile is never paid for twice. A top-up names which of the folder's top-ups of the listing it is
+    (`--nth`, its key `top-up:<listingId>:<n>`), the next only once every earlier one has paid: the escrow and what
+    is owed come back to the same values after every award that empties the escrow, so they could not tell one
+    top-up from the next. A top-up of the folder's that is outstanding is followed by its own `--nth` alone: any
+    other top-up command is refused while it is (`PAYMENT_OUTSTANDING`), and never sends it. Run without its value,
+    each prints its terms and the value to pass, and signs nothing and writes nothing. A
+    top-up is refused on a listing that is not Open, Depleted or Rolled (`LISTING_STATE`): at a listing fee of 0,
+    `fund(id, 0)` on a listing still Listed would open it.
+  - **`maker hold`**, **`maker roll-forward --successor <listing-dir>`**, **`maker close`** and **`maker withdraw`**
+    move none of the maker's funds: the contract refuses a second hold, roll forward or close, and `withdraw()` pays
+    the wallet what it holds for it. Each reads the chain for its resume, sends only what the newest block does not
+    show done, and sends nothing while a transaction of the wallet is not mined (`WALLET_BUSY`, exit 4): that one may
+    be this call, sent by a run that stopped. A run sends one call at most, signs nothing past the time given to wait,
+    and is done only once that call's own block is final; a withdrawal only once no transaction of the wallet is above
+    the finalized block, since one of a credit the finalized block does not have leaves both blocks at 0. `roll-forward` takes the listing of the fixed version's own folder, read
+    and never written: Open, this wallet's, of the same kind and repository at another commit, on no hold, the
+    successor of none and excluding no class (`BAD_SUCCESSOR`). `close` is refused while a claim is pending
+    (`CLAIMS_PENDING`) or an award owed (`AMOUNT_OWED`).
+  - **What it does not cover.** A top-up sent from elsewhere between the terms a human saw and this folder's top-up:
+    both are paid, and both stay the maker's escrow. A call that moves no funds is not saved before it is sent: after a node
+    drops it, a run again signs another at the same nonce, so only one of the two can be mined.
+
+Not among these verbs: claims, a contract listing's signature, a
 wallet that is not a key file, a contract wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API
 (`tool/test/helpers/listingApi.js`): its sign-in is the shared package's own, and `tool/test/maker.shapes.test.js` holds
 its routes and the fields of its answers to the server's source.

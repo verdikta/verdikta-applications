@@ -17,6 +17,7 @@ import { DRAFT_FILES, LISTING_STATE_DIR } from './maker/folder.js';
 import { OPEN_WAIT_MAX_MS } from './maker/open.js';
 import { REQUEST_WAIT_MAX_MS } from './maker/request.js';
 import { siteUrl } from './maker/site.js';
+import { UPKEEP_WAIT_MAX_MS } from './maker/upkeep.js';
 import { forecastFooter, LATE_CLAIM_NOTE } from './notices.js';
 import { oneLine, plainText, quotedLines, scrubber } from './secrets.js';
 import { settlementLines } from './settlement.js';
@@ -38,7 +39,7 @@ export const TAKES = Object.freeze({
   status: { flags: ['--wait'], values: ['--max-wait-ms'] },
   claim: { flags: ['--waive-appeal'], values: [] },
   appeal: { flags: ['--yes'], values: [] },
-  maker: { flags: ['--yes', '--wait', '--send-again'], values: ['--max-wait-ms', '--site', '--escrow-wei'] },
+  maker: { flags: ['--yes', '--wait', '--send-again'], values: ['--max-wait-ms', '--site', '--escrow-wei', '--expect-paid-until', '--amount-wei', '--nth', '--successor'] },
 });
 
 /**
@@ -49,7 +50,17 @@ export const MAKER_VERBS = Object.freeze({
   keygen: { flags: [], values: [] },
   request: { flags: ['--yes', '--wait', '--send-again'], values: ['--max-wait-ms', '--site'] },
   open: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--escrow-wei'] },
+  status: { flags: [], values: [] },
+  renew: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--expect-paid-until'] },
+  'top-up': { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--amount-wei', '--nth'] },
+  hold: { flags: ['--yes', '--wait'], values: ['--max-wait-ms'] },
+  'roll-forward': { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--successor'] },
+  close: { flags: ['--yes', '--wait'], values: ['--max-wait-ms'] },
+  withdraw: { flags: ['--yes', '--wait'], values: ['--max-wait-ms'] },
 });
+
+/** The maker's verbs of node P51 that send (src/maker/upkeep.js): each ends still pending (exit 4) until it is final. */
+const UPKEEP_VERBS = Object.freeze(['renew', 'top-up', 'hold', 'roll-forward', 'close', 'withdraw']);
 
 function usageError(text) {
   return Object.assign(new ToolError('USAGE'), { usage: text });
@@ -348,6 +359,51 @@ function printOpen(out, r) {
   out(`Paid until ${new Date(Number(r.fundedUntil) * 1000).toISOString()}. Its page: /#/fund/${r.listingId}`);
 }
 
+/** A folder path as one shell word, for the commands a maker's output names. */
+const shellWord = (p) => (/^[\w./@:+-]+$/.test(p) ? p : `'${String(p).replace(/'/g, `'\\''`)}'`);
+
+function printMakerStatus(out, r) {
+  const dir = shellWord(r.listingDir);
+  if (r.listingId === null) {
+    out(`No listing of this folder's version and terms by ${r.maker} on the chain yet: maker open ${dir} lists it.`);
+  } else {
+    const l = r.listing;
+    out(`Listing ${r.listingId}: ${l.state}${l.heldAt !== 0n ? `, on hold since ${when(l.heldAt)}` : ''}; it ${l.acceptsCommits ? 'takes' : 'takes no'} commits now.`);
+    out(`Escrow ${eth(l.escrowWei)}, owed to hunters ${eth(l.owedWei)}, top award ${eth(l.topAwardWei)}, pending claims ${l.pendingClaims}.`);
+    if (l.openedAt !== 0n) out(`Paid until ${when(l.fundedUntil)}${l.lapsed ? ': that time has passed' : ''}.`);
+    if (l.predecessor !== 0n) out(`It is the successor of listing ${l.predecessor}.`);
+    if (l.successor !== 0n) out(`It rolled forward to listing ${l.successor}.`);
+    out(r.notFinal.length ? `The finalized block, ${r.finalized}, has otherwise: ${r.notFinal.join(', ')}. A payment is decided on the finalized block, and waits for it.` : `The finalized block, ${r.finalized}, has the same.`);
+  }
+  out(`This wallet may withdraw ${eth(r.withdrawableWei)}.`);
+  for (const p of r.payments) out(`Payment ${p.key}: ${p.tx}, ${eth(p.valueWei)}, ${p.fate === null ? 'not settled in a final block yet' : `${p.fate} in block ${p.block}`}.`);
+  const n = r.next;
+  if (r.listingId === null) return;
+  if (n.open) out(`Open: maker open ${dir} --yes: the listing is listed, and takes no claim until its opening fund().`);
+  if (n.renew) out(`Renew: maker renew ${dir} --expect-paid-until ${n.renew.expectPaidUntil} --yes (the listing fee, ${eth(n.renew.feeWei)}).`);
+  if (n.topUp) out(n.topUp.outstanding ? `Top up: this folder's top-up ${n.topUp.nth} is outstanding, transaction ${n.topUp.outstanding}: maker top-up ${dir} --amount-wei <wei> --nth ${n.topUp.nth} --yes follows it.` : `Top up: maker top-up ${dir} --amount-wei <wei> --nth ${n.topUp.nth} --yes${n.topUp.toReopenWei !== null ? ` (${eth(n.topUp.toReopenWei)} reopens it)` : ''}.`);
+  if (n.hold) out(`Hold: maker hold ${dir} --yes.`);
+  if (n.rollForward) out(`Roll forward: maker roll-forward ${dir} --successor <fixed-version-dir> --yes.`);
+  out(n.close.can ? `Close: maker close ${dir} --yes.` : `Close: ${n.close.why === 'closed' ? 'it is closed' : n.close.why === 'pending' ? 'refused while a claim is pending' : 'refused while an award is owed: top up first'}.`);
+  if (n.withdraw) out(`Withdraw: maker withdraw ${dir} --yes.`);
+}
+
+function printUpkeep(out, r) {
+  if (r.pending) {
+    out(`Waiting for ${r.waitingFor}${r.tx ? `, transaction ${r.tx}` : ''}${r.minedIn !== null ? `, mined in block ${r.minedIn}` : ''}, to be final (the finalized block is ${r.finalized}). Run the same command again: it goes on, and sends nothing twice.`);
+    return;
+  }
+  const by = r.tx ? `this run's transaction ${r.tx}` : 'no transaction of this run';
+  const final = `final at block ${r.finalized}`;
+  if (r.status === 'renewed') out(`Listing ${r.listingId} renewed by this folder's transaction ${r.tx}, ${final}: fee ${eth(r.feeWei)}, paid until ${when(r.fundedUntil)}.`);
+  else if (r.status === 'topped-up') out(`Top-up ${r.nth} of listing ${r.listingId}: this folder's transaction ${r.tx}, ${eth(r.amountWei)}, ${final}. Escrow now ${eth(r.escrowWei)}, owed ${eth(r.owedWei)}; ${r.state}.`);
+  else if (r.status === 'held') out(`Listing ${r.listingId} is on hold since ${when(r.heldAt)}, ${final} (${by}). The fix may be pushed now.`);
+  else if (r.status === 'rolled') out(`Listing ${r.listingId} rolled forward to listing ${r.successorId}, ${final} (${by}). Close it once the last claim committed before the hold is settled or expired.`);
+  else if (r.status === 'closed') out(`Listing ${r.listingId} is closed, ${final} (${by})${r.escrowReturnedWei !== null ? `: it returned ${eth(r.escrowReturnedWei)}` : ': what it returned could not be read'}.${r.withdrawableWei > 0n ? ` This wallet may withdraw ${eth(r.withdrawableWei)}: maker withdraw.` : ''}`);
+  else if (r.status === 'withdrawn') out(`Withdrew ${eth(r.amountWei)} to ${r.maker}: transaction ${r.tx}, ${final}.`);
+  else out(`Nothing to withdraw for ${r.maker}, ${final}.`);
+}
+
 function claimTarget(positional) {
   const target = positional[0];
   if (target === undefined) throw usageError('this needs a claim folder or a claim id');
@@ -491,7 +547,7 @@ async function dispatch(verb, args, io, env, write) {
     }
     case 'maker': {
       const [sub, listingDir] = positional;
-      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--send-again': options['--send-again'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'], '--escrow-wei': options['--escrow-wei'] };
+      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--send-again': options['--send-again'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'], '--escrow-wei': options['--escrow-wei'], '--expect-paid-until': options['--expect-paid-until'], '--amount-wei': options['--amount-wei'], '--nth': options['--nth'], '--successor': options['--successor'] };
       const verbs = Object.keys(MAKER_VERBS);
       if (!Object.hasOwn(MAKER_VERBS, sub ?? '')) throw usageError(`maker needs a verb: ${verbs.slice(0, -1).join(', ')} or ${verbs.at(-1)}`);
       for (const name of Object.keys(given)) {
@@ -506,6 +562,37 @@ async function dispatch(verb, args, io, env, write) {
         return 0;
       }
       if (given['--max-wait-ms'] !== undefined && !/^[0-9]+$/.test(given['--max-wait-ms'])) throw usageError('--max-wait-ms is a number');
+      if (sub === 'status') {
+        // it reads only: no wallet key, since the folder names its wallet
+        const r = await createMaker({ ...shared, ...(await chainOptions()) }).status({ listingDir });
+        if (json) write(io.stdout, asJson(r));
+        else printMakerStatus(out, r);
+        return 0;
+      }
+      if (UPKEEP_VERBS.includes(sub)) {
+        const whole = (name, re, what) => {
+          if (given[name] === undefined) return undefined;
+          if (!re.test(given[name])) throw usageError(`${name} is ${what}`);
+          return given[name];
+        };
+        const expectPaidUntil = whole('--expect-paid-until', /^(0|[1-9][0-9]{0,19})$/, 'a whole number of seconds');
+        const amountWei = whole('--amount-wei', /^[1-9][0-9]{0,77}$/, 'a whole number of wei above 0');
+        const nth = whole('--nth', /^[1-9][0-9]{0,8}$/, 'a whole number from 1');
+        if (sub === 'top-up' && amountWei === undefined) throw usageError('maker top-up needs --amount-wei <wei>');
+        if (sub === 'roll-forward' && !given['--successor']) throw usageError('maker roll-forward needs --successor <listing-dir>, the fixed version\'s folder');
+        const wait = given['--wait'] === true;
+        const started = Date.now();
+        const limit = Math.min(UPKEEP_WAIT_MAX_MS, given['--max-wait-ms'] === undefined ? UPKEEP_WAIT_MAX_MS : Number(given['--max-wait-ms']));
+        const maker = createMaker({ ...shared, ...(await walletOptions(wait ? limit : undefined)) });
+        const o = { listingDir, acknowledge: given['--yes'] === true, wait, maxWaitMs: Math.max(0, limit - (Date.now() - started)) };
+        const r = sub === 'renew' ? await maker.renew({ ...o, expectPaidUntil: expectPaidUntil === undefined ? null : BigInt(expectPaidUntil) })
+          : sub === 'top-up' ? await maker.topUp({ ...o, amountWei: BigInt(amountWei), nth: nth === undefined ? null : Number(nth) })
+            : sub === 'roll-forward' ? await maker.rollForward({ ...o, successorDir: given['--successor'] })
+              : await maker[sub]({ ...o });
+        if (json) write(io.stdout, asJson(r));
+        else printUpkeep(out, r);
+        return r.pending ? 4 : 0;
+      }
       if (sub === 'open') {
         if (given['--escrow-wei'] !== undefined && !/^[1-9][0-9]{0,77}$/.test(given['--escrow-wei'])) throw usageError('--escrow-wei is a whole number of wei above 0');
         createMaker({ scrub }).checkDraft({ listingDir });

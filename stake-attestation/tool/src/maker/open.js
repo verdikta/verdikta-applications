@@ -19,11 +19,10 @@
 //     sends that one, for that escrow, or none.
 import { formatEther } from 'ethers';
 
-import { LISTING_STATES } from '../abi.js';
 import { fail } from '../errors.js';
 import { isPending, openLedger, quietNonce, sendSaved, settleKey, signOnce } from '../sendOnce.js';
-import { heldDraft, listDiffers, loadListingState, requestBody, requestDigest } from './folder.js';
-import { artifactHashOf, readyAnswer } from './request.js';
+import { heldDraft } from './folder.js';
+import { ledgerListing, readyFolder, stateOf } from './listing.js';
 
 /** The longest a run waits with --wait: a list() and a fund(), each to its final block, take about 40 minutes on Base. */
 export const OPEN_WAIT_MAX_MS = 30 * 60 * 1000;
@@ -32,8 +31,6 @@ const POLL_MS = 15_000;
 const FUND_GAS_ALLOWANCE = 300_000n;
 const CLASSES = Object.freeze(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
 const eth = (wei) => `${formatEther(wei)} ETH`;
-const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
-const stateOf = (l) => LISTING_STATES[Number(l.state)];
 
 /**
  * The terms list() stores, the fee, the escrow and the total, as they are said before anything is sent. With `signed`,
@@ -74,26 +71,10 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
   if (escrowWei !== null && (typeof escrowWei !== 'bigint' || escrowWei <= 0n)) throw fail('USAGE', '--escrow-wei is a whole number of wei above 0.');
 
   return ws.withLock(async () => {
-    const state = loadListingState(ctx, ws, maker);
-    const req = state.request;
-    if (req?.stage !== 'ready') throw fail('LISTING_NOT_READY');
-    const { list } = readyAnswer(ctx, ws, req, maker);
-    if (requestDigest(requestBody(draft, maker)) !== req.digest) throw fail('DRAFT_CHANGED');
-    const differs = listDiffers(draft, list);
-    if (differs.length) throw fail('LIST_MISMATCH', `They differ in: ${differs.join(', ')}.`);
-    const listData = ctx.encode('list', [list.params, list.listingCid, list.disputeCid, list.knownIssueIds]);
-    const artifactHash = artifactHashOf(list.params.artifact).toLowerCase();
-    const top = BigInt(list.params.awards[3]);
-
-    /** Whether a listing on the chain is this folder's: this wallet's, and storing every argument of its list(). */
-    const isOurs = (l) => {
-      const stored = { artifact: { ...list.params.artifact, kind: l.artifactKind, chainId: l.artifactChainId, addr: l.artifactAddress }, disclosureKey: l.disclosureKey, awards: [...l.awards], lowestClassCounted: l.lowestClassCounted, bondWei: l.bondWei, fixWindow: l.fixWindow, disputeWindow: l.disputeWindow, disclosureGrace: l.disclosureGrace, revealWindow: l.revealWindow, allowlist: [...l.allowlist], valueAtRiskUsd: l.valueAtRiskUsd, oracle: l.oracle };
-      return same(l.maker, maker) && same(l.artifactHash, artifactHash) && ctx.encode('list', [stored, l.listingCid, l.disputeCid, [...l.knownIssueIds]]) === listData;
-    };
+    // the saved answer held to the request and the draft (listing.js readyFolder): what the upkeep verbs check too
+    const { list, listData, artifactHash, top, isOurs, listedIn } = readyFolder(ctx, ws, draft, maker).terms;
     const at = (fin) => ({ blockTag: fin.number });
     const readAt = (name, args, fin) => ctx.read(name, args, at(fin));
-    /** The Listed event of this wallet in a receipt, or undefined. */
-    const listedIn = (receipt) => receipt.logs.filter((x) => same(x.address, ctx.contract)).map((x) => ctx.parseLog(x)).find((e) => e?.name === 'Listed' && same(e.args.maker, maker));
 
     /**
      * Where the folder stands at the finalized block `fin`, from the ledger and the chain: { done } once the listing is
@@ -104,9 +85,8 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
       const listed = await settleKey(ctx, ledger, 'open:list', fin);
       // A folder holds one listing: once it has signed a fund() for one, that listing is its own, whatever became of it
       // after, and no other is looked for. A listing it found and paid, then closed, is not listed and paid again.
-      const fundIds = [...new Set(ledger.all().filter((r) => r.key.startsWith('open:fund:')).map((r) => r.key.slice('open:fund:'.length)))];
-      if (fundIds.length > 1 || (fundIds.length && !/^[1-9][0-9]*$/.test(fundIds[0]))) throw fail('LEDGER_INVALID', 'It holds fund() records of more than one listing.');
-      const bound = fundIds.length ? BigInt(fundIds[0]) : null;
+      // and so does a renewal or a top-up of a listing it found (listing.js ledgerListing)
+      const bound = ledgerListing(ledger);
       let listingId = null;
       let note = null;
       if (listed.paid) {
@@ -114,7 +94,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         const log = receipt ? listedIn(receipt) : null;
         if (!log) throw fail('RPC_UNAVAILABLE', `The receipt of this folder's list(), transaction ${listed.paid.hash}, final at block ${listed.paid.fate.block}, cannot be read.`);
         listingId = log.args.listingId;
-        if (bound !== null && bound !== listingId) throw fail('LEDGER_INVALID', `It holds a fund() of listing ${bound}, and its list() made listing ${listingId}.`);
+        if (bound !== null && bound !== listingId) throw fail('LEDGER_INVALID', `It holds a payment of listing ${bound}, and its list() made listing ${listingId}.`);
       } else if (listed.live) {
         return { pending: { rec: listed.live, receipt: listed.receipt, what: 'list()' } };
       } else if (bound !== null) {
@@ -138,7 +118,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         if (s === 'Closed' && l.openedAt === 0n) throw fail('LISTING_CHANGED', `Listing ${listingId} was closed before it was opened.`);
         // the folder's fund() in a final block whose receipt the node does not serve yet: it may be what opened it
         if (funded.live && funded.inFinalBlock) return { pending: { rec: funded.live, receipt: null, what: 'the receipt of the opening fund(), in a final block', listingId }, listingId, note };
-        return { done: { listingId, l, paid: funded.paid, live: funded.live, note } };
+        return { done: { listingId, l, paid: funded.paid, live: funded.live, note, bound: bound !== null } };
       }
       if (funded.paid) throw fail('RPC_UNAVAILABLE', `Listing ${listingId} reads Listed at the finalized block, and this folder's fund() as mined there.`);
       if (funded.live) return { pending: { rec: funded.live, receipt: funded.receipt, what: 'the opening fund()', listingId }, listingId, note };
@@ -166,10 +146,10 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
       const ledger = openLedger(ws, { write: acknowledge });
       const w = await where(fin, ledger);
       if (w.done) {
-        const { listingId, l, paid, live, note } = w.done;
+        const { listingId, l, paid, live, note, bound } = w.done;
         if (note) ctx.notice(note);
         if (live) throw fail('PAYMENT_OUTSTANDING', `Listing ${listingId} is open, and not by this folder's fund(), transaction ${live.hash}, which is not settled and may still be mined: at a listing fee of 0 it would top the listing up. Nothing was sent. Tell your human: only a transaction of the wallet at nonce ${live.nonce} ends it.`);
-        if (!paid) ctx.notice(`Listing ${listingId} is open already, and not by a payment of this folder's.`);
+        if (!paid) ctx.notice(`Listing ${listingId}, this folder's, was opened, and not by a payment of this folder's: it is ${stateOf(l)} now.${bound ? ' This folder has paid for it since, and holds it: nothing more is listed or paid from the folder.' : ''}`);
         return result({ status: 'opened', pending: false, listingId, state: stateOf(l), fundTx: paid?.hash ?? null, feeWei: paid ? BigInt(paid.what.feeWei) : 0n, escrowWei: l.escrowWei, fundedUntil: l.fundedUntil, finalized: fin.number });
       }
       if (w.note) ctx.notice(w.note);
@@ -231,7 +211,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         if (await ctx.rpc(() => ctx.provider.getBalance(maker)) < said + escrow + (gasLimit + FUND_GAS_ALLOWANCE) * price.maxFeePerGas) throw fail('INSUFFICIENT_FUNDS', 'list() and the opening fund() together need the fee, the escrow and their gas.');
         if (timeOver()) return notYet();
         signedNow.add(payKey);
-        const rec = await signOnce(ctx, ledger, 'open:list', { fn: 'list', artifactHash }, { data: listData, gasLimit, nonce });
+        const rec = await signOnce(ctx, ledger, 'open:list', { fn: 'list', artifactHash }, { data: listData, gasLimit, nonce, fee: price });
         await ctx.step('open:list-signed');
         await ctx.broadcast(rec);
         await ctx.step('open:list-sent');
@@ -244,7 +224,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         const gasLimit = ctx.gasLimitFor(await ctx.estimate({ data, value }));
         if (timeOver()) return notYet();
         signedNow.add(payKey);
-        const rec = await signOnce(ctx, ledger, `open:fund:${listingId}`, { fn: 'fund', listingId: String(listingId), feeWei: String(w.fee), escrowWei: String(escrow) }, { data, value, gasLimit, nonce });
+        const rec = await signOnce(ctx, ledger, `open:fund:${listingId}`, { fn: 'fund', listingId: String(listingId), feeWei: String(w.fee), escrowWei: String(escrow) }, { data, value, gasLimit, nonce, fee: price });
         await ctx.step('open:fund-signed');
         await ctx.broadcast(rec);
         await ctx.step('open:fund-sent');

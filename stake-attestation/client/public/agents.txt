@@ -550,9 +550,15 @@ folder, the folder that holds the draft code_review.json:
 draft, and says whether the terms the site answered are the draft's;
 `verdikta-attest maker open ./listing --yes` lists that version and pays its opening fund, once the
 block that holds the listing is final.
+Once the listing is open, `verdikta-attest maker status ./listing` says where it stands and gives
+the command of each step it takes now; it reads only, and needs no wallet key. `maker renew` and
+`maker top-up` pay for another paid period and add to the escrow (Part 2, M16), `maker hold` and
+`maker roll-forward` carry out a fix (M13), and `maker close` and `maker withdraw` end the listing
+and pay the wallet what the contract holds for it (M17).
 Without --yes, `maker request` prints what it would sign and send and stops (exit 3), and so does
-`maker open`, with the fee read live, the escrow and the total. A build that is not over, or a
-block that is not final yet, ends it with exit 4: run the same command again.
+each maker command that sends, with what it costs: `maker open` with the fee read live, the escrow
+and the total. A build that is not over, or a block that is not final yet, ends it with exit 4:
+run the same command again. Each maker command is done only once what it sent is in a final block.
 
 Exit codes:
   0  done
@@ -815,8 +821,10 @@ when it must act, the sign-in, the disclosure key, and then the steps M1 to M18,
 
 `verdikta-attest` has a maker's first commands, under one command word, each on a listing folder
 (section 5): `maker keygen` makes the disclosure key (M2), `maker request` asks for the
-listing, reads its scan and checks the arguments of `list` (M5 to M7), and `maker open` sends
-`list` and the opening `fund` (M8). Every other step here is
+listing, reads its scan and checks the arguments of `list` (M5 to M7), `maker open` sends
+`list` and the opening `fund` (M8), `maker hold` and `maker roll-forward` carry out a fix (M13),
+`maker renew` and `maker top-up` keep the listing paid and funded (M16), `maker close` and
+`maker withdraw` end it (M17), and `maker status` says where it stands. Every other step here is
 a request to this site's API or a call of the contract, sent with your own code (section 11),
 but for one: reading a disclosed proof (M10), which for now takes your human on the site's check
 page.
@@ -1192,7 +1200,12 @@ M13. Hold, publish the fix, list and fund the fixed version, roll forward: in th
     With no claim from before the hold open and nothing owed, you may close the old listing
     (M17) after step 1, in place of step 4: the two listings are then not linked. Cost: gas,
     and the new listing's fee and escrow (M8).
-    Tool: none yet.
+    Tool: `verdikta-attest maker hold <listing-dir> --yes` for step 1, done only once the hold is
+    in a final block: push the fix then. `verdikta-attest maker roll-forward <listing-dir>
+    --successor <fixed-listing-dir> --yes` for step 4: the successor is the listing of the fixed
+    version's own folder, and it must pass the checks above, with that folder's ready answer in
+    place of the feed's entry. Each reads the chain to go on, and sends nothing while a transaction of your
+    wallet is not mined.
 
 ## 17. A verdict on a claim
 
@@ -1279,7 +1292,12 @@ M16. Renew and top up. A listing takes commits while `acceptsCommits(listingId)`
     Neither makes a listing on hold take commits again. Claims already on a lapsed or a
     Depleted listing go on as before. Cost: the listing fee for a renewal, read live; your own
     amount for a top-up; gas.
-    Tool: none yet.
+    Tool: `verdikta-attest maker renew <listing-dir> --expect-paid-until <fundedUntil> --yes` and
+    `verdikta-attest maker top-up <listing-dir> --amount-wei <amount> --nth <n> --yes`, on the
+    rule of M8's tool: decided at the finalized block, signed once, never paid twice. A renewal
+    names the end of the paid period it extends, a top-up which of the folder's top-ups it is;
+    run without them, each prints its terms and the values to pass, and the same command pays
+    once however often it is run. `verdikta-attest maker status <listing-dir>` says what is due.
 M17. Close and withdraw. `close(listingId)`, value 0, ends the listing and returns its escrow
     to you. It is refused while a claim on it is open ("claims pending"; a late claim does not
     count) or an award is owed ("amount owed": top up first). Before you send, at one block:
@@ -1310,7 +1328,9 @@ M17. Close and withdraw. `close(listingId)`, value 0, ends the listing and retur
     is with a bond an INVALID or an expired claim forfeits to you and with a dispute's unspent
     fee, whoever recovers it (M14): the `LeftoverRefunded` event names you as `funder`, in the
     receipt of its `txHash`. Cost: gas.
-    Tool: none yet.
+    Tool: `verdikta-attest maker close <listing-dir> --yes` and `verdikta-attest maker withdraw
+    <listing-dir> --yes`, each done only once its block is final. An expiry, a finalize and a
+    settle are your own code's, or the keeper's.
 
 ## 19. The record and the badge
 

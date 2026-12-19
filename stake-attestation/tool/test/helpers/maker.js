@@ -66,3 +66,23 @@ export const stopAt = (step, seen = []) => (s) => {
 
 /** The CLI's environment for a maker's run: the maker's key and the site, over the world's. */
 export const makerEnv = (w, api) => ({ VERDIKTA_WALLET_KEY: w.keyOf(MAKER_INDEX), VERDIKTA_SITE_URL: api.url });
+
+/**
+ * A provider of the world's chain whose finalized block the test sets (node P51; maker.open.test.js has its own):
+ * `ctl.number` (a block number; null: the newest) and `ctl.down`, a node that does not serve it. `ctl.freeze()` puts it
+ * at the newest block now. Everything else is the chain's.
+ */
+export function finality(w) {
+  const ctl = { number: null, down: false };
+  const request = async (call) => {
+    if (call.method === 'eth_getBlockByNumber' && ['finalized', 'safe'].includes(call.params?.[0])) {
+      if (ctl.down) throw Object.assign(new Error('unknown block tag finalized'), { code: -32602 });
+      const n = ctl.number ?? Number(await w.rpc('eth_blockNumber', []));
+      return w.hre.network.provider.request({ method: 'eth_getBlockByNumber', params: [`0x${n.toString(16)}`, call.params[1]] });
+    }
+    return w.hre.network.provider.request(call);
+  };
+  const provider = new ethers.BrowserProvider({ request }, 31337, { cacheTimeout: -1, staticNetwork: true });
+  ctl.freeze = async () => { ctl.number = Number(await w.rpc('eth_blockNumber', [])); };
+  return { provider, ctl };
+}

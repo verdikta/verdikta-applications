@@ -82,8 +82,8 @@ test('the stand-in site answers what the server answers: its routes, the fields 
 });
 
 test('maker is one command word: its row in the table is its verbs\' flags together, and the help shows each verb with its own', () => {
-  assert.deepEqual(Object.keys(MAKER_VERBS), ['keygen', 'request', 'open']);
-  assert.deepEqual([...USAGE.matchAll(/^ +maker ([a-z]+) <listing-dir>/gm)].map((m) => m[1]), Object.keys(MAKER_VERBS), 'the help names no verb the tool does not have');
+  assert.deepEqual(Object.keys(MAKER_VERBS), ['keygen', 'request', 'open', 'status', 'renew', 'top-up', 'hold', 'roll-forward', 'close', 'withdraw']);
+  assert.deepEqual([...USAGE.matchAll(/^ +maker ([a-z-]+) <listing-dir>/gm)].map((m) => m[1]), Object.keys(MAKER_VERBS), 'the help names no verb the tool does not have');
   for (const kind of ['flags', 'values']) {
     assert.deepEqual([...new Set(Object.values(MAKER_VERBS).flatMap((row) => row[kind]))], TAKES.maker[kind], kind);
   }
@@ -101,21 +101,23 @@ test('maker is one command word: its row in the table is its verbs\' flags toget
   assert.doesNotMatch(USAGE, /^Hunter tool for/m, 'the help no longer calls the tool the hunter\'s alone');
 });
 
-test('every failure the maker\'s verbs raise has a name in the tool\'s table, and the three that are not refusals have the exits of their kind', async () => {
+test('every failure the maker\'s verbs raise has a name in the tool\'s table, and the four that are not refusals have the exits of their kind', async () => {
   const { ERROR_TEXTS, ToolError } = await import('../src/errors.js');
   const dir = new URL('../src/maker/', import.meta.url);
   const raised = new Set(fs.readdirSync(dir).flatMap((f) => [...fs.readFileSync(new URL(f, dir), 'utf8').matchAll(/\bfail\('([A-Z][A-Z0-9_]*)'/g)].map((m) => m[1])));
   assert.ok(raised.size >= 12, [...raised].join(' '));
   for (const code of raised) assert.ok(Object.hasOwn(ERROR_TEXTS, code), code);
   const exits = Object.fromEntries([...raised].map((code) => [code, new ToolError(code).exitCode]));
-  assert.deepEqual(Object.entries(exits).filter(([, exit]) => exit !== 1).sort(), [['NEEDS_ACKNOWLEDGEMENT', 3], ['NOTHING_TO_SEND_AGAIN', 2], ['USAGE', 2]]);
+  // node P51: WALLET_BUSY, a transaction of the wallet not mined yet, is the tool's "still pending", as for appeal
+  assert.deepEqual(Object.entries(exits).filter(([, exit]) => exit !== 1).sort(), [['NEEDS_ACKNOWLEDGEMENT', 3], ['NOTHING_TO_SEND_AGAIN', 2], ['USAGE', 2], ['WALLET_BUSY', 4]]);
 });
 
 test('the README\'s tool section describes the maker\'s verbs and the listing folder', () => {
   const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
   const start = readme.indexOf('\n## The hunter tool\n');
   const section = readme.slice(start, readme.indexOf('\n## ', start + 1));
-  for (const line of ['verdikta-attest maker keygen ./listing', 'verdikta-attest maker request ./listing --yes --wait', 'verdikta-attest maker open ./listing --yes']) assert.ok(section.includes(line), line);
+  for (const line of ['verdikta-attest maker keygen ./listing', 'verdikta-attest maker request ./listing --yes --wait', 'verdikta-attest maker open ./listing --yes', 'verdikta-attest maker status ./listing', 'verdikta-attest maker renew ./listing --expect-paid-until <fundedUntil> --yes', 'verdikta-attest maker top-up ./listing --amount-wei <wei> --nth <n> --yes', 'verdikta-attest maker hold ./listing --yes', 'verdikta-attest maker roll-forward ./listing --successor ./fixed --yes', 'verdikta-attest maker close ./listing --yes', 'verdikta-attest maker withdraw ./listing --yes']) assert.ok(section.includes(line), line);
+  for (const said of ['renew:<listingId>:<fundedUntil>', 'top-up:<listingId>:<n>', 'TERMS_CHANGED', 'WALLET_BUSY', 'BAD_SUCCESSOR', 'NOT_LISTED']) assert.ok(section.replace(/\s+/g, ' ').includes(said), said);
   for (const said of ['payments.json', 'WALLET_NOT_FINAL', 'FINALIZED_UNAVAILABLE', 'LIST_MISMATCH', 'finalized block']) assert.ok(section.replace(/\s+/g, ' ').includes(said), said);
   const flat = section.replace(/\s+/g, ' ');
   for (const said of ['.verdikta-listing/', 'disclosure-key.txt', 'code_review.json', 'known_issues.json', 'allowlist.json', 'deployment_proof.json', 'jury_class.json', 'RESPONSE_MAX_BYTES', 'STATE_INVALID', 'VERDIKTA_SITE_URL', '/api/status', 'listMatches', 'listDiffers']) assert.ok(flat.includes(said), said);

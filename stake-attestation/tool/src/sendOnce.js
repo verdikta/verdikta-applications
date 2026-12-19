@@ -138,11 +138,11 @@ export async function quietNonce(ctx, from, fin) {
  * @param {object} what - what it pays for, saved with it (strings and numbers only)
  * @returns {Promise<object>} the record
  */
-export async function signOnce(ctx, ledger, key, what, { data, value = 0n, gasLimit, nonce }) {
+export async function signOnce(ctx, ledger, key, what, { data, value = 0n, gasLimit, nonce, fee }) {
   for (const rec of ledger.records(key)) {
     if (!rec.fate || rec.fate.kind === 'mined') throw fail('INTERNAL', `A payment of ${key} is outstanding or paid: no second one is signed.`);
   }
-  const signed = await ctx.sign({ data, value, gasLimit, nonce });
+  const signed = await ctx.sign({ data, value, gasLimit, nonce, fee });
   const rec = { key, what, hash: signed.hash.toLowerCase(), raw: signed.raw, nonce: signed.nonce, from: signed.from, value: signed.value, gasLimit: signed.gasLimit, signedAt: new Date(ctx.now()).toISOString(), fate: null };
   ledger.add(rec);
   return rec;

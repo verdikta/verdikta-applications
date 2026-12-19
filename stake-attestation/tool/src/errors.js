@@ -105,7 +105,7 @@ export const ERROR_TEXTS = Object.freeze({
   STATE_MISMATCH: 'This folder belongs to another wallet, listing, chain or contract.',
   TX_PENDING: 'The transaction is not mined yet. It stays saved: run the same command again to wait for it, and no second one is sent.',
   USAGE: 'Usage error.',
-  WALLET_BUSY: 'A transaction of this wallet is not mined yet, and it may be this appeal: run appeal again once it is. Nothing was sent.',
+  WALLET_BUSY: 'A transaction of this wallet is not mined yet, and it may be the one this command sends, from a run that stopped: run the same command again once it is. Nothing was sent.',
   WALLET_KEY_FILE: 'The wallet key file must be a regular file only you can read (0600 or 0400). A Windows drive, mounted in WSL or not, cannot give a file that mode: keep it on a Linux or macOS path.',
   WALLET_KEY_INVALID: 'The wallet key is not 32 bytes of hex.',
   WALLET_KEY_MISSING: 'This needs a wallet: VERDIKTA_WALLET_KEY in the environment, or --key-file <path>.',
@@ -117,11 +117,17 @@ export const ERROR_TEXTS = Object.freeze({
   FINALIZED_UNAVAILABLE: 'The RPC does not serve the chain\'s finalized block, which this tool reads before it signs a payment. Nothing was signed or sent: use an RPC that answers eth_getBlockByNumber with "finalized".',
   LEDGER_INVALID: 'This folder\'s ledger of signed payments (payments.json) cannot be read as the tool wrote it. Nothing was signed or sent, and nothing in it was changed: restore it from a backup.',
   LIST_MISMATCH: 'The arguments of list() the site answered are not the draft\'s. Nothing was signed or sent.',
-  LISTING_CHANGED: 'The listing is not the one this folder listed, or is not in a state that can be opened. Nothing was sent.',
+  LISTING_CHANGED: 'The listing is not the one this folder listed, or not in a state this command can go on from. Nothing was sent.',
   LISTING_NOT_READY: 'This folder\'s listing request is not ready: run maker request first. Nothing was sent.',
   PAYMENT_OUTSTANDING: 'A payment of this folder is outstanding.',
   PAYMENT_UNPAID: 'A payment this run signed was settled in a final block and paid nothing.',
   WALLET_NOT_FINAL: 'A transaction of this wallet is not final yet. Nothing was signed: run the same command again later.',
+  AMOUNT_OWED: 'The listing owes hunters an award, and the contract refuses a close until it is paid: top up first. Nothing was sent.',
+  BAD_SUCCESSOR: 'The successor folder\'s listing is not one the stake can roll forward to: rollForward takes another listing of this wallet, Open, of the same repository at another commit, not on hold and the successor of none. Nothing was sent.',
+  CLAIMS_PENDING: 'A claim on the listing is pending, and the contract refuses a close until each is settled or expired. Nothing was sent.',
+  LISTING_STATE: 'The listing\'s state does not take this call. Nothing was sent.',
+  NOT_LISTED: 'This folder\'s version has no listing of this wallet on the chain: maker open lists it. Nothing was sent.',
+  TERMS_CHANGED: 'The terms this command names are not the listing\'s or this folder\'s now. Run it without --yes to see them as they are.',
 });
 
 const EXIT = Object.freeze({ USAGE: 2, NOTHING_TO_SEND_AGAIN: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4, WALLET_NOT_FINAL: 4 });

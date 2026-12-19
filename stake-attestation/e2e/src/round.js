@@ -376,11 +376,14 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
 
     // A refused request, through the tool too (node P54): a folder of its own, outside the folder of listings, whose
     // draft the tool sends as it is and whose refusal it reports by the site's code, saving no request.
-    const refusedRequest = async (name, runTool, spec) => {
+    // The folder's draft is the first listing's, with the folder's own key (draftSpec puts it in stake.disclosureKey,
+    // which the tool holds to the folder's key before it asks the site) and what `change` makes of it.
+    const refusedRequest = async (name, runTool, change = (spec) => spec) => {
       const dir = path.join(workDir, 'refused', name);
       const key = await runTool('maker', 'keygen', dir);
       if (key.code !== 0) throw new Error(`maker keygen for ${name}: exit ${key.code}: ${key.stderr.slice(0, 300)}`);
-      fs.writeFileSync(path.join(dir, 'code_review.json'), `${JSON.stringify({ ...spec, disclosureKey: key.json.recipient }, null, 2)}\n`);
+      const spec = change(draftSpec({ repo: repository.url, baseCommit: repository.baseCommit, disclosureKey: key.json.recipient }));
+      fs.writeFileSync(path.join(dir, 'code_review.json'), `${JSON.stringify(spec, null, 2)}\n`);
       const r = await runTool('maker', 'request', dir, '--yes', '--wait');
       const site = r.json?.id ? (await server.get(`/api/listings/${r.json.id}`)).json : null;
       // a refusal leaves no request saved: no state.json, or one with no request in it
@@ -390,11 +393,11 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     // Q34: another wallet's tool names that wallet as the maker: the repository's file says otherwise, nothing is built.
     const other = chain.accounts.other;
     const otherTool = createMakerTool({ chain, ipfs, siteUrl: server.url, log, key: chain.keys.other });
-    const refused = await refusedRequest('another-wallet', otherTool, draft);
+    const refused = await refusedRequest('another-wallet', otherTool);
     one('listing.proofRefusesAnotherWallet', refused.r.code === 1 && refused.r.json?.status === 'refused' && refused.r.json.code === 'PROOF_NAMES_ANOTHER_ADDRESS' && refused.r.json.maker === other.address && refused.site?.refusal?.code === 'PROOF_NAMES_ANOTHER_ADDRESS' && refused.saved === null, `exit ${refused.r.code}: ${JSON.stringify(refused.r.json ?? refused.r.stderr.slice(0, 300))}`);
 
     // Q31, on the site's whole path: a command a claim's runner refuses is refused here by the same code, and nothing is built.
-    const shell = await refusedRequest('shell-prefix', makerTool, { ...draft, commands: { ...draft.commands, build: 'true; forge build' } });
+    const shell = await refusedRequest('shell-prefix', makerTool, (spec) => ({ ...spec, commands: { ...spec.commands, build: 'true; forge build' } }));
     one('listing.shellPrefixRefused', shell.r.code === 1 && shell.r.json?.status === 'refused' && shell.r.json.code === 'COMMAND_NOT_ALLOWED' && shell.site?.validationReport?.refusals?.[0]?.code === 'COMMAND_NOT_ALLOWED' && shell.site.validationReport.steps?.length === 1 && shell.saved === null, `exit ${shell.r.code}: ${JSON.stringify(shell.r.json ?? shell.r.stderr.slice(0, 300)).slice(0, 400)}`);
 
     // the tool signs in with the maker's wallet and sends the folder's draft; the round follows the build on the site

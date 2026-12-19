@@ -208,6 +208,16 @@ async function call(ctx, f, c) {
   }
 }
 
+/** The folder's listing at the finalized block, or null when that block does not have it yet (its list() is not final). */
+async function readFinal(ctx, terms, id, fin) {
+  try {
+    return await readOurs(ctx, terms, id, fin.number);
+  } catch (err) {
+    if (err.code === 'CONTRACT_REFUSED') return null;
+    throw err;
+  }
+}
+
 /** Whether this run's call has a receipt in a block at or below the finalized one, and that block is the final chain's. */
 async function finalReceipt(ctx, sent, fin) {
   if (!sent.receipt || sent.block > fin.number) return false;
@@ -330,8 +340,9 @@ export async function runTopUp(ctx, o) {
         // nothing of it and signs nothing
         if (count.live) return { view: { ...view, outstanding: count.live }, refuse: fail('PAYMENT_OUTSTANDING', `This folder's top-up ${count.paid + 1} of listing ${id}, transaction ${count.live.hash}, for ${eth(BigInt(count.live.value))}, is not settled in a final block: run top-up with --nth ${count.paid + 1} to follow it. Nothing was signed or sent.`) };
         if (nth !== null && nth !== count.paid + 1) return { view, refuse: fail('TERMS_CHANGED', `This folder's top-ups of listing ${id}: ${count.paid} paid, and the next is ${count.paid + 1}, not ${nth}. Nothing was signed.`) };
-        // the state decides whether fund() is a top-up at all: the newest block must have the one the finalized has
-        if (stateOf(ln) !== stateOf(lf)) return { view, pending: { what: `listing ${id}'s state, ${stateOf(ln)} at the newest block and ${stateOf(lf)} at the finalized one` } };
+        // the state decides whether fund() is a top-up at all, and the escrow and what is owed what it does: the newest
+        // block must have the ones the finalized has, so the terms said are the ones the top-up meets
+        if (stateOf(ln) !== stateOf(lf) || ln.escrowWei !== lf.escrowWei || ln.owedWei !== lf.owedWei) return { view, pending: { what: `listing ${id}'s state, escrow or amount owed, which the newest block has otherwise than the finalized one` } };
         return { view, due: { value: amount, data: ctx.encode('fund', [id, 0n]), what: { fn: 'fund', listingId: String(id), nth: String(count.paid + 1), amountWei: String(amount), escrowWei: String(lf.escrowWei), owedWei: String(lf.owedWei) } } };
       },
       quote: () => amount,
@@ -408,10 +419,11 @@ export async function runRollForward(ctx, o) {
       verb: 'roll-forward',
       name: 'the roll forward',
       async decide(fin) {
-        const [ln, lf] = [await readOurs(ctx, f.terms, id), await readOurs(ctx, f.terms, id, fin.number)];
+        const ln = await readOurs(ctx, f.terms, id);
         if (stateOf(ln) === 'Rolled') {
+          const lf = await readFinal(ctx, f.terms, id, fin);
           if (ln.successor !== sid) return { refuse: fail('LISTING_CHANGED', `Listing ${id} rolled forward to listing ${ln.successor}, not to the successor's ${sid}.`) };
-          return stateOf(lf) === 'Rolled' && lf.successor === sid ? { done: { l: lf } } : { pending: { what: `the roll forward of listing ${id}, mined, to show in a final block` } };
+          return lf && stateOf(lf) === 'Rolled' && lf.successor === sid ? { done: { l: lf } } : { pending: { what: `the roll forward of listing ${id}, mined, to show in a final block` } };
         }
         if (!ROLLABLE.includes(stateOf(ln))) return { refuse: fail('LISTING_STATE', `Listing ${id} is ${stateOf(ln)}: roll-forward takes an Open or a Depleted listing.`) };
         const sl = await readOurs(ctx, s.terms, sid);
@@ -448,7 +460,9 @@ export async function runClose(ctx, o) {
       verb: 'close',
       name: 'the close',
       async decide(fin) {
-        const [ln, lf] = [await readOurs(ctx, f.terms, id), await readOurs(ctx, f.terms, id, fin.number)];
+        const ln = await readOurs(ctx, f.terms, id);
+        const lf = await readFinal(ctx, f.terms, id, fin);
+        if (!lf) return { pending: { what: `listing ${id}, which the finalized block does not have yet` } };
         if (stateOf(ln) === 'Closed') return stateOf(lf) === 'Closed' ? { done: { l: lf } } : { pending: { what: `the close of listing ${id}, mined, to show in a final block` } };
         if (ln.pendingClaims > 0n) return { refuse: fail('CLAIMS_PENDING', `Listing ${id} has ${ln.pendingClaims} claim${ln.pendingClaims === 1n ? '' : 's'} pending.`) };
         if (ln.owedWei > 0n) return { refuse: fail('AMOUNT_OWED', `Listing ${id} owes hunters ${eth(ln.owedWei)}.`) };

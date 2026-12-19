@@ -672,7 +672,7 @@ test('R5-F1: a folder that paid upkeep on a listing it found holds that listing:
   const n = notices();
   const r = await m({ signer, onNotice: n.onNotice }).open({ listingDir: dir, acknowledge: true });
   assert.deepEqual([r.status, r.listingId, r.state], ['opened', id, 'Closed']);
-  assert.ok(n.text().includes('A folder holds one listing: nothing is listed or paid from it again.'));
+  assert.ok(n.text().includes('This folder has paid for it since, and holds it: nothing more is listed or paid from the folder.'));
   assert.equal(await w.sa.listingCount(), count, 'nothing listed');
   const again = await m({ signer }).topUp({ listingDir: dir, amountWei: 4n, nth: 1, acknowledge: true });
   assert.deepEqual([again.status, again.listingId], ['topped-up', id]);
@@ -688,4 +688,37 @@ test('R5-F2: a paid period that ends between the finalized block and the newest 
   const s = await m({ signer: undefined, provider }).status({ listingDir: dir });
   assert.deepEqual([s.listing.lapsed, s.final.lapsed, s.listing.acceptsCommits, s.final.acceptsCommits], [true, false, false, true]);
   assert.ok(s.notFinal.includes('lapsed') && s.notFinal.includes('acceptsCommits'), s.notFinal.join());
+});
+
+test('R6: a close of a listing whose list() is not final waits; a top-up waits while its escrow or debt differ between the two blocks; a listing found by open with no payment of the folder\'s is promised nothing', async () => {
+  // the close
+  const dir = await readyDir();
+  const { provider, ctl } = finality(w);
+  await ctl.freeze();
+  await assert.rejects(m({ provider, onStep: (s) => { if (s === 'open:list-sent') throw new Error('stop'); } }).open({ listingDir: dir, acknowledge: true }), /stop/);
+  const signer = recordingSigner(w);
+  const r = await m({ provider, signer }).close({ listingDir: dir, acknowledge: true });
+  assert.equal(r.pending, true);
+  assert.match(r.waitingFor, /which the finalized block does not have yet/);
+  assert.deepEqual(signer.signed.transactions, []);
+  ctl.number = null;
+  assert.equal((await m({ provider }).close({ listingDir: dir, acknowledge: true })).status, 'closed');
+  // the top-up: a top-up from elsewhere above the finalized block changes the escrow the terms would say
+  const { dir: open_, id } = await openDir();
+  await ctl.freeze();
+  await (await asMaker().fund(id, 0n, { value: 3n })).wait();
+  const quiet = recordingSigner(w);
+  assert.equal((await m({ provider, signer: quiet }).topUp({ listingDir: open_, amountWei: 3n, nth: 1, acknowledge: true })).pending, true);
+  assert.deepEqual(quiet.signed.transactions, []);
+  ctl.number = null;
+  // open on a listing it finds, opened elsewhere, with no payment of the folder's: it says what it is, and no promise
+  const found = await readyDir();
+  const list = JSON.parse(fs.readFileSync(stateFile(found, 'list.json'), 'utf8'));
+  const rc = await (await asMaker().list(list.params, list.listingCid, list.disputeCid, list.knownIssueIds)).wait();
+  const fid = rc.logs.map((x) => w.sa.interface.parseLog(x)).find((e) => e?.name === 'Listed').args.listingId;
+  await (await asMaker().fund(fid, LISTING_FEE_WEI, { value: LISTING_FEE_WEI + BigInt(list.params.awards[3]) })).wait();
+  const n = notices();
+  assert.equal((await m({ onNotice: n.onNotice }).open({ listingDir: found, acknowledge: true })).listingId, fid);
+  assert.ok(n.text().includes(`Listing ${fid}, this folder's, was opened, and not by a payment of this folder's: it is Open now.`));
+  assert.doesNotMatch(n.text(), /nothing more is listed or paid/);
 });

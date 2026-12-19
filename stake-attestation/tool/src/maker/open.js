@@ -118,7 +118,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         if (s === 'Closed' && l.openedAt === 0n) throw fail('LISTING_CHANGED', `Listing ${listingId} was closed before it was opened.`);
         // the folder's fund() in a final block whose receipt the node does not serve yet: it may be what opened it
         if (funded.live && funded.inFinalBlock) return { pending: { rec: funded.live, receipt: null, what: 'the receipt of the opening fund(), in a final block', listingId }, listingId, note };
-        return { done: { listingId, l, paid: funded.paid, live: funded.live, note } };
+        return { done: { listingId, l, paid: funded.paid, live: funded.live, note, bound: bound !== null } };
       }
       if (funded.paid) throw fail('RPC_UNAVAILABLE', `Listing ${listingId} reads Listed at the finalized block, and this folder's fund() as mined there.`);
       if (funded.live) return { pending: { rec: funded.live, receipt: funded.receipt, what: 'the opening fund()', listingId }, listingId, note };
@@ -146,10 +146,10 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
       const ledger = openLedger(ws, { write: acknowledge });
       const w = await where(fin, ledger);
       if (w.done) {
-        const { listingId, l, paid, live, note } = w.done;
+        const { listingId, l, paid, live, note, bound } = w.done;
         if (note) ctx.notice(note);
         if (live) throw fail('PAYMENT_OUTSTANDING', `Listing ${listingId} is open, and not by this folder's fund(), transaction ${live.hash}, which is not settled and may still be mined: at a listing fee of 0 it would top the listing up. Nothing was sent. Tell your human: only a transaction of the wallet at nonce ${live.nonce} ends it.`);
-        if (!paid) ctx.notice(`Listing ${listingId}, this folder's, was opened, and not by a payment of this folder's: it is ${stateOf(l)} now. A folder holds one listing: nothing is listed or paid from it again.`);
+        if (!paid) ctx.notice(`Listing ${listingId}, this folder's, was opened, and not by a payment of this folder's: it is ${stateOf(l)} now.${bound ? ' This folder has paid for it since, and holds it: nothing more is listed or paid from the folder.' : ''}`);
         return result({ status: 'opened', pending: false, listingId, state: stateOf(l), fundTx: paid?.hash ?? null, feeWei: paid ? BigInt(paid.what.feeWei) : 0n, escrowWei: l.escrowWei, fundedUntil: l.fundedUntil, finalized: fin.number });
       }
       if (w.note) ctx.notice(w.note);

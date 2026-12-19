@@ -4,7 +4,8 @@
 // and the arbiters fetch it by that CID from the dispute line. So the round puts this in front of the harness's IPFS:
 //
 //   - a pin of a dispute statement (the site names its file dispute-statement-claim-<id>.txt) is passed on as it is,
-//     so the harness keeps it and counts it, and its answer's CID is the statement's raw CIDv1;
+//     so the harness keeps it and counts it; and only when the harness's answer is a 200 naming a CID under which it
+//     holds those very bytes, that answer's CID becomes the statement's raw CIDv1 (any other answer is the harness's);
 //   - a GET of such a CID is answered with the statement's bytes, as a gateway answers a raw block (a client fetches a
 //     raw CID's bytes plainly and checks their sha256);
 //   - every other request, and every other answer, is the harness's, byte for byte.
@@ -55,6 +56,16 @@ function statementPart(body, contentType) {
   return null;
 }
 
+/** The harness's answer to a pin, when it is one: a JSON object naming a CID. */
+function harnessPin(bytes) {
+  try {
+    const answer = JSON.parse(bytes.toString('utf8'));
+    return answer && typeof answer === 'object' && typeof answer.IpfsHash === 'string' && answer.IpfsHash !== '' ? answer : null;
+  } catch {
+    return null;
+  }
+}
+
 const readBody = (req) => new Promise((resolve, reject) => {
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
@@ -83,10 +94,12 @@ export async function withStatements(ipfs) {
       const answer = await fetch(`${ipfs.url}${req.url}`, { method: req.method, headers, ...(req.method === 'GET' || req.method === 'HEAD' ? {} : { body }) });
       const bytes = Buffer.from(await answer.arrayBuffer());
       const statement = req.method === 'POST' && url.pathname === '/pinning/pinFileToIPFS' && answer.status === 200 ? statementPart(body, req.headers['content-type']) : null;
-      if (statement) {
+      // rewritten only when the harness pinned it: its answer names a CID under which it holds these very bytes
+      const pinned = statement ? harnessPin(bytes) : null;
+      if (pinned && Buffer.from(ipfs.get(pinned.IpfsHash) ?? []).equals(statement)) {
         const cid = rawCid(statement);
         statements.set(cid, statement);
-        const json = Buffer.from(JSON.stringify({ ...JSON.parse(bytes.toString('utf8')), IpfsHash: cid }));
+        const json = Buffer.from(JSON.stringify({ ...pinned, IpfsHash: cid }));
         res.writeHead(200, { 'content-type': 'application/json', 'content-length': json.length });
         return res.end(json);
       }

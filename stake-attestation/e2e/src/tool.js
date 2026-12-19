@@ -31,14 +31,14 @@ export function createTool({ chain, ipfs, runnerUrl, runnerToken, devKey, log })
  * The same tool as a maker runs it (node P54): `verdikta-attest maker <verb>`, with the maker's key, this run's site
  * and gateway, and nothing of a hunter's (no pin target, no runner). The maker's whole life in the round goes through it.
  */
-export function createMakerTool({ chain, ipfs, siteUrl, log }) {
+export function createMakerTool({ chain, ipfs, siteUrl, log, key = chain.keys.maker }) {
   return runner({
     PATH: process.env.PATH,
     HOME: process.env.HOME,
     VERDIKTA_CONTRACT: chain.contract,
     VERDIKTA_RPC_URL: chain.rpcUrl,
     VERDIKTA_IPFS_GATEWAY: ipfs.url,
-    VERDIKTA_WALLET_KEY: chain.keys.maker,
+    VERDIKTA_WALLET_KEY: key,
     VERDIKTA_SITE_URL: siteUrl,
     VERDIKTA_POLL_MS: '250',
   }, log);

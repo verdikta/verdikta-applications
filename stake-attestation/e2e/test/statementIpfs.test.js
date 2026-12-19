@@ -8,13 +8,13 @@ import http from 'node:http';
 
 import { rawCid, withStatements } from '../src/statementIpfs.js';
 
-async function harness() {
+async function harness({ answer = null } = {}) {
   const store = new Map();
   const pins = [];
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on('data', (c) => chunks.push(c));
-    req.on('end', () => {
+    req.on('end', async () => {
       const body = Buffer.concat(chunks);
       const got = /^\/ipfs\/([^/?]+)/.exec(req.url);
       if (req.method === 'GET' && got) {
@@ -27,11 +27,13 @@ async function harness() {
           res.writeHead(401, { 'content-type': 'application/json' });
           return res.end('{"error":"key"}');
         }
-        const cid = `Qm${crypto.createHash('sha256').update(body).digest('hex').slice(0, 44)}`;
-        store.set(cid, body);
+        // as the real one: the file part's bytes, under a CID of its own form
+        const file = Buffer.from(await (await new Request('http://local', { method: 'POST', headers: { 'content-type': req.headers['content-type'] }, body }).formData()).get('file').arrayBuffer());
+        const cid = `Qm${crypto.createHash('sha256').update(file).digest('hex').slice(0, 44)}`;
+        store.set(cid, file);
         pins.push(cid);
         res.writeHead(200, { 'content-type': 'application/json' });
-        return res.end(JSON.stringify({ IpfsHash: cid, PinSize: body.length }));
+        return res.end(JSON.stringify(answer ?? { IpfsHash: cid, PinSize: file.length }));
       }
       res.writeHead(404, { 'content-type': 'application/json' });
       return res.end('{}');
@@ -59,6 +61,7 @@ test('a dispute statement is pinned through the harness and answered, and served
     assert.equal(IpfsHash, rawCid(statement));
     assert.match(IpfsHash, /^bafkrei[a-z2-7]{52}$/);
     assert.equal(ipfs.pins.length, 1, 'the harness kept and counted it');
+    assert.ok(ipfs.get(ipfs.pins[0]).equals(statement), 'the harness holds the statement\'s own bytes');
     const served = await fetch(`${ipfs.url}/ipfs/${IpfsHash}`);
     assert.equal(served.status, 200);
     assert.ok(Buffer.from(await served.arrayBuffer()).equals(statement));
@@ -89,4 +92,19 @@ test('every other pin and fetch is the harness\'s, byte for byte, its refusals t
 test('rawCid is the server\'s: the CID a maker\'s tool and page check a statement against', async () => {
   const { rawCid: serverRawCid } = await import('../../server/src/pinning/cid.js');
   for (const text of ['a', 'The statement.\n', 'x'.repeat(4096)]) assert.equal(rawCid(Buffer.from(text)), serverRawCid(Buffer.from(text)));
+});
+
+test('a 200 from the harness that names no CID, or one it does not hold, is passed on as it is, and nothing is kept', async () => {
+  for (const answer of [{ error: 'no CID here' }, { IpfsHash: 'QmNotWhatWasPinned' }]) {
+    const ipfs = await withStatements(await harness({ answer }));
+    try {
+      const sent = await pin(ipfs.url, 'dispute-statement-claim-4.txt', Buffer.from('a statement'));
+      assert.equal(sent.status, 200);
+      assert.deepEqual(await sent.json(), answer, 'the harness\'s answer, not one made up');
+      assert.equal(ipfs.statements.size, 0);
+      assert.equal((await fetch(`${ipfs.url}/ipfs/${rawCid(Buffer.from('a statement'))}`)).status, 404);
+    } finally {
+      await ipfs.close();
+    }
+  }
 });

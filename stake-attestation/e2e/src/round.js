@@ -368,28 +368,34 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     const disclosure = { recipient: keygen.json.recipient };
     const draft = draftSpec({ repo: repository.url, baseCommit: repository.baseCommit, disclosureKey: disclosure.recipient });
     fs.writeFileSync(path.join(firstDir, 'code_review.json'), `${JSON.stringify(draft, null, 2)}\n`);
-    const submit = async (wallet, body) => {
-      const challengeRes = await server.post('/api/listings/challenge', body);
-      const challenge = await challengeRes.json();
-      if (challengeRes.status !== 200) throw new Error(`the listing challenge: HTTP ${challengeRes.status} ${JSON.stringify(challenge)}`);
-      return server.post('/api/listings', { ...body, auth: { nonce: challenge.nonce, signature: await wallet.signMessage(challenge.message) } });
-    };
     const follow = async (id) => waitUntil('waiting for the listing', async () => {
       const { json } = await server.get(`/api/listings/${id}`);
       if (breakName === 'signal-in-scan' && json.status === 'scanning') process.kill(process.pid, 'SIGTERM');
       return ['ready', 'refused', 'error'].includes(json.status) ? json : null;
     }, { timeoutMs: LISTING_TIMEOUT_MS, everyMs: 1000, proc: server });
 
-    // Q34: another wallet names itself as the maker: the repository's file says otherwise, nothing is built.
+    // A refused request, through the tool too (node P54): a folder of its own, outside the folder of listings, whose
+    // draft the tool sends as it is and whose refusal it reports by the site's code, saving no request.
+    const refusedRequest = async (name, runTool, spec) => {
+      const dir = path.join(workDir, 'refused', name);
+      const key = await runTool('maker', 'keygen', dir);
+      if (key.code !== 0) throw new Error(`maker keygen for ${name}: exit ${key.code}: ${key.stderr.slice(0, 300)}`);
+      fs.writeFileSync(path.join(dir, 'code_review.json'), `${JSON.stringify({ ...spec, disclosureKey: key.json.recipient }, null, 2)}\n`);
+      const r = await runTool('maker', 'request', dir, '--yes', '--wait');
+      const site = r.json?.id ? (await server.get(`/api/listings/${r.json.id}`)).json : null;
+      // a refusal leaves no request saved: no state.json, or one with no request in it
+      const statePath = path.join(dir, '.verdikta-listing', 'state.json');
+      return { r, site, saved: fs.existsSync(statePath) ? (stateIn(dir, 'state.json').request ?? null) : null };
+    };
+    // Q34: another wallet's tool names that wallet as the maker: the repository's file says otherwise, nothing is built.
     const other = chain.accounts.other;
-    const refusedRes = await submit(other, { spec: draft, allowlist: [], maker: other.address });
-    const refused = refusedRes.status === 202 ? await follow((await refusedRes.json()).id) : await refusedRes.json();
-    one('listing.proofRefusesAnotherWallet', refused.status === 'refused' && refused.refusal?.code === 'PROOF_NAMES_ANOTHER_ADDRESS', JSON.stringify(refused.refusal ?? refused));
+    const otherTool = createMakerTool({ chain, ipfs, siteUrl: server.url, log, key: chain.keys.other });
+    const refused = await refusedRequest('another-wallet', otherTool, draft);
+    one('listing.proofRefusesAnotherWallet', refused.r.code === 1 && refused.r.json?.status === 'refused' && refused.r.json.code === 'PROOF_NAMES_ANOTHER_ADDRESS' && refused.r.json.maker === other.address && refused.site?.refusal?.code === 'PROOF_NAMES_ANOTHER_ADDRESS' && refused.saved === null, `exit ${refused.r.code}: ${JSON.stringify(refused.r.json ?? refused.r.stderr.slice(0, 300))}`);
 
     // Q31, on the site's whole path: a command a claim's runner refuses is refused here by the same code, and nothing is built.
-    const shellRes = await submit(maker, { spec: { ...draft, commands: { ...draft.commands, build: 'true; forge build' } }, allowlist: [], maker: maker.address });
-    const shell = shellRes.status === 202 ? await follow((await shellRes.json()).id) : await shellRes.json();
-    one('listing.shellPrefixRefused', shell.status === 'refused' && shell.validationReport?.refusals?.[0]?.code === 'COMMAND_NOT_ALLOWED' && shell.validationReport.steps?.length === 1, JSON.stringify(shell.validationReport?.refusals ?? shell).slice(0, 400));
+    const shell = await refusedRequest('shell-prefix', makerTool, { ...draft, commands: { ...draft.commands, build: 'true; forge build' } });
+    one('listing.shellPrefixRefused', shell.r.code === 1 && shell.r.json?.status === 'refused' && shell.r.json.code === 'COMMAND_NOT_ALLOWED' && shell.site?.validationReport?.refusals?.[0]?.code === 'COMMAND_NOT_ALLOWED' && shell.site.validationReport.steps?.length === 1 && shell.saved === null, `exit ${shell.r.code}: ${JSON.stringify(shell.r.json ?? shell.r.stderr.slice(0, 300)).slice(0, 400)}`);
 
     // the tool signs in with the maker's wallet and sends the folder's draft; the round follows the build on the site
     // as before; and the tool, run again, reads the ready answer and the baseline scan into the folder
@@ -1278,6 +1284,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     const statementFile = path.join(workDir, 'dispute-statement.txt');
     fs.writeFileSync(statementFile, 'This late claim repeats the finding paid twice on this version: the panel is asked to judge it again.\n');
     const disputeFee = await sa.disputeFee(listingId);
+    const beforeLateDispute = counts();
     const disputed = await makerTool('maker', 'dispute', firstDir, '--claim', String(lateId), '--statement', statementFile, '--max-fee-wei', String(disputeFee), '--yes', '--wait');
     makerDone('dispute', disputed, disputed.json?.status === 'disputed' && disputed.json.feeWei === String(disputeFee));
     const disputedEvent = (await eventOf('Disputed', lateId))[0];
@@ -1285,6 +1292,14 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     await bridge.done(disputedEvent.args.requestId);
     const lateDisputeRound = await bridge.quiet(disputedEvent.args.requestId);
     one('maker.dispute.addendum', codeReview.parseAddendum(String(lateDisputeRound.addendum)).dispute?.statementCid === disputed.json.statementCid, 'the panel\'s request names the statement in its dispute line');
+    // the dispute panel's round: the dispute archive, the claim and the findings its own round carried, the claim's
+    // E1 line again, and only the dispute panel's models asked (its first juror is on no claim panel)
+    const disputeCids = [view.list.disputeCid, lateRevealed.bcid, validFinal.bcid, heldFinal.bcid];
+    one('maker.dispute.request.disputeArchive', JSON.stringify(lateDisputeRound.cids) === JSON.stringify(disputeCids), JSON.stringify(lateDisputeRound.cids));
+    one('maker.dispute.request.disclosureLine', JSON.stringify(codeReview.parseAddendum(String(lateDisputeRound.addendum)).disclosure) === JSON.stringify(parsedLine(lateRound.addendum)), `the claim's E1 line, then the dispute line: ${String(lateDisputeRound.addendum).slice(0, 160)}`);
+    const disputeCalls = since(beforeLateDispute).providerCalls.filter((c) => c.model !== JUSTIFIER.model);
+    const disputeModels = disputePanel.map((p) => p.model);
+    one('maker.dispute.byTheDisputePanel', disputeCalls.length > 0 && disputeCalls.every((c) => disputeModels.includes(c.model)) && disputeModels.filter((m) => !panel.some((p) => p.model === m)).every((m) => disputeCalls.some((c) => c.model === m)), `${disputeCalls.length} juror calls, by ${[...new Set(disputeCalls.map((c) => c.model))].join(', ')}; the dispute panel is ${disputeModels.join(', ')}`);
     const disputeGas = (await provider.getTransactionReceipt(disputed.json.tx)).fee;
     await stateIs(lateId, 'Settled');
     const lateSettled = (await eventOf('Settled', lateId))[0];
@@ -1305,6 +1320,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     const afterLateSettle = await listingOnChain(listingId);
     const lateVerdicts = await eventOf('DisputeJudged', lateId);
     one('held.late.noConfirmation', (await eventOf('ConfirmationRequested', lateId)).length === 0 && lateVerdicts.length === 1 && DISPUTE_RESULTS[Number(lateVerdicts[0].args.result)] === 'Held' && OUTCOMES[Number(lateVerdicts[0].args.outcome)] === 'HIGH', `${(await eventOf('ConfirmationRequested', lateId)).length} confirmation(s) asked for claim ${lateId}; the maker's dispute: ${lateVerdicts.map((e) => DISPUTE_RESULTS[Number(e.args.result)]).join(', ')}`);
+    one('maker.dispute.held', DISPUTE_KINDS[Number(lateFinal.disputeKind)] === 'Maker' && (await senderOf(lateVerdicts[0])) === chain.accounts.keeper.address && lateSettled.blockNumber >= lateVerdicts[0].blockNumber, `a ${DISPUTE_KINDS[Number(lateFinal.disputeKind)]} dispute, its second finalize from ${await senderOf(lateVerdicts[0])} at block ${lateVerdicts[0].blockNumber}, settled at ${lateSettled.blockNumber}`);
     // the baseline is the escrow once the earlier claim was paid, before this claim's release: a debit while it was
     // revealed or judged shows at Judged, and one at the settle shows at Settled
     expect(lateNoAwardChecks('held', { paidWei: lateFinal.paidWei, owedWei: lateFinal.owedWei, baseline: afterHeldPaid.escrowWei, judged: lateJudgedListing.escrowWei, settled: afterLateSettle.escrowWei }));
@@ -1339,11 +1355,19 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     // The pull check below is of the first listing's image: after its push, the runs pulled it by digest. This listing
     // pushes an image of its own, so what the registry was asked is read before it.
     const firstListingManifests = await registry.manifestRequests();
-    const docsDraft = draftSpec({ repo: repository.url, baseCommit: repository.documentsCommit, disclosureKey: disclosure.recipient, documents: DOCUMENT_GLOBS });
-    const docsRes = await submit(maker, { spec: docsDraft, allowlist: [], maker: maker.address });
-    one('documents.listing.accepted', docsRes.status === 202, `HTTP ${docsRes.status}`);
-    const docsView = await follow((await docsRes.json()).id);
+    // requested through the tool, in a folder of its own outside the folder of listings: it is never opened
+    const docsDir = path.join(workDir, 'documents-listing');
+    const docsKeygen = await makerTool('maker', 'keygen', docsDir);
+    makerDone('documents.keygen', docsKeygen, /^age1/.test(docsKeygen.json?.recipient ?? ''));
+    const docsDraft = draftSpec({ repo: repository.url, baseCommit: repository.documentsCommit, disclosureKey: docsKeygen.json.recipient, documents: DOCUMENT_GLOBS });
+    fs.writeFileSync(path.join(docsDir, 'code_review.json'), `${JSON.stringify(docsDraft, null, 2)}\n`);
+    const docsAsked = await makerTool('maker', 'request', docsDir, '--yes');
+    const docsRequestId = stateIn(docsDir, 'state.json').request?.id;
+    one('documents.listing.accepted', [0, 4].includes(docsAsked.code) && /^[0-9a-f]{32}$/.test(docsRequestId ?? ''), `exit ${docsAsked.code}: ${docsAsked.stderr.slice(0, 400)}`);
+    const docsView = await follow(docsRequestId);
     expect(documentsListingChecks('documents', docsView, DOCUMENTS_EXPECTED));
+    const docsReady = await makerTool('maker', 'request', docsDir, '--yes');
+    makerDone('documents.request.ready', docsReady, docsReady.json?.status === 'ready' && JSON.stringify(stateIn(docsDir, 'list.json')) === JSON.stringify(docsView.list));
     const docsKey = docsView.devTrust?.keys?.[0]?.publicKey;
     const docsTool = docsKey === devKey ? tool : createTool({ chain, ipfs, runnerUrl: hunterRunner.url, runnerToken, devKey: docsKey, log });
     const docsArchive = path.join(workDir, 'documents-listing.zip');

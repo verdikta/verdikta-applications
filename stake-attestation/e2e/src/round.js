@@ -82,7 +82,7 @@ class CheckFailed extends Error {}
 /**
  * @param {object} [o]
  * @param {(line: string) => void} [o.log]
- * @param {string|null} [o.breakName] - SA_E2E_BREAK: break the round on purpose (runner-start, valid-claim-abstains, signal-in-scan, signal-in-start, crash-in-start, leader-dies, group-survives)
+ * @param {string|null} [o.breakName] - SA_E2E_BREAK: break the round on purpose (runner-start, valid-claim-abstains, signal-in-build, signal-in-scan, signal-in-start, crash-in-start, leader-dies, group-survives)
  * @param {boolean} [o.requireClassPlatform] - SA_E2E_REQUIRE_CLASS_PLATFORM=1: anything but linux/amd64 is a failure
  * @param {string} [o.logDir] - SA_E2E_LOG_DIR: the run's logs go in a new folder inside it, and nothing there is removed
  * @param {number} [o.stopBoundMs] - SA_E2E_STOP_BOUND_MS: STOP_BOUND_MS, shorter for the test of running past it
@@ -368,8 +368,12 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     const disclosure = { recipient: keygen.json.recipient };
     const draft = draftSpec({ repo: repository.url, baseCommit: repository.baseCommit, disclosureKey: disclosure.recipient });
     fs.writeFileSync(path.join(firstDir, 'code_review.json'), `${JSON.stringify(draft, null, 2)}\n`);
+    // signal-in-build: the site says the builder is at work (its status is set as the builder is called), and on the
+    // second look, a second after the first, the builder's own process is surely there
+    let looksAtBuilding = 0;
     const follow = async (id) => waitUntil('waiting for the listing', async () => {
       const { json } = await server.get(`/api/listings/${id}`);
+      if (breakName === 'signal-in-build' && json.status === 'building' && (looksAtBuilding += 1) === 2) process.kill(process.pid, 'SIGTERM');
       if (breakName === 'signal-in-scan' && json.status === 'scanning') process.kill(process.pid, 'SIGTERM');
       return ['ready', 'refused', 'error'].includes(json.status) ? json : null;
     }, { timeoutMs: LISTING_TIMEOUT_MS, everyMs: 1000, proc: server });

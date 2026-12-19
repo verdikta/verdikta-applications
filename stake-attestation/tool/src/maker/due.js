@@ -34,7 +34,10 @@ export const shellArg = (p) => (/^[\w./@:+-]+$/.test(p) ? p : `'${String(p).repl
  * The listing folders under `dir`: `dir` itself when it is one (it has a listing state), else each of its folders that
  * is one, by name. Links are not followed.
  */
-export function dueFolders(dir) {
+export function dueFolders(named) {
+  // the folder's own path, worked out from the name alone (path.resolve: no "." or "..", no trailing separator), so
+  // that lstat never follows a link the name ends in ("a-link/" or "a-link/." is followed, "a-link" is not)
+  const dir = path.resolve(named);
   // a listing folder: its tool folder a folder and its state a file, neither a link (the workspace checks the rest). A
   // tool folder this user may not look into is one too: its read then fails, and says so, rather than leave it out
   const isListing = (d) => {
@@ -158,11 +161,22 @@ export async function runDue(ctx, { dir, wait = false, maxWaitMs = DUE_WAIT_MAX_
   const until = ctx.now() + Math.min(DUE_WAIT_MAX_MS, maxWaitMs);
   const signer = ctx.signer ? await ctx.hunterAddress() : null;
   await ctx.ensureChain();
-  const dirs = dueFolders(dir);
+  let dirs = dueFolders(dir);
   let last = null;
   for (;;) {
     // the first scan is the answer, however long it takes; a later one, with --wait, stops once the time is over
     const live = () => last === null || ctx.now() < until;
+    // each later scan looks for the listing folders again, so one made during the wait is read; if they cannot be
+    // found now (the folder is gone, or became a link), the wait ends with the last whole scan: no path of an earlier
+    // look is read again, since what is there now may not be what was looked at
+    if (last !== null) {
+      try {
+        dirs = dueFolders(dir);
+      } catch (err) {
+        if (!(err instanceof ToolError)) throw err;
+        return last;
+      }
+    }
     try {
       last = await scan(ctx, { dir, dirs, signer, live });
     } catch (err) {

@@ -823,3 +823,18 @@ test('the site is a setting: --site or VERDIKTA_SITE_URL, https or this machine,
     assert.match(res.stderr, /the site is an https URL, or http on this machine/);
   }
 });
+
+test('R6-F2: a saved wallet that is not one address in its one form is refused by request too, as by every maker verb', async () => {
+  api.reset();
+  const dir = await makeListingDir(w);
+  await makerOf(w, api).request({ listingDir: dir, acknowledge: true, wait: true });
+  const state = readState(dir);
+  const address = makerWallet(w).address;
+  // the right wallet, but in a list; and in mixed case with a checksum that does not hold
+  const spoilt = `0x${[...address.slice(2)].map((c, i) => (/[a-f]/i.test(c) ? (i % 2 ? c.toLowerCase() : c.toUpperCase()) : c)).join('')}`;
+  for (const maker of [[address], spoilt]) {
+    if (maker === spoilt && spoilt === address) continue;
+    fs.writeFileSync(stateFile(dir), JSON.stringify({ ...state, maker }));
+    await assert.rejects(makerOf(w, api).request({ listingDir: dir, acknowledge: true }), (e) => e.code === 'STATE_INVALID', JSON.stringify(maker));
+  }
+});

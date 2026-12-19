@@ -314,3 +314,68 @@ test('R3-F1: a listing folder whose tool folder this user may not look into is s
     fs.chmodSync(path.join(shut.dir, '.verdikta-listing'), 0o700);
   }
 });
+
+test('R6-F1: a waiting scan of a folder of listings reads a listing folder made in it during the wait', async () => {
+  const parent = tmpDir('sa-listings-');
+  const first = await openDir(WINDOWS, parent);
+  let added = null;
+  const sleep = async () => {
+    if (added) return;
+    added = await openDir(WINDOWS, parent);
+    await hunterClaim(added.id);
+  };
+  const r = await keyless({ sleep }).due({ dir: parent, wait: true, maxWaitMs: 60_000 });
+  assert.ok(added, 'it waited');
+  assert.deepEqual(r.folders.map((f) => f.listingId).sort(), [first.id, added.id].sort());
+  const found = r.folders.find((f) => f.listingId === added.id);
+  assert.deepEqual(found.claims.flatMap((c) => actions(c.due)), ['read']);
+  assert.ok(r.due > 0);
+});
+
+test('R7-F1: a folder of listings replaced by a link during the wait is not read through it: the wait ends with the last whole scan', async () => {
+  const home = tmpDir('sa-listings-');
+  const parent = path.join(home, 'listings');
+  fs.mkdirSync(parent);
+  const first = await openDir(WINDOWS, parent);
+  let swapped = false;
+  const sleep = async () => {
+    if (swapped) return;
+    swapped = true;
+    // the folder becomes a link to where it now is, and a claim makes a read due there
+    fs.renameSync(parent, `${parent}-moved`);
+    fs.symlinkSync(`${parent}-moved`, parent);
+    await hunterClaim(first.id);
+  };
+  const r = await keyless({ sleep }).due({ dir: parent, wait: true, maxWaitMs: 60_000 });
+  assert.equal(swapped, true);
+  assert.equal(r.due, 0, 'the last whole scan, from before the link');
+  assert.deepEqual(r.folders[0].claims, []);
+});
+
+test('R7-F1 (round 8): a trailing slash does not lead through a link, at the first look or during the wait', async () => {
+  const home = tmpDir('sa-listings-');
+  const parent = path.join(home, 'listings');
+  fs.mkdirSync(parent);
+  const first = await openDir(WINDOWS, parent);
+  // a link to the folder, named with a trailing slash: refused
+  const link = path.join(tmpDir('sa-link-'), 'listings');
+  fs.symlinkSync(parent, link);
+  await assert.rejects(keyless().due({ dir: `${link}/` }), (e) => e.code === 'USAGE');
+  // and every other spelling of it: the folder is named by its own path, worked out from the name alone
+  for (const spelt of [`${link}//`, `${link}/.`, `${link}/./`, `${link}/./.`, `${path.dirname(link)}/./listings/.`]) {
+    await assert.rejects(keyless().due({ dir: spelt }), (e) => e.code === 'USAGE', spelt);
+  }
+  // the folder itself, named with a trailing slash, and swapped for a link during the wait
+  let swapped = false;
+  const sleep = async () => {
+    if (swapped) return;
+    swapped = true;
+    fs.renameSync(parent, `${parent}-moved`);
+    fs.symlinkSync(`${parent}-moved`, parent);
+    await hunterClaim(first.id);
+  };
+  const r = await keyless({ sleep }).due({ dir: `${parent}/.`, wait: true, maxWaitMs: 60_000 });
+  assert.equal(swapped, true);
+  assert.equal(r.due, 0);
+  assert.deepEqual(r.folders[0].claims, []);
+});

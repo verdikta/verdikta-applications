@@ -9,7 +9,6 @@
 // that one was closed, never becomes the folder's: a folder holds one listing. A verb then reads that listing at the
 // block it decides on, and holds it to the folder's arguments there too: an id a replaced block gave another listing
 // is refused, never acted on.
-import { isAddress } from 'ethers';
 
 import { LISTING_STATES } from '../abi.js';
 import { fail } from '../errors.js';
@@ -47,8 +46,7 @@ export function folderTerms(ctx, list, maker) {
 export function folderState(ctx, ws, maker = null) {
   const saved = ws.readOptional('state.json') === null ? null : ws.loadState();
   if (!saved) throw fail('LISTING_NOT_READY');
-  // the wallet it names is an address in its one form: anything else is no state of this tool's
-  if (typeof saved.maker !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(saved.maker) || !isAddress(saved.maker)) throw fail('STATE_INVALID');
+  // the wallet it names is an address in its one form, or loadListingState refuses it (STATE_INVALID)
   return loadListingState(ctx, ws, maker ?? saved.maker);
 }
 

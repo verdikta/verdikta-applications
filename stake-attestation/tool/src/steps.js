@@ -32,4 +32,6 @@ export const REVEAL_STEPS = Object.freeze([
 /** The maker's long flow (node P50; src/maker/request.js): what is saved is saved before each step. */
 export const MAKER_STEPS = Object.freeze({
   request: Object.freeze(['request:signed', 'request:sent', 'request:ready', 'request:scan-saved']),
+  // node P57 (src/maker/open.js): a payment is saved before it is sent, and settled only in a final block
+  open: Object.freeze(['open:list-signed', 'open:list-sent', 'open:fund-signed', 'open:fund-sent', 'open:resent']),
 });

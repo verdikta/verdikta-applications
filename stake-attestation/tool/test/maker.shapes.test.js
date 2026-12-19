@@ -82,7 +82,7 @@ test('the stand-in site answers what the server answers: its routes, the fields 
 });
 
 test('maker is one command word: its row in the table is its verbs\' flags together, and the help shows each verb with its own', () => {
-  assert.deepEqual(Object.keys(MAKER_VERBS), ['keygen', 'request']);
+  assert.deepEqual(Object.keys(MAKER_VERBS), ['keygen', 'request', 'open']);
   assert.deepEqual([...USAGE.matchAll(/^ +maker ([a-z]+) <listing-dir>/gm)].map((m) => m[1]), Object.keys(MAKER_VERBS), 'the help names no verb the tool does not have');
   for (const kind of ['flags', 'values']) {
     assert.deepEqual([...new Set(Object.values(MAKER_VERBS).flatMap((row) => row[kind]))], TAKES.maker[kind], kind);
@@ -115,7 +115,8 @@ test('the README\'s tool section describes the maker\'s verbs and the listing fo
   const readme = fs.readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
   const start = readme.indexOf('\n## The hunter tool\n');
   const section = readme.slice(start, readme.indexOf('\n## ', start + 1));
-  for (const line of ['verdikta-attest maker keygen ./listing', 'verdikta-attest maker request ./listing --yes --wait']) assert.ok(section.includes(line), line);
+  for (const line of ['verdikta-attest maker keygen ./listing', 'verdikta-attest maker request ./listing --yes --wait', 'verdikta-attest maker open ./listing --yes']) assert.ok(section.includes(line), line);
+  for (const said of ['payments.json', 'WALLET_NOT_FINAL', 'FINALIZED_UNAVAILABLE', 'LIST_MISMATCH', 'finalized block']) assert.ok(section.replace(/\s+/g, ' ').includes(said), said);
   const flat = section.replace(/\s+/g, ' ');
   for (const said of ['.verdikta-listing/', 'disclosure-key.txt', 'code_review.json', 'known_issues.json', 'allowlist.json', 'deployment_proof.json', 'jury_class.json', 'RESPONSE_MAX_BYTES', 'STATE_INVALID', 'VERDIKTA_SITE_URL', '/api/status', 'listMatches', 'listDiffers']) assert.ok(flat.includes(said), said);
   assert.match(flat, /Back that folder up: the private half of the disclosure key is in it and nowhere else/);

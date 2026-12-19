@@ -4,6 +4,7 @@
 import { makeContext } from '../context.js';
 import { fail } from '../errors.js';
 import { heldDraft, runKeygen } from './folder.js';
+import { runOpen } from './open.js';
 import { runRequest } from './request.js';
 import { siteUrl } from './site.js';
 
@@ -45,5 +46,12 @@ export function createMaker(options = {}) {
      * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number, sendAgain?: boolean }} o
      */
     request: said('request', runRequest),
+    /**
+     * Lists the ready request's version and pays its opening fund(), on the send-once rule (sendOnce.js): list(), a
+     * wait until its block is final, then fund(). Nothing is signed or sent without `acknowledge`; a run that waits for
+     * a final block comes back with `pending: true`, and a call again goes on from the folder.
+     * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number, escrowWei?: bigint }} o
+     */
+    open: said('open', runOpen),
   });
 }

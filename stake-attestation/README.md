@@ -1987,10 +1987,10 @@ ended with no verdict.
 
 ### The maker's verbs
 
-A maker lists a version on the site's pages. Its first two steps, making the disclosure key and requesting the
-listing, also have verbs of the same tool (node P50, issue #255), so that an agent can do them. Sending `list()` and the
-opening `fund()` has no verb yet (issue #258), and the listing page sends them only for a request it made itself: it
-cannot take up one made with the tool, so a listing requested here waits for that verb. `maker` is one command word
+A maker lists a version on the site's pages. Its first steps also have verbs of the same tool, so that an agent can do
+them: making the disclosure key and requesting the listing (node P50, issue #255), and sending `list()` and the opening
+`fund()` (node P57, issue #258). The listing page sends those two only for a request it made itself, so a listing
+requested with the tool is opened with `maker open`. `maker` is one command word
 with verbs under it; the library's `createMaker` (`src/maker/index.js`) is what the CLI wraps. `request` needs the
 wallet, `VERDIKTA_CONTRACT` and the RPC, as a hunter's verbs do, and takes the site's address (`--site` or
 `VERDIKTA_SITE_URL`, the public site by default; https, or http on this machine).
@@ -2001,6 +2001,8 @@ verdikta-attest maker keygen ./listing                  # the disclosure key pai
 verdikta-attest maker request ./listing                 # what it would sign and send; nothing is signed or sent
 verdikta-attest maker request ./listing --yes --wait    # sign in, send, follow the build; exit 4 while it runs: run it again
 verdikta-attest maker request ./listing --yes --send-again   # only after REQUEST_UNANSWERED: a new request, a second build
+verdikta-attest maker open ./listing                    # the terms, the fee read live, the escrow and the total; nothing sent
+verdikta-attest maker open ./listing --yes              # list(); once its block is final, the opening fund(); exit 4 meanwhile
 ```
 
 **The listing folder.** The maker writes the draft in it: `code_review.json` (what the listing API takes as `spec`) and,
@@ -2101,14 +2103,51 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
      gives every listing one jury of its own (`SA_ORACLE_JURY`) has its jury named here as `jury`. An array is compared item by item, a scalar is never an array, a JSON number too
      large to be exact is nobody's amount, and known issue ids are read in the order answered, which `list()` takes
      ascending only: text that only reads the same is no match. `request` refuses nothing on the report and sends nothing to the chain: refusing to
-     send arguments that differ is for the verb that sends them (#258), as the page refuses for a request of its own.
+     send arguments that differ is `maker open`'s (`LIST_MISMATCH`), as the page refuses for a request of its own.
      `list.json` is what such a sender reads, so every run on a ready request first holds the saved answer together,
      before anything is said or signed on it: `view.json` is this request's, says `ready` and is whole, and `list.json` and
      `validation-report.json` are what it holds, in any order of keys (`SAVED_ANSWER_CHANGED`). A folder restored
      without its `scan.json`, or with one that is not this request's scan, reads the scan again. A whole answer, or
      a scan, that is in the folder is taken from it, whatever a stop left the state at.
 
-Not among these verbs: `list()` and the opening `fund()` (#258), upkeep and claims, a contract listing's signature, a
+- **`maker open`** (node P57, issue #258; `src/maker/open.js`) lists the ready request's version and pays its opening
+  `fund()`, on the send-once rule of `src/sendOnce.js` (owner decision, 2026-11-29: the tool pays only on final state).
+  It refuses arguments of `list()` that are not the draft's, by the rule `request` reports (`LIST_MISMATCH`, the jury of
+  the draft's class included), a draft changed since the request (`DRAFT_CHANGED`), and a listing that excludes
+  arbiter classes (`CLASSES_EXCLUDED`: the site counts none). It says the terms, the fee read live, the escrow (the top
+  award, or `--escrow-wei`; the first `fund()` the folder signs fixes it, whatever becomes of that one) and the total,
+  and without `--yes` it signs nothing and writes nothing in the folder. A run on an outstanding `fund()` says what
+  that transaction sends, which is what goes out again, whatever the fee quoted now. A folder holds one listing: once
+  it has signed a `fund()` for one, that listing is its own, closed or not, and no other is listed or paid. A run
+  signs each payment at most once: one that it signed and that was then settled without paying ends the run
+  (`PAYMENT_UNPAID`), and nothing is signed past the time given to wait.
+  - **The rule.** Each payment is signed once, and its bytes and what it pays for are saved in
+    `.verdikta-listing/payments.json` before anything is sent. A run again sends those same bytes while they can still
+    be mined, and never a second signature.
+  - **Settling.** A payment is settled only by the chain's finalized block: mined there (paid, or reverted, paying
+    nothing), or replaced there, its nonce used by another transaction. A second one is signed only when every earlier
+    one is settled and none paid, so no run again, no payment given up and mined after all, and no replaced block pays
+    twice, at any listing fee, 0 included.
+  - **The wallet.** Nothing new is signed while a transaction of the wallet is not final: its count of transactions
+    must be the same at the finalized block, the newest and the pending view (`WALLET_NOT_FINAL`, exit 4), and that count
+    is the new nonce. Every record stays in the ledger with its fate.
+  - **The listing it pays.** `open` sends `list()`, waits until that block is final (about 20 minutes on Base), and only
+    then signs the opening `fund()`, naming the fee as the expected fee, for the listing id that block's receipt gives.
+    A listing of this wallet that stores every argument of this folder's `list()` is taken as the folder's; one with
+    other terms is `ALREADY_LISTED`. The state, the excluded classes and the fee are read at the finalized block, the
+    fee and the state at the newest block too: a fee that is changing, or a listing opening elsewhere, is waited for.
+    The fee a run signs is the fee it said (`FEE_CHANGED` otherwise).
+  - **Waiting.** A run that waits for a final block ends with exit 4. `--wait` looks again for up to `--max-wait-ms`
+    (30 minutes at most). On a chain whose blocks are final once mined (a local node), it lists and opens in one run. An
+    RPC that does not serve the finalized block is refused by name (`FINALIZED_UNAVAILABLE`), with nothing read in its
+    place.
+  - **What it does not cover.** Another program that sends from the wallet once a payment is signed: the wallet is the
+    tool's while a payment is outstanding, and a listing opened elsewhere while this folder's `fund()` is outstanding is
+    `PAYMENT_OUTSTANDING`. A node that drops a transaction and serves no receipt for a final block's: the tool waits,
+    and decides nothing on it. A transaction underpriced for good: it is sent again as it is, and settled only once its
+    nonce is used.
+
+Not among these verbs: upkeep and claims, a contract listing's signature, a
 wallet that is not a key file, a contract wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API
 (`tool/test/helpers/listingApi.js`): its sign-in is the shared package's own, and `tool/test/maker.shapes.test.js` holds
 its routes and the fields of its answers to the server's source.

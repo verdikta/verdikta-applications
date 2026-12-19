@@ -14,6 +14,7 @@ import { withoutProofText } from './forecast.js';
 import { createPinner } from './ipfs.js';
 import { createMaker } from './maker/index.js';
 import { DRAFT_FILES, LISTING_STATE_DIR } from './maker/folder.js';
+import { OPEN_WAIT_MAX_MS } from './maker/open.js';
 import { REQUEST_WAIT_MAX_MS } from './maker/request.js';
 import { siteUrl } from './maker/site.js';
 import { forecastFooter, LATE_CLAIM_NOTE } from './notices.js';
@@ -37,7 +38,7 @@ export const TAKES = Object.freeze({
   status: { flags: ['--wait'], values: ['--max-wait-ms'] },
   claim: { flags: ['--waive-appeal'], values: [] },
   appeal: { flags: ['--yes'], values: [] },
-  maker: { flags: ['--yes', '--wait', '--send-again'], values: ['--max-wait-ms', '--site'] },
+  maker: { flags: ['--yes', '--wait', '--send-again'], values: ['--max-wait-ms', '--site', '--escrow-wei'] },
 });
 
 /**
@@ -47,6 +48,7 @@ export const TAKES = Object.freeze({
 export const MAKER_VERBS = Object.freeze({
   keygen: { flags: [], values: [] },
   request: { flags: ['--yes', '--wait', '--send-again'], values: ['--max-wait-ms', '--site'] },
+  open: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--escrow-wei'] },
 });
 
 function usageError(text) {
@@ -336,6 +338,16 @@ function printRequest(print, r) {
   }
 }
 
+function printOpen(out, r) {
+  if (r.pending) {
+    out(`Waiting for ${r.waitingFor}${r.tx ? `, transaction ${r.tx}` : ''}${r.minedIn !== null ? `, mined in block ${r.minedIn}` : ''}, to be final (the finalized block is ${r.finalized}). Run the same command again: it goes on from the folder, and pays nothing twice.`);
+    return;
+  }
+  out(`Listing ${r.listingId}: ${r.state}, final at block ${r.finalized}.`);
+  out(r.fundTx ? `Opened by this folder's fund(), transaction ${r.fundTx}: fee ${eth(r.feeWei)}, escrow now ${eth(r.escrowWei)}.` : `Opened, not by a payment of this folder's. Escrow now ${eth(r.escrowWei)}.`);
+  out(`Paid until ${new Date(Number(r.fundedUntil) * 1000).toISOString()}. Its page: /#/fund/${r.listingId}`);
+}
+
 function claimTarget(positional) {
   const target = positional[0];
   if (target === undefined) throw usageError('this needs a claim folder or a claim id');
@@ -479,7 +491,7 @@ async function dispatch(verb, args, io, env, write) {
     }
     case 'maker': {
       const [sub, listingDir] = positional;
-      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--send-again': options['--send-again'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'] };
+      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--send-again': options['--send-again'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'], '--escrow-wei': options['--escrow-wei'] };
       const verbs = Object.keys(MAKER_VERBS);
       if (!Object.hasOwn(MAKER_VERBS, sub ?? '')) throw usageError(`maker needs a verb: ${verbs.slice(0, -1).join(', ')} or ${verbs.at(-1)}`);
       for (const name of Object.keys(given)) {
@@ -494,6 +506,18 @@ async function dispatch(verb, args, io, env, write) {
         return 0;
       }
       if (given['--max-wait-ms'] !== undefined && !/^[0-9]+$/.test(given['--max-wait-ms'])) throw usageError('--max-wait-ms is a number');
+      if (sub === 'open') {
+        if (given['--escrow-wei'] !== undefined && !/^[1-9][0-9]{0,77}$/.test(given['--escrow-wei'])) throw usageError('--escrow-wei is a whole number of wei above 0');
+        createMaker({ scrub }).checkDraft({ listingDir });
+        const wait = given['--wait'] === true;
+        const started = Date.now();
+        const limit = Math.min(OPEN_WAIT_MAX_MS, given['--max-wait-ms'] === undefined ? OPEN_WAIT_MAX_MS : Number(given['--max-wait-ms']));
+        const maker = createMaker({ ...shared, ...(await walletOptions(wait ? limit : undefined)) });
+        const r = await maker.open({ listingDir, acknowledge: given['--yes'] === true, wait, maxWaitMs: Math.max(0, limit - (Date.now() - started)), ...(given['--escrow-wei'] !== undefined ? { escrowWei: BigInt(given['--escrow-wei']) } : {}) });
+        if (json) write(io.stdout, asJson(r));
+        else printOpen(out, r);
+        return r.pending ? 4 : 0;
+      }
       const site = siteUrl(given['--site'] ?? env.VERDIKTA_SITE_URL);
       // the folder's own check comes before the chain is asked anything: a draft with another key goes nowhere
       createMaker({ scrub }).checkDraft({ listingDir });

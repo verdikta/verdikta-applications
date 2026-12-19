@@ -18,7 +18,7 @@ export const COMMANDS = {
   status: 'Show a claim\'s state and its pending evaluation',
   claim: 'Finalize, settle and withdraw a claim\'s payout',
   appeal: 'Appeal an INVALID to the dispute panel, or re-trigger the appeal\'s round',
-  maker: 'A maker\'s verbs, on a listing folder: keygen, request',
+  maker: 'A maker\'s verbs, on a listing folder: keygen, request, open',
 };
 
 export const USAGE = `Usage: verdikta-attest <command> [options]
@@ -71,7 +71,7 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      address or another), its transaction and block, and what its Settled event paid and left owed
   appeal <claim-dir|claim-id> [--yes]
                      pays the live dispute fee for one round of the dispute panel; prints it, and sends only with --yes
-  maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--max-wait-ms <n>] [--site <url>]
+  maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--max-wait-ms <n>] [--site <url>] [--escrow-wei <n>]
                      a maker's verbs. Another verb's option is a usage error; of the options every command
                      takes (below), keygen reads only --json, since it needs no wallet, chain or site:
                        maker keygen <listing-dir>
@@ -93,6 +93,17 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      exit 1, and the folder can ask again. If a request's answer never arrived and the site
                      then refuses it, the site may have taken it: the folder keeps a mark, and request sends
                      another, a second build, only with --send-again, which a folder with no such mark refuses
+                       maker open <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--escrow-wei <n>]
+                     lists the ready request's version and pays its opening fund(). It refuses arguments of
+                     list() that are not the draft's. It prints the terms, the listing fee read live, the escrow
+                     (the top award, or --escrow-wei) and the total, and sends nothing without --yes. With it, it
+                     sends list(), waits until that block is final (about 20 minutes on Base), then signs and
+                     sends the opening fund(). Each payment is signed once and saved before it is sent, in
+                     <listing-dir>/.verdikta-listing/payments.json, and a second one is signed only when the first
+                     is settled in a final block and paid nothing: no run again and no replaced block pays twice,
+                     at any listing fee. Nothing new is signed while a transaction of the wallet is not final.
+                     Without --wait a run that waits for a final block ends with exit 4: run it again; --wait
+                     looks again for up to --max-wait-ms (30 minutes at most)
 
 A claim folder holds finding.json, report.md, poc.patch and optionally fix.patch. commit keeps its
 files in <claim-dir>/.verdikta-claim/: back that folder up, since losing its keys forfeits the bond.
@@ -125,7 +136,7 @@ Exit codes:
   1  refused or failed (check: its forecast short of a pass; maker request: the site refused the draft or its build)
   2  usage error (maker request: also --send-again with nothing to send again)
   3  it needs --yes or --waive-appeal: read what it printed, then run it again with that flag
-  4  still pending (a transaction, status --wait out of time, or maker request's build): run the same command again
+  4  still pending (a transaction, status --wait out of time, maker request's build, or maker open's final block): run the same command again
   5  status --wait: the claim's round ended with no verdict, finalized or not yet: read what it printed
 
 Options:

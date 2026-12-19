@@ -99,6 +99,22 @@ function scanOf(j, id) {
   return code ? { id, status: j.status, scan: null, error: { code, detail: text(j.error.detail) } } : null;
 }
 const canon = (v) => JSON.stringify(v, (_k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : x));
+/**
+ * The saved answer of a ready request, held together before anything is said or signed on it: view.json is this
+ * request's, says ready and is whole for this wallet, and list.json and validation-report.json are what it holds, in any
+ * order of keys. What maker open reads (node P57).
+ * @throws {ToolError} SAVED_ANSWER_CHANGED
+ */
+export function readyAnswer(ctx, ws, req, maker) {
+  const view = readSaved(ws, 'view.json');
+  if (view.id !== req.id) throw fail('SAVED_ANSWER_CHANGED', 'view.json is the answer to another request.');
+  if (!whole(ctx, view, maker)) throw fail('SAVED_ANSWER_CHANGED', 'view.json is not a whole answer for this wallet.');
+  for (const [name, part] of [['list.json', view.list], ['validation-report.json', view.validationReport]]) {
+    if (canon(readSaved(ws, name)) !== canon(part)) throw fail('SAVED_ANSWER_CHANGED', `${name} is not what view.json holds.`);
+  }
+  return { view, list: view.list };
+}
+
 /** An issue as the site wrote it, cut to what is printed: a code, where, and the site's sentence. */
 const issue = (i, where) => ({ code: codeOf(i?.code), path: text(where ?? i?.path), detail: text(i?.detail) });
 

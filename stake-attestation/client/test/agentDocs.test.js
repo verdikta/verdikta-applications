@@ -2159,12 +2159,20 @@ const HUNTER_SENDS = { drawJury: 1, finalize: 1, settle: 1, withdraw: 1 };
  * arguments the contract can take (tool/src/maker/request.js, whole). One more encoding of any is a send.
  */
 const ENCODED_ONLY = { list: 1 };
+/**
+ * The tool's files that are one step's own (node P57): what they send is that step's, and no other's. `maker open` sends
+ * list() and the opening fund() (M8); a fund() elsewhere would be a top-up (M16).
+ */
+const STEP_FILES = { 'maker/open.js': [8] };
 
 /**
  * Criterion 7: each step says whether a command of the tool does it, and "none" is said only while none does. `src`
  * and `cli` are the tool's source and its commands: the test passes others, to see a step that fell behind found.
  */
-function toolProblems(text, src = toolSources(), cli = commands()) {
+function toolProblems(text, given = null, cli = commands()) {
+  const src = given ?? toolSources();
+  // a send in a file that is one step's own is no other step's (STEP_FILES): read from the real sources only
+  const others = (fn, n) => (given !== null ? 0 : Object.entries(STEP_FILES).filter(([, steps]) => !steps.includes(n)).reduce((sum, [file]) => sum + sendsIn(toolSrc(file), fn), 0));
   const out = [];
   const steps = makerSteps(text);
   for (const [n, step] of steps) {
@@ -2175,7 +2183,7 @@ function toolProblems(text, src = toolSources(), cli = commands()) {
       for (const c of HUNTER_COMMANDS) if (new RegExp(`\`verdikta-attest ${c}\\b`).test(step.tool)) out.push(`M${n}'s Tool line names the hunter's command ${c}`);
       continue;
     }
-    for (const [m, fn] of SENDS) if (m === n && sendsIn(src, fn) > (HUNTER_SENDS[fn] ?? 0) + (ENCODED_ONLY[fn] ?? 0)) out.push(`M${n} says no tool does it, and the tool sends ${fn}`);
+    for (const [m, fn] of SENDS) if (m === n && sendsIn(src, fn) - others(fn, n) > (HUNTER_SENDS[fn] ?? 0) + (ENCODED_ONLY[fn] ?? 0)) out.push(`M${n} says no tool does it, and the tool sends ${fn}`);
     for (const [m, sign] of TOOL_SIGNS) if (m === n && sign.test(src)) out.push(`M${n} says no tool does it, and the tool's source has ${sign}`);
   }
   const lines = [...steps.values()].map((s) => s.tool ?? '');
@@ -2199,6 +2207,10 @@ test('node P49: each step says whether a tool verb does it, and "none" is found 
   for (const [fn, times] of Object.entries(ENCODED_ONLY)) assert.equal(sendsIn(toolSrc('maker/request.js'), fn), times, fn);
   assert.match(toolSrc('maker/request.js'), /function whole\(ctx, view, maker\) \{[\s\S]{0,300}?ctx\.encode\('list', /);
   assert.doesNotMatch(toolSources(), /send\(ctx, 'list'/);
+  // maker open (node P57) is M8's: it encodes the opening fund() once, and a second encoding anywhere is found against M16
+  assert.equal(sendsIn(toolSrc('maker/open.js'), 'fund'), 1);
+  assert.match(toolSrc('maker/open.js'), /ctx\.encode\('fund', \[listingId, w\.fee\]\)/);
+  assert.deepEqual(toolProblems(agents(), `${toolSources()}\nconst data = ctx.encode('fund', [listingId, 0n]);`).filter((p) => p.startsWith('M16')), ['M16 says no tool does it, and the tool sends fund']);
   // The cases below run on a guide, a source and a command list of the test's own, so they stay as they are on the
   // day a step of the real guide gets its command: every step says none, and the source sends what the hunter's does
   const head = 'No tool yet. `verdikta-attest` is the hunter\'s: it has no command for a maker.';

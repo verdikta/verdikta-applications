@@ -1,0 +1,92 @@
+// The folder's listing on the chain (node P51): what `maker open`, the upkeep verbs and `maker status` share. A listing
+// folder holds one listing, and a listing on the chain is the folder's only if it stores every argument of the folder's
+// list(), the ready answer's (request.js readyAnswer), encoded again from the chain, and is this wallet's.
+//
+// Which listing that is, for the verbs that come after open: the one the folder's opening fund() was signed for, or the
+// one its own list() made, read from that transaction's receipt once open has found it final; else, a folder whose
+// listing was made elsewhere (the site's page, or an earlier tool), this wallet's newest listing of the version that
+// stores the folder's arguments. A verb then reads that listing at the block it decides on, and holds it to the
+// folder's arguments there too: an id a replaced block gave another listing is refused, never acted on.
+import { LISTING_STATES } from '../abi.js';
+import { fail } from '../errors.js';
+import { openLedger } from '../sendOnce.js';
+import { loadListingState } from './folder.js';
+import { artifactHashOf, readyAnswer } from './request.js';
+
+const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+export const stateOf = (l) => LISTING_STATES[Number(l.state)];
+
+/**
+ * What the folder's ready answer has list() store, and how a listing on the chain is held to it.
+ * @param {object} list - the ready answer's arguments of list()
+ * @param {string} maker - this wallet
+ */
+export function folderTerms(ctx, list, maker) {
+  const listData = ctx.encode('list', [list.params, list.listingCid, list.disputeCid, list.knownIssueIds]);
+  const artifactHash = artifactHashOf(list.params.artifact).toLowerCase();
+  /** Whether a listing on the chain is this folder's: this wallet's, and storing every argument of its list(). */
+  const isOurs = (l) => {
+    const stored = { artifact: { ...list.params.artifact, kind: l.artifactKind, chainId: l.artifactChainId, addr: l.artifactAddress }, disclosureKey: l.disclosureKey, awards: [...l.awards], lowestClassCounted: l.lowestClassCounted, bondWei: l.bondWei, fixWindow: l.fixWindow, disputeWindow: l.disputeWindow, disclosureGrace: l.disclosureGrace, revealWindow: l.revealWindow, allowlist: [...l.allowlist], valueAtRiskUsd: l.valueAtRiskUsd, oracle: l.oracle };
+    return same(l.maker, maker) && same(l.artifactHash, artifactHash) && ctx.encode('list', [stored, l.listingCid, l.disputeCid, [...l.knownIssueIds]]) === listData;
+  };
+  /** The Listed event of this wallet in a receipt, or undefined. */
+  const listedIn = (receipt) => receipt.logs.filter((x) => same(x.address, ctx.contract)).map((x) => ctx.parseLog(x)).find((e) => e?.name === 'Listed' && same(e.args.maker, maker));
+  return { list, listData, artifactHash, top: BigInt(list.params.awards[3]), isOurs, listedIn };
+}
+
+/**
+ * The state of a listing folder, held to this chain, contract and wallet. With no wallet (`maker` null: `maker status`,
+ * which signs nothing), the wallet is the one the folder was made for. A folder with no state is refused, and nothing
+ * is made in it.
+ * @throws {ToolError} LISTING_NOT_READY, STATE_MISMATCH, STATE_INVALID
+ */
+export function folderState(ctx, ws, maker = null) {
+  const saved = ws.readOptional('state.json') === null ? null : ws.loadState();
+  if (!saved) throw fail('LISTING_NOT_READY');
+  return loadListingState(ctx, ws, maker ?? String(saved.maker));
+}
+
+/**
+ * A listing folder whose request is ready: its wallet and its terms.
+ * @throws {ToolError} LISTING_NOT_READY, STATE_MISMATCH, STATE_INVALID, SAVED_ANSWER_CHANGED
+ */
+export function readyFolder(ctx, ws, maker = null) {
+  const state = folderState(ctx, ws, maker);
+  if (state.request?.stage !== 'ready') throw fail('LISTING_NOT_READY');
+  const { list } = readyAnswer(ctx, ws, state.request, state.maker);
+  return { maker: state.maker, terms: folderTerms(ctx, list, state.maker) };
+}
+
+/**
+ * The folder's listing id, read from its ledger and the newest block; null when the chain has none of the folder's.
+ * @throws {ToolError} LEDGER_INVALID, RPC_UNAVAILABLE
+ */
+export async function folderListingId(ctx, ws, terms) {
+  const ledger = openLedger(ws, { write: false });
+  const fundIds = [...new Set(ledger.all().filter((r) => r.key.startsWith('open:fund:')).map((r) => r.key.slice('open:fund:'.length)))];
+  if (fundIds.length > 1 || (fundIds.length && !/^[1-9][0-9]*$/.test(fundIds[0]))) throw fail('LEDGER_INVALID', 'It holds fund() records of more than one listing.');
+  if (fundIds.length) return BigInt(fundIds[0]);
+  const listed = ledger.records('open:list').find((r) => r.fate?.kind === 'mined');
+  if (listed) {
+    const receipt = await ctx.rpc(() => ctx.provider.getTransactionReceipt(listed.hash));
+    const log = receipt ? terms.listedIn(receipt) : null;
+    if (!log) throw fail('RPC_UNAVAILABLE', `The receipt of this folder's list(), transaction ${listed.hash}, cannot be read.`);
+    return log.args.listingId;
+  }
+  // none recorded: this wallet's newest listing of the version that stores the folder's arguments
+  const ids = [...await ctx.read('listingsByHash', [terms.artifactHash])].reverse();
+  for (const id of ids) {
+    if (terms.isOurs(await ctx.read('getListing', [id]))) return id;
+  }
+  return null;
+}
+
+/**
+ * The folder's listing, read at `blockTag` (the newest block when it is undefined) and held to the folder's arguments.
+ * @throws {ToolError} LISTING_CHANGED
+ */
+export async function readOurs(ctx, terms, listingId, blockTag) {
+  const l = await ctx.read('getListing', [listingId], blockTag === undefined ? {} : { blockTag });
+  if (!terms.isOurs(l)) throw fail('LISTING_CHANGED', `Listing ${listingId}${blockTag === undefined ? '' : ` at block ${blockTag}`} does not store this folder's arguments.`);
+  return l;
+}

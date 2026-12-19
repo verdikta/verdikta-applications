@@ -19,11 +19,11 @@
 //     sends that one, for that escrow, or none.
 import { formatEther } from 'ethers';
 
-import { LISTING_STATES } from '../abi.js';
 import { fail } from '../errors.js';
 import { isPending, openLedger, quietNonce, sendSaved, settleKey, signOnce } from '../sendOnce.js';
 import { heldDraft, listDiffers, loadListingState, requestBody, requestDigest } from './folder.js';
-import { artifactHashOf, readyAnswer } from './request.js';
+import { folderTerms, stateOf } from './listing.js';
+import { readyAnswer } from './request.js';
 
 /** The longest a run waits with --wait: a list() and a fund(), each to its final block, take about 40 minutes on Base. */
 export const OPEN_WAIT_MAX_MS = 30 * 60 * 1000;
@@ -32,8 +32,6 @@ const POLL_MS = 15_000;
 const FUND_GAS_ALLOWANCE = 300_000n;
 const CLASSES = Object.freeze(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL']);
 const eth = (wei) => `${formatEther(wei)} ETH`;
-const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
-const stateOf = (l) => LISTING_STATES[Number(l.state)];
 
 /**
  * The terms list() stores, the fee, the escrow and the total, as they are said before anything is sent. With `signed`,
@@ -81,19 +79,9 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
     if (requestDigest(requestBody(draft, maker)) !== req.digest) throw fail('DRAFT_CHANGED');
     const differs = listDiffers(draft, list);
     if (differs.length) throw fail('LIST_MISMATCH', `They differ in: ${differs.join(', ')}.`);
-    const listData = ctx.encode('list', [list.params, list.listingCid, list.disputeCid, list.knownIssueIds]);
-    const artifactHash = artifactHashOf(list.params.artifact).toLowerCase();
-    const top = BigInt(list.params.awards[3]);
-
-    /** Whether a listing on the chain is this folder's: this wallet's, and storing every argument of its list(). */
-    const isOurs = (l) => {
-      const stored = { artifact: { ...list.params.artifact, kind: l.artifactKind, chainId: l.artifactChainId, addr: l.artifactAddress }, disclosureKey: l.disclosureKey, awards: [...l.awards], lowestClassCounted: l.lowestClassCounted, bondWei: l.bondWei, fixWindow: l.fixWindow, disputeWindow: l.disputeWindow, disclosureGrace: l.disclosureGrace, revealWindow: l.revealWindow, allowlist: [...l.allowlist], valueAtRiskUsd: l.valueAtRiskUsd, oracle: l.oracle };
-      return same(l.maker, maker) && same(l.artifactHash, artifactHash) && ctx.encode('list', [stored, l.listingCid, l.disputeCid, [...l.knownIssueIds]]) === listData;
-    };
+    const { listData, artifactHash, top, isOurs, listedIn } = folderTerms(ctx, list, maker);
     const at = (fin) => ({ blockTag: fin.number });
     const readAt = (name, args, fin) => ctx.read(name, args, at(fin));
-    /** The Listed event of this wallet in a receipt, or undefined. */
-    const listedIn = (receipt) => receipt.logs.filter((x) => same(x.address, ctx.contract)).map((x) => ctx.parseLog(x)).find((e) => e?.name === 'Listed' && same(e.args.maker, maker));
 
     /**
      * Where the folder stands at the finalized block `fin`, from the ledger and the chain: { done } once the listing is

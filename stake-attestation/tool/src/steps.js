@@ -34,4 +34,11 @@ export const MAKER_STEPS = Object.freeze({
   request: Object.freeze(['request:signed', 'request:sent', 'request:ready', 'request:scan-saved']),
   // node P57 (src/maker/open.js): a payment is saved before it is sent, and settled only in a final block
   open: Object.freeze(['open:list-signed', 'open:list-sent', 'open:fund-signed', 'open:fund-sent', 'open:resent']),
+  // node P51 (src/maker/upkeep.js): the two payments on the same rule, and the calls that move none of the maker's funds
+  renew: Object.freeze(['renew:signed', 'renew:sent', 'renew:resent']),
+  'top-up': Object.freeze(['top-up:signed', 'top-up:sent', 'top-up:resent']),
+  hold: Object.freeze(['hold:signed', 'hold:sent']),
+  'roll-forward': Object.freeze(['roll-forward:signed', 'roll-forward:sent']),
+  close: Object.freeze(['close:signed', 'close:sent']),
+  withdraw: Object.freeze(['withdraw:signed', 'withdraw:sent']),
 });

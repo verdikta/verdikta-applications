@@ -71,6 +71,8 @@ const inMakerPart = (name, text, at) => name === 'agents.txt' && at >= partTwoAt
 const toolSrc = (f) => read('tool', 'src', f);
 // every source of the tool, its folders' too (node P50: the maker's verbs are in src/maker/)
 const toolSources = () => fs.readdirSync(path.join(APP, 'tool', 'src'), { recursive: true }).filter((f) => f.endsWith('.js')).sort().map(toolSrc).join('\n');
+/** The hunter's part of the tool: every source but the maker's verbs (src/maker/). */
+const hunterSources = () => fs.readdirSync(path.join(APP, 'tool', 'src'), { recursive: true }).filter((f) => f.endsWith('.js') && !f.split(path.sep).includes('maker')).sort().map(toolSrc).join('\n');
 const quoted = (text) => [...text.matchAll(/'([^']*)'/g)].map((m) => m[1]);
 
 function commands() {
@@ -1139,11 +1141,11 @@ test('node P43: a late claim is what the contract and the tool make of it: when 
   assert.ok(block.includes('A listing that never opened takes neither a commit nor a late claim.'));
   for (const state of ['Open', 'Depleted', 'Rolled', 'Closed']) assert.ok(solidityEnum('ListingState').includes(state), `${state} is a listing state`);
   assert.match(commit, /ctx\.read\('acceptsLateClaims', \[listingId\]\)/, 'the tool asks the lens whether the listing takes a late claim');
-  // and for a late claim it reads no hold: a contract without one answers acceptsLateClaims all the same. The tool's
+  // and for a late claim it reads no hold: a contract without one answers acceptsLateClaims all the same. The hunter's
   // source names `hold` nowhere and, since node P41, `heldAt` in one place, which only an ordinary commit's refusal
-  // reaches (the node P41 test below holds where)
-  assert.doesNotMatch(toolSources(), /\('hold'/, 'the tool never calls hold');
-  assert.equal(toolSources().split('(\'heldAt\'').length - 1, 1, 'and reads heldAt in one place');
+  // reaches (the node P41 test below holds where). The maker's verbs (node P51, src/maker/) send and read the hold.
+  assert.doesNotMatch(hunterSources(), /\('hold'/, 'the hunter\'s tool never calls hold');
+  assert.equal(hunterSources().split('(\'heldAt\'').length - 1, 1, 'and reads heldAt in one place');
   assert.ok(raw.includes('\n      cast call "$VERDIKTA_CONTRACT" "acceptsLateClaims(uint256)(bool)" <listingId> --rpc-url https://sepolia.base.org\n'), 'the line that reads it');
   const view = ABI.find((f) => f.name === 'acceptsLateClaims');
   assert.deepEqual([view.inputs.map((i) => `${i.type} ${i.name}`), view.outputs.map((o) => o.type)], [['uint256 listingId'], ['bool']]);
@@ -1454,7 +1456,7 @@ test('node P41: a listing on hold is what the contract, the site and the tool ma
   assert.match(since, /if \(err\.code === 'CONTRACT_REFUSED'\) return null;\s*throw err;/, 'an RPC that did not answer is passed on as that');
   assert.equal(commit.split('onHoldSince(').length - 1, 2, 'defined, and called once');
   assert.match(preflight, /if \(!late && !await ctx\.read\('acceptsCommits', \[listingId\]\)\) \{[\s\S]*?await onHoldSince\(ctx, listingId\)/, 'only an ordinary commit that the listing refused reaches it');
-  assert.equal(toolSources().split('(\'heldAt\'').length - 1, 1, 'and nothing else in the tool reads the hold');
+  assert.equal(hunterSources().split('(\'heldAt\'').length - 1, 1, 'and nothing else in the hunter\'s tool reads the hold');
   for (const state of ['Open', 'Depleted']) assert.ok(solidityEnum('ListingState').includes(state), state);
 
   // section 3: step 1 names the code and what is left to do, and "Late claims" names it among the wrong kinds
@@ -2161,9 +2163,10 @@ const HUNTER_SENDS = { drawJury: 1, finalize: 1, settle: 1, withdraw: 1 };
 const ENCODED_ONLY = { list: 1 };
 /**
  * The tool's files that are one step's own (node P57): what they send is that step's, and no other's. `maker open` sends
- * list() and the opening fund() (M8); a fund() elsewhere would be a top-up (M16).
+ * list() and the opening fund() (M8); a fund() elsewhere would be a top-up (M16). The upkeep verbs (node P51) send
+ * hold() and rollForward() (M13), renew() and a top-up (M16), close() and withdraw() (M17).
  */
-const STEP_FILES = { 'maker/open.js': [8] };
+const STEP_FILES = { 'maker/open.js': [8], 'maker/upkeep.js': [13, 16, 17] };
 
 /**
  * Criterion 7: each step says whether a command of the tool does it, and "none" is said only while none does. `src`
@@ -2210,7 +2213,15 @@ test('node P49: each step says whether a tool verb does it, and "none" is found 
   // maker open (node P57) is M8's: it encodes the opening fund() once, and a second encoding anywhere is found against M16
   assert.equal(sendsIn(toolSrc('maker/open.js'), 'fund'), 1);
   assert.match(toolSrc('maker/open.js'), /ctx\.encode\('fund', \[listingId, w\.fee\]\)/);
-  assert.deepEqual(toolProblems(agents(), `${toolSources()}\nconst data = ctx.encode('fund', [listingId, 0n]);`).filter((p) => p.startsWith('M16')), ['M16 says no tool does it, and the tool sends fund']);
+  // and the upkeep verbs (node P51) are M13's, M16's and M17's: a guide whose M16 still said none would be found by
+  // upkeep.js's top-up, which open's fund() is not counted against
+  assert.equal(sendsIn(toolSrc('maker/upkeep.js'), 'fund'), 1);
+  assert.match(toolSrc('maker/upkeep.js'), /ctx\.encode\('fund', \[id, 0n\]\)/);
+  for (const fn of ['hold', 'rollForward', 'renew', 'close', 'withdraw']) assert.equal(sendsIn(toolSrc('maker/upkeep.js'), fn), 1, fn);
+  const noneAt = (n) => agents().replace(makerSteps(agents()).get(n).raw, makerSteps(agents()).get(n).raw.replace(/ {4}Tool: .+$/, '    Tool: none yet.'));
+  assert.deepEqual(toolProblems(noneAt(16)).filter((p) => p.startsWith('M16')), ['M16 says no tool does it, and the tool sends renew', 'M16 says no tool does it, and the tool sends fund']);
+  assert.deepEqual(toolProblems(noneAt(13)).filter((p) => p.startsWith('M13')), ['M13 says no tool does it, and the tool sends hold', 'M13 says no tool does it, and the tool sends rollForward']);
+  assert.deepEqual(toolProblems(noneAt(17)).filter((p) => p.startsWith('M17')), ['M17 says no tool does it, and the tool sends close', 'M17 says no tool does it, and the tool sends withdraw']);
   // The cases below run on a guide, a source and a command list of the test's own, so they stay as they are on the
   // day a step of the real guide gets its command: every step says none, and the source sends what the hunter's does
   const head = 'No tool yet. `verdikta-attest` is the hunter\'s: it has no command for a maker.';
@@ -2273,7 +2284,7 @@ test('node P49: llms.txt links the maker\'s part and lists the maker\'s API rout
   assert.deepEqual(indexProblems(llms), []);
   assert.ok(llms.indexOf('\n## API for a maker') > llms.indexOf('\n## API (plain GET, JSON)') && llms.indexOf('\n## API for a maker') < llms.indexOf('\n## Reference'), 'after the plain reads, before the reference');
   assert.match(llms, /^> .*Agents read \/agents\.txt before they claim or list\.$/m);
-  assert.match(flatOf(llms), /A maker lists and looks after a version in the site's pages, or with no browser, through the API and the contract: Part 2 of the guide\. For now one step still takes a human with a browser: reading a disclosed proof on the site's check page\./);
+  assert.match(flatOf(llms), /A maker lists and looks after a version in the site's pages, or with no browser, with the maker commands of verdikta-attest, the API and the contract: Part 2 of the guide\. For now one step still takes a human with a browser: reading a disclosed proof on the site's check page\./);
   // and Part 2's head says the same of M10, which a test above holds to the check page
   assert.ok(flatOf(makerPart()).includes('but for one: reading a disclosed proof (M10), which for now takes your human on the site\'s check page'));
 });

@@ -92,8 +92,11 @@ test('maker keygen refuses to replace a key that is there, and never widens or r
 test('maker without a verb, with an unknown one, or with a flag its verb does not take is a usage error', async () => {
   const dir = tmpDir('sa-listing-');
   for (const [argv, said] of [
-    [['maker'], /maker needs a verb: keygen, request or open/],
-    [['maker', 'frobnicate', dir], /maker needs a verb: keygen, request or open/],
+    [['maker'], /maker needs a verb: keygen, request, open, status, renew, top-up, hold, roll-forward, close or withdraw/],
+    [['maker', 'frobnicate', dir], /maker needs a verb: keygen, request, open, status, renew, top-up, hold, roll-forward, close or withdraw/],
+    [['maker', 'status', dir, '--yes'], /maker status takes no --yes/],
+    [['maker', 'hold', dir, '--expect-paid-until', '1'], /maker hold takes no --expect-paid-until/],
+    [['maker', 'renew', dir, '--nth', '1'], /maker renew takes no --nth/],
     [['maker', 'open', dir, '--site', 'http://127.0.0.1:1'], /maker open takes no --site/],
     [['maker', 'request', dir, '--escrow-wei', '1'], /maker request takes no --escrow-wei/],
     [['maker', 'keygen'], /maker keygen needs a listing folder/],

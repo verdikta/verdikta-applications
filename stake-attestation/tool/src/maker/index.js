@@ -7,6 +7,8 @@ import { heldDraft, runKeygen } from './folder.js';
 import { runOpen } from './open.js';
 import { runRequest } from './request.js';
 import { siteUrl } from './site.js';
+import { runMakerStatus } from './status.js';
+import { runClose, runHold, runRenew, runRollForward, runTopUp, runWithdraw } from './upkeep.js';
 
 /**
  * @param {object} [options] - createHunter's chain and wallet options (provider, signer, contract, onStep, onNotice,
@@ -53,5 +55,44 @@ export function createMaker(options = {}) {
      * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number, escrowWei?: bigint }} o
      */
     open: said('open', runOpen),
+    /**
+     * Where the folder's listing stands, at the newest block and at the finalized one, and what each upkeep verb would
+     * do now. Reads only, and needs no signer: the folder names its wallet.
+     * @param {{ listingDir: string }} o
+     */
+    status: (o) => runMakerStatus(ctx, o),
+    /**
+     * renew(): another paid period for the listing fee, on the send-once rule. `expectPaidUntil` is the end of the paid
+     * period it extends, as its terms say: the same call pays once. Without it, or without `acknowledge`, nothing is
+     * signed.
+     * @param {{ listingDir: string, expectPaidUntil?: bigint, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     */
+    renew: said('renew', runRenew),
+    /**
+     * A top-up of `amountWei`, on the send-once rule. `nth` is which top-up of the listing it is, counted by the folder,
+     * as its terms say: the same call pays once. Without it, or without `acknowledge`, nothing is signed.
+     * @param {{ listingDir: string, amountWei: bigint, nth?: number, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     */
+    topUp: said('top-up', runTopUp),
+    /**
+     * hold(): no commit on the listing from its block on. Done once the hold is in a final block.
+     * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     */
+    hold: said('hold', runHold),
+    /**
+     * rollForward() to the listing of the folder `successorDir`. Done once the roll is in a final block.
+     * @param {{ listingDir: string, successorDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     */
+    rollForward: said('roll-forward', runRollForward),
+    /**
+     * close(): the listing ends and its escrow comes back. Done once the close is in a final block.
+     * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     */
+    close: said('close', runClose),
+    /**
+     * withdraw(): what the contract holds for this wallet. Done once a final block has nothing left to withdraw.
+     * @param {{ listingDir: string, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     */
+    withdraw: said('withdraw', runWithdraw),
   });
 }

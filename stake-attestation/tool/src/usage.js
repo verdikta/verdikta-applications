@@ -18,7 +18,7 @@ export const COMMANDS = {
   status: 'Show a claim\'s state and its pending evaluation',
   claim: 'Finalize, settle and withdraw a claim\'s payout',
   appeal: 'Appeal an INVALID to the dispute panel, or re-trigger the appeal\'s round',
-  maker: 'A maker\'s verbs, on a listing folder: keygen, request, open',
+  maker: 'A maker\'s verbs, on a listing folder: keygen, request, open, status, renew, top-up, hold, roll-forward, close, withdraw',
 };
 
 export const USAGE = `Usage: verdikta-attest <command> [options]
@@ -71,7 +71,7 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      address or another), its transaction and block, and what its Settled event paid and left owed
   appeal <claim-dir|claim-id> [--yes]
                      pays the live dispute fee for one round of the dispute panel; prints it, and sends only with --yes
-  maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--max-wait-ms <n>] [--site <url>] [--escrow-wei <n>]
+  maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--max-wait-ms <n>] [--site <url>] [--escrow-wei <n>] [--expect-paid-until <s>] [--amount-wei <n>] [--nth <n>] [--successor <listing-dir>]
                      a maker's verbs. Another verb's option is a usage error; of the options every command
                      takes (below), keygen reads only --json, since it needs no wallet, chain or site:
                        maker keygen <listing-dir>
@@ -104,6 +104,37 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      at any listing fee. Nothing new is signed while a transaction of the wallet is not final.
                      Without --wait a run that waits for a final block ends with exit 4: run it again; --wait
                      looks again for up to --max-wait-ms (30 minutes at most)
+                       maker status <listing-dir>
+                     where the folder's listing stands, at the newest block and at the finalized one: its state,
+                     hold, escrow, what it owes, its paid period, its claims pending, the wallet's withdrawable
+                     amount and the folder's payments with their fates, and the command for each step it takes
+                     now. It reads only, and needs no wallet key
+                     The verbs below act on the folder's listing. Each prints what it does and costs and sends
+                     nothing without --yes, and each is done only once what it did is in a final block: until
+                     then it ends with exit 4, and the same command run again goes on, sending nothing twice.
+                     --wait looks again for up to --max-wait-ms (30 minutes at most)
+                       maker renew <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--expect-paid-until <s>]
+                     pays the listing fee, read live, for another paid period of 30 days. --expect-paid-until is
+                     the end of the paid period it extends, which its terms print: a run without it prints the
+                     terms and sends nothing, and a run whose value the listing no longer has is refused
+                       maker top-up <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--amount-wei <n>] [--nth <n>]
+                     sends --amount-wei into an Open, a Depleted or a Rolled listing: what it owes hunters first,
+                     the rest to its escrow. --nth is which top-up of the listing this is, counted by the folder,
+                     which its terms print (1 for the first): a run without it prints the terms and sends nothing
+                     Both are payments on the rule maker open's are on, in the same payments.json: decided at the
+                     finalized block, signed once and saved before they are sent, never paid twice. The same
+                     command pays once; another renewal or top-up is another command, with its own terms
+                       maker hold <listing-dir> [--yes] [--wait] [--max-wait-ms <n>]
+                     stops new commits on the listing, for a fix: one-way, it ends in a roll forward or a close.
+                     Push the fix only once it says the hold is final
+                       maker roll-forward <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--successor <listing-dir>]
+                     rolls the stake forward to the listing of the folder --successor, the fixed version's, which
+                     must be Open, this wallet's, of the same repository at another commit and on no hold
+                       maker close <listing-dir> [--yes] [--wait] [--max-wait-ms <n>]
+                     ends the listing and returns its escrow: refused while a claim is pending or an award owed
+                       maker withdraw <listing-dir> [--yes] [--wait] [--max-wait-ms <n>]
+                     pays this wallet what the contract holds for it. Each of the last four sends nothing while
+                     a transaction of the wallet is not mined (WALLET_BUSY, exit 4)
 
 A claim folder holds finding.json, report.md, poc.patch and optionally fix.patch. commit keeps its
 files in <claim-dir>/.verdikta-claim/: back that folder up, since losing its keys forfeits the bond.
@@ -136,7 +167,7 @@ Exit codes:
   1  refused or failed (check: its forecast short of a pass; maker request: the site refused the draft or its build)
   2  usage error (maker request: also --send-again with nothing to send again)
   3  it needs --yes or --waive-appeal: read what it printed, then run it again with that flag
-  4  still pending (a transaction, status --wait out of time, maker request's build, or maker open's final block): run the same command again
+  4  still pending (a transaction, status --wait out of time, maker request's build, or a maker verb's final block): run the same command again
   5  status --wait: the claim's round ended with no verdict, finalized or not yet: read what it printed
 
 Options:

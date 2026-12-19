@@ -35,9 +35,9 @@ export const shellArg = (p) => (/^[\w./@:+-]+$/.test(p) ? p : `'${String(p).repl
  * is one, by name. Links are not followed.
  */
 export function dueFolders(named) {
-  // without its trailing separators: lstat of "a-link/" follows the link, and of "a-link" does not
-  // (a backslash is a separator only on Windows; elsewhere it may end a name)
-  const dir = named.replace(path.sep === '\\' ? /[\\/]+$/ : /\/+$/, '') || path.parse(named).root || named;
+  // the folder's own path, worked out from the name alone (path.resolve: no "." or "..", no trailing separator), so
+  // that lstat never follows a link the name ends in ("a-link/" or "a-link/." is followed, "a-link" is not)
+  const dir = path.resolve(named);
   // a listing folder: its tool folder a folder and its state a file, neither a link (the workspace checks the rest). A
   // tool folder this user may not look into is one too: its read then fails, and says so, rather than leave it out
   const isListing = (d) => {

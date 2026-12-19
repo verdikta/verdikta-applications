@@ -361,7 +361,10 @@ test('R7-F1 (round 8): a trailing slash does not lead through a link, at the fir
   const link = path.join(tmpDir('sa-link-'), 'listings');
   fs.symlinkSync(parent, link);
   await assert.rejects(keyless().due({ dir: `${link}/` }), (e) => e.code === 'USAGE');
-  await assert.rejects(keyless().due({ dir: `${link}//` }), (e) => e.code === 'USAGE');
+  // and every other spelling of it: the folder is named by its own path, worked out from the name alone
+  for (const spelt of [`${link}//`, `${link}/.`, `${link}/./`, `${link}/./.`, `${path.dirname(link)}/./listings/.`]) {
+    await assert.rejects(keyless().due({ dir: spelt }), (e) => e.code === 'USAGE', spelt);
+  }
   // the folder itself, named with a trailing slash, and swapped for a link during the wait
   let swapped = false;
   const sleep = async () => {
@@ -371,7 +374,7 @@ test('R7-F1 (round 8): a trailing slash does not lead through a link, at the fir
     fs.symlinkSync(`${parent}-moved`, parent);
     await hunterClaim(first.id);
   };
-  const r = await keyless({ sleep }).due({ dir: `${parent}/`, wait: true, maxWaitMs: 60_000 });
+  const r = await keyless({ sleep }).due({ dir: `${parent}/.`, wait: true, maxWaitMs: 60_000 });
   assert.equal(swapped, true);
   assert.equal(r.due, 0);
   assert.deepEqual(r.folders[0].claims, []);

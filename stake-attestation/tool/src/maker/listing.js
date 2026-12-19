@@ -68,15 +68,34 @@ export function readyFolder(ctx, ws, draft, maker = null) {
   return { maker: state.maker, terms: folderTerms(ctx, list, state.maker) };
 }
 
+/** The keys of the ledger's records that name a listing: an opening fund(), a renewal, a top-up. */
+const LISTING_KEY = /^(?:open:fund:([0-9]+)|renew:([0-9]+):[0-9]+|top-up:([0-9]+):[0-9]+)$/;
+
+/**
+ * The listing the folder's ledger binds it to: the one every record that names a listing names, or null. A folder that
+ * has signed a payment for a listing holds that one, whatever became of it after: no other is listed, paid or acted on
+ * from it (maker open's where, and folderListingId).
+ * @throws {ToolError} LEDGER_INVALID when they name more than one, or an id that is no listing's
+ */
+export function ledgerListing(ledger) {
+  const ids = new Set();
+  for (const r of ledger.all()) {
+    const m = LISTING_KEY.exec(r.key);
+    if (m) ids.add(m[1] ?? m[2] ?? m[3]);
+  }
+  const [id, ...more] = ids;
+  if (more.length || (id !== undefined && !/^[1-9][0-9]*$/.test(id))) throw fail('LEDGER_INVALID', 'It holds payments of more than one listing.');
+  return id === undefined ? null : BigInt(id);
+}
+
 /**
  * The folder's listing id, read from its ledger and the newest block; null when the chain has none of the folder's.
  * @throws {ToolError} LEDGER_INVALID, RPC_UNAVAILABLE
  */
 export async function folderListingId(ctx, ws, terms) {
   const ledger = openLedger(ws, { write: false });
-  const fundIds = [...new Set(ledger.all().filter((r) => r.key.startsWith('open:fund:')).map((r) => r.key.slice('open:fund:'.length)))];
-  if (fundIds.length > 1 || (fundIds.length && !/^[1-9][0-9]*$/.test(fundIds[0]))) throw fail('LEDGER_INVALID', 'It holds fund() records of more than one listing.');
-  if (fundIds.length) return BigInt(fundIds[0]);
+  const bound = ledgerListing(ledger);
+  if (bound !== null) return bound;
   // the folder's own list(), mined, settled by open or not yet: the listing its Listed event names
   for (const rec of ledger.records('open:list')) {
     if (rec.fate && rec.fate.kind !== 'mined') continue; // reverted, or its nonce used by another: it made none

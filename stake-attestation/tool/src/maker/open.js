@@ -22,7 +22,7 @@ import { formatEther } from 'ethers';
 import { fail } from '../errors.js';
 import { isPending, openLedger, quietNonce, sendSaved, settleKey, signOnce } from '../sendOnce.js';
 import { heldDraft } from './folder.js';
-import { readyFolder, stateOf } from './listing.js';
+import { ledgerListing, readyFolder, stateOf } from './listing.js';
 
 /** The longest a run waits with --wait: a list() and a fund(), each to its final block, take about 40 minutes on Base. */
 export const OPEN_WAIT_MAX_MS = 30 * 60 * 1000;
@@ -85,9 +85,8 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
       const listed = await settleKey(ctx, ledger, 'open:list', fin);
       // A folder holds one listing: once it has signed a fund() for one, that listing is its own, whatever became of it
       // after, and no other is looked for. A listing it found and paid, then closed, is not listed and paid again.
-      const fundIds = [...new Set(ledger.all().filter((r) => r.key.startsWith('open:fund:')).map((r) => r.key.slice('open:fund:'.length)))];
-      if (fundIds.length > 1 || (fundIds.length && !/^[1-9][0-9]*$/.test(fundIds[0]))) throw fail('LEDGER_INVALID', 'It holds fund() records of more than one listing.');
-      const bound = fundIds.length ? BigInt(fundIds[0]) : null;
+      // and so does a renewal or a top-up of a listing it found (listing.js ledgerListing)
+      const bound = ledgerListing(ledger);
       let listingId = null;
       let note = null;
       if (listed.paid) {
@@ -95,7 +94,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         const log = receipt ? listedIn(receipt) : null;
         if (!log) throw fail('RPC_UNAVAILABLE', `The receipt of this folder's list(), transaction ${listed.paid.hash}, final at block ${listed.paid.fate.block}, cannot be read.`);
         listingId = log.args.listingId;
-        if (bound !== null && bound !== listingId) throw fail('LEDGER_INVALID', `It holds a fund() of listing ${bound}, and its list() made listing ${listingId}.`);
+        if (bound !== null && bound !== listingId) throw fail('LEDGER_INVALID', `It holds a payment of listing ${bound}, and its list() made listing ${listingId}.`);
       } else if (listed.live) {
         return { pending: { rec: listed.live, receipt: listed.receipt, what: 'list()' } };
       } else if (bound !== null) {
@@ -150,7 +149,7 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
         const { listingId, l, paid, live, note } = w.done;
         if (note) ctx.notice(note);
         if (live) throw fail('PAYMENT_OUTSTANDING', `Listing ${listingId} is open, and not by this folder's fund(), transaction ${live.hash}, which is not settled and may still be mined: at a listing fee of 0 it would top the listing up. Nothing was sent. Tell your human: only a transaction of the wallet at nonce ${live.nonce} ends it.`);
-        if (!paid) ctx.notice(`Listing ${listingId} is open already, and not by a payment of this folder's.`);
+        if (!paid) ctx.notice(`Listing ${listingId}, this folder's, was opened, and not by a payment of this folder's: it is ${stateOf(l)} now. A folder holds one listing: nothing is listed or paid from it again.`);
         return result({ status: 'opened', pending: false, listingId, state: stateOf(l), fundTx: paid?.hash ?? null, feeWei: paid ? BigInt(paid.what.feeWei) : 0n, escrowWei: l.escrowWei, fundedUntil: l.fundedUntil, finalized: fin.number });
       }
       if (w.note) ctx.notice(w.note);

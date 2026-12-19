@@ -9,7 +9,7 @@ import { openListingFolder, readDraft } from './folder.js';
 import { folderListingId, readOurs, readyFolder, stateOf } from './listing.js';
 import { FUNDABLE, RENEWABLE, topUpEffect, topUps } from './upkeep.js';
 
-const FIELDS = Object.freeze(['state', 'heldAt', 'escrowWei', 'owedWei', 'topAwardWei', 'fundedUntil', 'openedAt', 'pendingClaims', 'predecessor', 'successor', 'rolledAt', 'closedAt']);
+const FIELDS = Object.freeze(['state', 'heldAt', 'escrowWei', 'owedWei', 'topAwardWei', 'fundedUntil', 'openedAt', 'pendingClaims', 'predecessor', 'successor', 'rolledAt', 'closedAt', 'lapsed', 'acceptsCommits']);
 
 const view = (l, heldAt) => ({ state: stateOf(l), heldAt, escrowWei: l.escrowWei, owedWei: l.owedWei, topAwardWei: l.awards[3], fundedUntil: l.fundedUntil, openedAt: l.openedAt, pendingClaims: l.pendingClaims, predecessor: l.predecessor, successor: l.successor, rolledAt: l.rolledAt, closedAt: l.closedAt });
 
@@ -51,8 +51,10 @@ export async function runMakerStatus(ctx, { listingDir }) {
   } catch (err) {
     if (err.code !== 'CONTRACT_REFUSED') throw err; // a listing the finalized block does not have yet
   }
-  const listing = { ...view(ln, await ctx.read('heldAt', [listingId])), lapsed: await ctx.read('isLapsed', [listingId]), acceptsCommits: await ctx.read('acceptsCommits', [listingId]) };
-  const final = lf ? view(lf, await ctx.read('heldAt', [listingId], { blockTag: fin.number })) : null;
+  // each read at its own block: a paid period that ends between the two changes isLapsed and acceptsCommits alone
+  const at = async (l, blockTag) => ({ ...view(l, await ctx.read('heldAt', [listingId], { blockTag })), lapsed: await ctx.read('isLapsed', [listingId], { blockTag }), acceptsCommits: await ctx.read('acceptsCommits', [listingId], { blockTag }) });
+  const listing = await at(ln, undefined);
+  const final = lf ? await at(lf, fin.number) : null;
   const notFinal = final ? FIELDS.filter((k) => String(listing[k]) !== String(final[k])) : ['listing'];
   const count = lf ? await topUps(ctx, ledger, listingId, fin) : null;
   const next = {

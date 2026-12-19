@@ -2159,8 +2159,9 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
   the one its opening `fund()` was signed for, or the one its own `list()` made (from that transaction's receipt,
   settled by `open` or not yet), or else this wallet's first listing that stores every argument of the folder's
   `list()` (`src/maker/listing.js`): the first, so that a later listing of the same arguments, made after that one
-  was closed, never becomes the folder's, held to those arguments at every block it is read
-  at (`LISTING_CHANGED`); a folder with none is `NOT_LISTED`. Before that, every maker verb but `keygen` and `withdraw`
+  was closed, never becomes the folder's. A renewal or a top-up the folder signed binds it to that listing as an
+  opening `fund()` does: `maker open` then lists and pays nothing more from the folder. The listing is held to those
+  arguments at every block it is read at (`LISTING_CHANGED`); a folder with none is `NOT_LISTED`. Before that, every maker verb but `keygen` and `withdraw`
   holds the saved answer as `maker open` does: whole, for the draft the request was made for (`DRAFT_CHANGED`), with
   the draft's arguments of `list()` (`LIST_MISMATCH`). The upkeep verbs and `status` do not read the disclosure key
   file: its private half may be kept elsewhere while the listing is looked after. An answer of the

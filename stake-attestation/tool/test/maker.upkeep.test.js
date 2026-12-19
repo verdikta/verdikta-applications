@@ -657,3 +657,35 @@ test('R4-F2: a call whose block is replaced before it is final is not reported d
   assert.equal(await w.provider.getTransactionReceipt(r.tx), null);
   assert.equal(await w.sa.withdrawable(maker), 0n);
 });
+
+test('R5-F1: a folder that paid upkeep on a listing it found holds that listing: open run again after its close lists and pays nothing, and the same top-up pays nothing more', async () => {
+  const dir = await readyDir();
+  // listed and opened elsewhere, with the folder's own arguments
+  const list = JSON.parse(fs.readFileSync(stateFile(dir, 'list.json'), 'utf8'));
+  const rc = await (await asMaker().list(list.params, list.listingCid, list.disputeCid, list.knownIssueIds)).wait();
+  const id = rc.logs.map((x) => w.sa.interface.parseLog(x)).find((e) => e?.name === 'Listed').args.listingId;
+  await (await asMaker().fund(id, LISTING_FEE_WEI, { value: LISTING_FEE_WEI + BigInt(list.params.awards[3]) })).wait();
+  assert.equal((await m().topUp({ listingDir: dir, amountWei: 4n, nth: 1, acknowledge: true })).listingId, id);
+  assert.equal((await m().close({ listingDir: dir, acknowledge: true })).status, 'closed');
+  const count = await w.sa.listingCount();
+  const signer = recordingSigner(w);
+  const n = notices();
+  const r = await m({ signer, onNotice: n.onNotice }).open({ listingDir: dir, acknowledge: true });
+  assert.deepEqual([r.status, r.listingId, r.state], ['opened', id, 'Closed']);
+  assert.ok(n.text().includes('A folder holds one listing: nothing is listed or paid from it again.'));
+  assert.equal(await w.sa.listingCount(), count, 'nothing listed');
+  const again = await m({ signer }).topUp({ listingDir: dir, amountWei: 4n, nth: 1, acknowledge: true });
+  assert.deepEqual([again.status, again.listingId], ['topped-up', id]);
+  assert.deepEqual(signer.signed.transactions, []);
+});
+
+test('R5-F2: a paid period that ends between the finalized block and the newest is named among what differs', async () => {
+  const { dir, id } = await openDir();
+  const { provider, ctl } = finality(w);
+  await ctl.freeze();
+  const { fundedUntil } = await w.sa.getListing(id);
+  await w.increase(fundedUntil - (await w.chainNow()) + 1n);
+  const s = await m({ signer: undefined, provider }).status({ listingDir: dir });
+  assert.deepEqual([s.listing.lapsed, s.final.lapsed, s.listing.acceptsCommits, s.final.acceptsCommits], [true, false, false, true]);
+  assert.ok(s.notFinal.includes('lapsed') && s.notFinal.includes('acceptsCommits'), s.notFinal.join());
+});

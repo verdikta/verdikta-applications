@@ -331,3 +331,23 @@ test('R6-F1: a waiting scan of a folder of listings reads a listing folder made 
   assert.deepEqual(found.claims.flatMap((c) => actions(c.due)), ['read']);
   assert.ok(r.due > 0);
 });
+
+test('R7-F1: a folder of listings replaced by a link during the wait is not read through it: the wait ends with the last whole scan', async () => {
+  const home = tmpDir('sa-listings-');
+  const parent = path.join(home, 'listings');
+  fs.mkdirSync(parent);
+  const first = await openDir(WINDOWS, parent);
+  let swapped = false;
+  const sleep = async () => {
+    if (swapped) return;
+    swapped = true;
+    // the folder becomes a link to where it now is, and a claim makes a read due there
+    fs.renameSync(parent, `${parent}-moved`);
+    fs.symlinkSync(`${parent}-moved`, parent);
+    await hunterClaim(first.id);
+  };
+  const r = await keyless({ sleep }).due({ dir: parent, wait: true, maxWaitMs: 60_000 });
+  assert.equal(swapped, true);
+  assert.equal(r.due, 0, 'the last whole scan, from before the link');
+  assert.deepEqual(r.folders[0].claims, []);
+});

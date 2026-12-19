@@ -164,12 +164,14 @@ export async function runDue(ctx, { dir, wait = false, maxWaitMs = DUE_WAIT_MAX_
     // the first scan is the answer, however long it takes; a later one, with --wait, stops once the time is over
     const live = () => last === null || ctx.now() < until;
     // each later scan looks for the listing folders again, so one made during the wait is read; if they cannot be
-    // found now, the folders of the last scan are read again
+    // found now (the folder is gone, or became a link), the wait ends with the last whole scan: no path of an earlier
+    // look is read again, since what is there now may not be what was looked at
     if (last !== null) {
       try {
         dirs = dueFolders(dir);
       } catch (err) {
         if (!(err instanceof ToolError)) throw err;
+        return last;
       }
     }
     try {

@@ -21,9 +21,8 @@ import { formatEther } from 'ethers';
 
 import { fail } from '../errors.js';
 import { isPending, openLedger, quietNonce, sendSaved, settleKey, signOnce } from '../sendOnce.js';
-import { heldDraft, listDiffers, loadListingState, requestBody, requestDigest } from './folder.js';
-import { folderTerms, stateOf } from './listing.js';
-import { readyAnswer } from './request.js';
+import { heldDraft } from './folder.js';
+import { readyFolder, stateOf } from './listing.js';
 
 /** The longest a run waits with --wait: a list() and a fund(), each to its final block, take about 40 minutes on Base. */
 export const OPEN_WAIT_MAX_MS = 30 * 60 * 1000;
@@ -72,14 +71,8 @@ export async function runOpen(ctx, { listingDir, acknowledge = false, wait = fal
   if (escrowWei !== null && (typeof escrowWei !== 'bigint' || escrowWei <= 0n)) throw fail('USAGE', '--escrow-wei is a whole number of wei above 0.');
 
   return ws.withLock(async () => {
-    const state = loadListingState(ctx, ws, maker);
-    const req = state.request;
-    if (req?.stage !== 'ready') throw fail('LISTING_NOT_READY');
-    const { list } = readyAnswer(ctx, ws, req, maker);
-    if (requestDigest(requestBody(draft, maker)) !== req.digest) throw fail('DRAFT_CHANGED');
-    const differs = listDiffers(draft, list);
-    if (differs.length) throw fail('LIST_MISMATCH', `They differ in: ${differs.join(', ')}.`);
-    const { listData, artifactHash, top, isOurs, listedIn } = folderTerms(ctx, list, maker);
+    // the saved answer held to the request and the draft (listing.js readyFolder): what the upkeep verbs check too
+    const { list, listData, artifactHash, top, isOurs, listedIn } = readyFolder(ctx, ws, draft, maker).terms;
     const at = (fin) => ({ blockTag: fin.number });
     const readAt = (name, args, fin) => ctx.read(name, args, at(fin));
 

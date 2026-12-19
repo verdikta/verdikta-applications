@@ -2158,7 +2158,10 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
 - **The upkeep** (node P51, issue #263; `src/maker/upkeep.js`, `src/maker/status.js`) acts on the folder's listing:
   the one its opening `fund()` was signed for, or its `list()` made, or else this wallet's newest listing that stores
   every argument of the folder's `list()` (`src/maker/listing.js`), held to those arguments at every block it is read
-  at (`LISTING_CHANGED`); a folder with none is `NOT_LISTED`. Each verb that sends prints what it does and costs, sends
+  at (`LISTING_CHANGED`); a folder with none is `NOT_LISTED`. Before that, every maker verb but `keygen` and `withdraw`
+  holds the folder as `maker open` does: the draft to the folder's key, the saved answer whole, the draft the one the
+  request was made for (`DRAFT_CHANGED`) and the arguments of `list()` the draft's (`LIST_MISMATCH`). An answer of the
+  site's that named another listing's arguments is refused there, and never points a verb at that listing. Each verb that sends prints what it does and costs, sends
   nothing without `--yes`, and is done only once what it did is in the finalized block: until then it ends with
   exit 4, and the same command run again goes on.
   - **`maker status`** reads the listing at the newest block and at the finalized one and names the fields that
@@ -2172,14 +2175,18 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
     elsewhere meanwhile is never paid for twice. A top-up names which of the folder's top-ups of the listing it is
     (`--nth`, its key `top-up:<listingId>:<n>`), the next only once every earlier one has paid: the escrow and what
     is owed come back to the same values after every award that empties the escrow, so they could not tell one
-    top-up from the next. Run without its value, each prints its terms and the value to pass, and signs nothing. A
+    top-up from the next. A top-up of the folder's that is outstanding is followed by its own `--nth` alone: any
+    other top-up command is refused while it is (`PAYMENT_OUTSTANDING`), and never sends it. Run without its value,
+    each prints its terms and the value to pass, and signs nothing and writes nothing. A
     top-up is refused on a listing that is not Open, Depleted or Rolled (`LISTING_STATE`): at a listing fee of 0,
     `fund(id, 0)` on a listing still Listed would open it.
   - **`maker hold`**, **`maker roll-forward --successor <listing-dir>`**, **`maker close`** and **`maker withdraw`**
     move none of the maker's funds: the contract refuses a second hold, roll forward or close, and `withdraw()` pays
     the wallet what it holds for it. Each reads the chain for its resume, sends only what the newest block does not
     show done, and sends nothing while a transaction of the wallet is not mined (`WALLET_BUSY`, exit 4): that one may
-    be this call, sent by a run that stopped. `roll-forward` takes the listing of the fixed version's own folder, read
+    be this call, sent by a run that stopped. A run sends one call at most, signs nothing past the time given to wait,
+    and is done only once that call's own block is final; a withdrawal only once no transaction of the wallet is above
+    the finalized block, since one of a credit the finalized block does not have leaves both blocks at 0. `roll-forward` takes the listing of the fixed version's own folder, read
     and never written: Open, this wallet's, of the same kind and repository at another commit, on no hold, the
     successor of none and excluding no class (`BAD_SUCCESSOR`). `close` is refused while a claim is pending
     (`CLAIMS_PENDING`) or an award owed (`AMOUNT_OWED`).

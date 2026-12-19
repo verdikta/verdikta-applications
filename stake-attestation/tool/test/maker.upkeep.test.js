@@ -279,9 +279,9 @@ test('top-up: a stop at each point, a run again, and a block that is not final: 
   const { provider, ctl } = finality(w);
   await ctl.freeze();
   assert.equal((await m({ provider }).topUp({ listingDir: dir, amountWei: 5n, nth: 1, acknowledge: true })).pending, true);
-  // the next top-up waits for this one to be final, and signs nothing meanwhile
+  // the next top-up is refused while this one is not final, and signs nothing
   const signer = recordingSigner(w);
-  assert.equal((await m({ provider, signer }).topUp({ listingDir: dir, amountWei: 5n, nth: 2, acknowledge: true })).pending, true);
+  await assert.rejects(m({ provider, signer }).topUp({ listingDir: dir, amountWei: 5n, nth: 2, acknowledge: true }), (e) => e.code === 'PAYMENT_OUTSTANDING');
   assert.deepEqual(signer.signed.transactions, []);
   ctl.number = null;
   assert.equal((await m({ provider }).topUp({ listingDir: dir, amountWei: 5n, nth: 1, acknowledge: true })).status, 'topped-up');
@@ -375,7 +375,7 @@ test('close: refused while a claim is pending; then it returns the escrow once, 
   const r = await m().close({ listingDir: dir, acknowledge: true });
   assert.equal(r.status, 'closed');
   assert.equal(r.escrowReturnedWei, escrow);
-  assert.equal((await m({ signer }).close({ listingDir: dir, acknowledge: true })).escrowReturnedWei, null, 'closed already: nothing sent, nothing to say of an amount');
+  assert.equal((await m({ signer }).close({ listingDir: dir, acknowledge: true })).escrowReturnedWei, escrow, 'closed already: nothing sent, and the amount read from its Closed event');
   assert.deepEqual(signer.signed.transactions, []);
   assert.equal((await eventsOf('Closed', id)).length, 1);
   // status after the close: the folder still finds its listing, closed
@@ -439,4 +439,127 @@ test('the CLI: exit 3 without --yes, 4 while a transaction of the wallet is not 
   assert.equal(held.code, 0, held.stderr);
   assert.match(held.stdout, /The fix may be pushed now\./);
   assert.equal((await eventsOf('Held', id)).length, 1);
+});
+
+test('R1-F1: a top-up signed and not sent is never sent by another top-up\'s command, whose terms do not say it', async () => {
+  const { dir, id } = await openDir();
+  await assert.rejects(m({ onStep: (s) => { if (s === 'top-up:signed') throw new Error('stop'); } }).topUp({ listingDir: dir, amountWei: ethers.parseEther('0.25'), nth: 1, acknowledge: true }), /stop/);
+  const first = ledgerOf(dir).find((x) => x.key === `top-up:${id}:1`);
+  for (const nth of [2, 5, null]) {
+    const n = notices();
+    const signer = recordingSigner(w);
+    await assert.rejects(m({ signer, onNotice: n.onNotice }).topUp({ listingDir: dir, amountWei: 1n, nth, acknowledge: true }), (e) => e.code === 'PAYMENT_OUTSTANDING' && e.message.includes('--nth 1'), String(nth));
+    assert.ok(n.text().includes(`transaction ${first.hash}, for 0.25 ETH, is signed already`), String(nth));
+    assert.deepEqual(signer.signed.transactions, [], String(nth));
+    assert.equal(await w.provider.getTransactionReceipt(first.hash), null, `${nth}: not sent`);
+  }
+  // its own command sends it, as its terms say
+  const n = notices();
+  const r = await m({ onNotice: n.onNotice }).topUp({ listingDir: dir, amountWei: ethers.parseEther('0.25'), nth: 1, acknowledge: true });
+  assert.equal(r.tx, first.hash);
+  assert.ok(n.text().includes(`transaction ${first.hash}, is signed already, for 0.25 ETH`));
+  assert.equal((await eventsOf('Funded', id)).length, 2);
+});
+
+test('R1-F2: a saved answer whose arguments of list() are not the draft\'s is refused by every upkeep verb and status, as by open: it never points a verb at another listing', async () => {
+  const { dir: other, id } = await openDir();
+  const theirs = JSON.parse(fs.readFileSync(stateFile(other, 'list.json'), 'utf8'));
+  const report = JSON.parse(fs.readFileSync(stateFile(other, 'validation-report.json'), 'utf8'));
+  // the site answers this folder's request with the other folder's listing, whole: its arguments, hash and report
+  api.reset();
+  api.alterView = (v) => (v.list ? { ...v, list: theirs, artifactHash: JSON.parse(fs.readFileSync(stateFile(other, 'view.json'), 'utf8')).artifactHash, validationReport: report } : v);
+  const dir = await makeListingDir(w);
+  assert.equal((await m().request({ listingDir: dir, acknowledge: true, wait: true })).listMatches, false);
+  api.reset();
+  const signer = recordingSigner(w);
+  for (const [verb, o] of [['close', {}], ['hold', {}], ['topUp', { amountWei: 1n, nth: 1 }], ['renew', { expectPaidUntil: (await w.sa.getListing(id)).fundedUntil }], ['rollForward', { successorDir: other }]]) {
+    await assert.rejects(m({ signer })[verb]({ listingDir: dir, acknowledge: true, ...o }), (e) => e.code === 'LIST_MISMATCH', verb);
+  }
+  await assert.rejects(m({ signer: undefined }).status({ listingDir: dir }), (e) => e.code === 'LIST_MISMATCH');
+  // and as the successor of a roll forward
+  await assert.rejects(m({ signer }).rollForward({ listingDir: other, successorDir: dir, acknowledge: true }), (e) => e.code === 'LIST_MISMATCH');
+  assert.deepEqual(signer.signed.transactions, []);
+  assert.equal(Number((await w.sa.getListing(id)).state), 1, 'the other listing is Open still');
+});
+
+test('R1-F3: a withdrawal of a credit the finalized block does not have is done only once its own block is final, in this run and in a run again', async () => {
+  const { dir, id } = await openDir();
+  const { provider, ctl } = finality(w);
+  await ctl.freeze();
+  try {
+    await (await w.sa.setFeeRecipient(maker)).wait();
+    await (await asMaker().renew(id, { value: LISTING_FEE_WEI })).wait();
+  } finally {
+    await (await w.sa.setFeeRecipient(w.feeRecipient.address)).wait();
+  }
+  const first = await m({ provider }).withdraw({ listingDir: dir, acknowledge: true });
+  assert.equal(first.pending, true);
+  assert.match(first.tx, /^0x[0-9a-f]{64}$/);
+  assert.equal(await w.sa.withdrawable(maker), 0n, 'withdrawn at the newest block');
+  const signer = recordingSigner(w);
+  const again = await m({ provider, signer }).withdraw({ listingDir: dir, acknowledge: true });
+  assert.equal(again.pending, true, 'a run again: a transaction of the wallet is above the finalized block');
+  assert.deepEqual(signer.signed.transactions, []);
+  ctl.number = null;
+  assert.equal((await m({ provider }).withdraw({ listingDir: dir, acknowledge: true })).status, 'nothing');
+});
+
+test('R1-F5: a close done in a run that waited for its final block says what it returned, from its Closed event', async () => {
+  const { dir, id } = await openDir();
+  const escrow = (await w.sa.getListing(id)).escrowWei;
+  const { provider, ctl } = finality(w);
+  await ctl.freeze();
+  const first = await m({ provider }).close({ listingDir: dir, acknowledge: true });
+  assert.equal(first.pending, true);
+  ctl.number = null;
+  const done = await m({ provider }).close({ listingDir: dir, acknowledge: true });
+  assert.deepEqual([done.status, done.tx, done.escrowReturnedWei], ['closed', null, escrow]);
+});
+
+test('R1-F6: a call due when the time given to wait is over is not signed', async () => {
+  const { dir, id } = await openDir();
+  const signer = recordingSigner(w);
+  for (const verb of ['hold', 'close', 'withdraw']) {
+    if (verb === 'withdraw') {
+      try {
+        await (await w.sa.setFeeRecipient(maker)).wait();
+        await (await asMaker().renew(id, { value: LISTING_FEE_WEI })).wait();
+      } finally {
+        await (await w.sa.setFeeRecipient(w.feeRecipient.address)).wait();
+      }
+    }
+    const r = await m({ signer })[verb]({ listingDir: dir, acknowledge: true, wait: true, maxWaitMs: 0 });
+    assert.equal(r.pending, true, verb);
+    assert.equal(r.tx, null, verb);
+  }
+  assert.deepEqual(signer.signed.transactions, []);
+  // the withdrawal's credit, taken back for the tests after this one
+  assert.equal((await m().withdraw({ listingDir: dir, acknowledge: true })).status, 'withdrawn');
+});
+
+test('R1-F7: status on a listing that is listed and not open gives the command that opens it', async () => {
+  const dir = await readyDir();
+  await assert.rejects(m({ onStep: (s) => { if (s === 'open:list-sent') throw new Error('stop'); } }).open({ listingDir: dir, acknowledge: true }), /stop/);
+  const s = await m({ signer: undefined }).status({ listingDir: dir });
+  assert.equal(s.listing.state, 'Listed');
+  assert.equal(s.next.open, true);
+  const cli = await runCli(w, ['maker', 'status', dir], { extra: { VERDIKTA_WALLET_KEY: '' } });
+  assert.equal(cli.code, 0, cli.stderr);
+  assert.match(cli.stdout, /^Open: maker open \S+ --yes: the listing is listed/m);
+});
+
+test('R1-F4: a ledger with a top-up recorded past the next is refused, and nothing in it is changed; a run with --yes and no --nth writes nothing', async () => {
+  const { dir, id } = await openDir();
+  await assert.rejects(m({ onStep: (s) => { if (s === 'top-up:signed') throw new Error('stop'); } }).topUp({ listingDir: dir, amountWei: 3n, nth: 1, acknowledge: true }), /stop/);
+  const before_ = files(dir);
+  await assert.rejects(m().topUp({ listingDir: dir, amountWei: 3n, acknowledge: true }), (e) => e.code === 'PAYMENT_OUTSTANDING');
+  assert.deepEqual(files(dir), before_, 'no --nth: nothing written');
+  // the record moved to key 2, with no top-up 1: the count is broken
+  const file = stateFile(dir, LEDGER_FILE);
+  const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
+  doc.records.find((x) => x.key === `top-up:${id}:1`).key = `top-up:${id}:2`;
+  fs.writeFileSync(file, `${JSON.stringify(doc, null, 2)}\n`);
+  const broken = files(dir);
+  for (const nth of [2, 1]) await assert.rejects(m().topUp({ listingDir: dir, amountWei: 3n, nth, acknowledge: true }), (e) => e.code === 'LEDGER_INVALID', String(nth));
+  assert.deepEqual(files(dir), broken);
 });

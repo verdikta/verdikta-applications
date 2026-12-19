@@ -24,8 +24,9 @@
 import { formatEther } from 'ethers';
 
 import { fail } from '../errors.js';
+import { blocksAt } from '../settlement.js';
 import { isPending, openLedger, quietNonce, sendSaved, settleKey, signOnce } from '../sendOnce.js';
-import { openListingFolder } from './folder.js';
+import { heldDraft, openListingFolder } from './folder.js';
 import { folderListingId, folderState, readOurs, readyFolder, stateOf } from './listing.js';
 
 /** The longest a run waits with --wait: a transaction's block takes about 20 minutes on Base to be final. */
@@ -40,14 +41,17 @@ const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 const renewKey = (listingId, paidUntil) => `renew:${listingId}:${paidUntil}`;
 const topUpKey = (listingId, nth) => `top-up:${listingId}:${nth}`;
 
-/** The folder held for the run, its listing found. Nothing is made in a folder with no request. */
+/**
+ * The folder held for the run, its listing found. The folder's draft is held to its key and its saved answer to the
+ * draft as maker open holds them (listing.js readyFolder). Nothing is made in a folder with no request.
+ */
 async function onListing(ctx, o, run) {
   const maker = await ctx.hunterAddress();
   await ctx.ensureChain();
-  const ws = openListingFolder(o.listingDir);
+  const { ws, draft } = heldDraft(ctx, o.listingDir);
   folderState(ctx, ws, maker);
   return ws.withLock(async () => {
-    const { terms } = readyFolder(ctx, ws, maker);
+    const { terms } = readyFolder(ctx, ws, draft, maker);
     const listingId = await folderListingId(ctx, ws, terms);
     if (listingId === null) throw fail('NOT_LISTED');
     return run(runOf(ctx, o, { ws, maker, terms, listingId }));
@@ -76,7 +80,11 @@ async function pay(ctx, f, p) {
   const resent = new Set();
   for (;;) {
     const fin = await ctx.finalizedBlock();
-    const ledger = openLedger(f.ws, { write: f.acknowledge });
+    // a run that names no key only says the terms: it writes nothing, fates included
+    const ledger = openLedger(f.ws, { write: f.acknowledge && p.key !== null });
+    // the folder's records of this kind, held to the rule before any fate is written or any record sent (top-up: none
+    // recorded past the next)
+    await p.check?.(fin);
     const s = p.key === null ? null : await settleKey(ctx, ledger, p.key, fin);
     if (s?.paid) return p.done(s.paid, fin);
     const w = s?.live
@@ -142,19 +150,29 @@ async function pay(ctx, f, p) {
 /**
  * A call that moves none of the maker's funds. `c.decide(fin)` reads the chain: { done } once what the call does is
  * in the finalized block, { pending: { what } } while it is in the newest block only, { due: { data } }, or { refuse }.
- * A run sends one call at most: once it is mined, the run waits for its block to be final, or ends still pending.
+ * A run sends one call at most, and is done only once that call's own block is final too. Nothing is signed past the
+ * time given to wait, and the run waits for its call within that time: it never waits longer than it was given.
  */
 async function call(ctx, f, c) {
   const poll = ctx.pollMs ?? POLL_MS;
+  const timeOver = () => f.wait && ctx.now() >= f.until;
   let said = false;
-  let sent = null;
+  let sent = null; // this run's call: { hash, nonce, block, receipt } once it is mined
   for (;;) {
     const fin = await ctx.finalizedBlock();
+    if (sent && sent.receipt === null) {
+      const receipt = await ctx.rpc(() => ctx.provider.getTransactionReceipt(sent.hash));
+      if (receipt) {
+        if (receipt.status !== 1) throw fail('CONTRACT_REFUSED', `Transaction ${sent.hash} reverted.`);
+        Object.assign(sent, { block: receipt.blockNumber, receipt });
+      }
+    }
     const w = await c.decide(fin);
-    if (w.done) return c.done(w.done, fin, sent);
+    if (w.done && (!sent || (sent.receipt !== null && sent.block <= fin.number))) return c.done(w.done, fin, sent);
     if (w.refuse) throw w.refuse;
-    if (w.pending || sent) {
-      if (!f.wait || ctx.now() + poll >= f.until) return pendingOf(f, fin, { what: w.pending?.what ?? `${c.name}, sent by this run, to show in a final block`, tx: sent?.hash ?? null, minedIn: sent?.block ?? null });
+    if (w.pending || w.done || sent) {
+      const what = w.pending?.what ?? `${c.name}, sent by this run, to be ${sent?.receipt ? 'in a final block' : 'mined'}`;
+      if (!f.wait || ctx.now() + poll >= f.until) return pendingOf(f, fin, { what, tx: sent?.hash ?? null, minedIn: sent?.block ?? null });
       await ctx.sleep(poll);
       continue;
     }
@@ -163,6 +181,7 @@ async function call(ctx, f, c) {
       ctx.notice(c.terms(w.due));
       if (!f.acknowledge) throw fail('NEEDS_ACKNOWLEDGEMENT');
     }
+    if (timeOver()) return pendingOf(f, fin, { what: c.name });
     // a transaction of this wallet not mined yet may be this call, sent by a run that stopped
     const [latest, pending] = [await ctx.rpc(() => ctx.provider.getTransactionCount(f.maker, 'latest')), await ctx.rpc(() => ctx.provider.getTransactionCount(f.maker, 'pending'))];
     if (pending > latest) {
@@ -171,14 +190,13 @@ async function call(ctx, f, c) {
       continue;
     }
     const gasLimit = ctx.gasLimitFor(await ctx.estimate({ data: w.due.data }));
+    if (timeOver()) return pendingOf(f, fin, { what: c.name });
     const rec = await ctx.sign({ data: w.due.data, gasLimit, nonce: latest });
     await ctx.step(`${c.verb}:signed`);
     await ctx.broadcast(rec);
     await ctx.step(`${c.verb}:sent`);
-    const r = await ctx.waitMined(rec);
-    if (r.gone) throw fail('RPC_UNAVAILABLE', `Transaction ${rec.hash} lost its nonce to another transaction before it was mined. Run the same command again.`);
-    if (r.receipt.status !== 1) throw fail('CONTRACT_REFUSED', `Transaction ${rec.hash} reverted.`);
-    sent = { hash: rec.hash, block: r.receipt.blockNumber, receipt: r.receipt };
+    sent = { hash: rec.hash, nonce: rec.nonce, block: null, receipt: null };
+    // looked at again at once: on a chain whose blocks are final as soon as they are mined, it is done in this run
   }
 }
 
@@ -285,13 +303,17 @@ export async function runTopUp(ctx, o) {
       name: 'top-up',
       key: nth === null ? null : topUpKey(id, nth),
       missing: 'Run it again with --nth, the number its terms give this top-up, and --yes.',
+      // judged with a ledger that writes nothing, so a ledger that breaks the count is refused as it is
+      check: (fin) => topUps(ctx, openLedger(f.ws, { write: false }), id, fin),
       async decide(fin, ledger) {
         const lf = await readOurs(ctx, f.terms, id, fin.number);
         const [ln, heldAt] = [await readOurs(ctx, f.terms, id), await ctx.read('heldAt', [id])];
         const count = await topUps(ctx, ledger, id, fin);
         const view = { l: lf, heldAt, next: count.paid + 1 };
         if (!FUNDABLE.includes(stateOf(lf))) return { view, refuse: fail('LISTING_STATE', `Listing ${id} is ${stateOf(lf)} at the finalized block: a top-up takes an Open, a Depleted or a Rolled listing.`) };
-        if (count.live) return { view, pending: { rec: count.live, receipt: count.receipt, what: `this folder's top-up ${count.paid + 1}` } };
+        // an earlier top-up outstanding is followed by its own command, whose terms say what it sends; this one sends
+        // nothing of it and signs nothing
+        if (count.live) return { view: { ...view, outstanding: count.live }, refuse: fail('PAYMENT_OUTSTANDING', `This folder's top-up ${count.paid + 1} of listing ${id}, transaction ${count.live.hash}, for ${eth(BigInt(count.live.value))}, is not settled in a final block: run top-up with --nth ${count.paid + 1} to follow it. Nothing was signed or sent.`) };
         if (nth !== null && nth !== count.paid + 1) return { view, refuse: fail('TERMS_CHANGED', `This folder's top-ups of listing ${id}: ${count.paid} paid, and the next is ${count.paid + 1}, not ${nth}. Nothing was signed.`) };
         // the state decides whether fund() is a top-up at all: the newest block must have the one the finalized has
         if (stateOf(ln) !== stateOf(lf)) return { view, pending: { what: `listing ${id}'s state, ${stateOf(ln)} at the newest block and ${stateOf(lf)} at the finalized one` } };
@@ -300,7 +322,8 @@ export async function runTopUp(ctx, o) {
       quote: () => amount,
       terms(w, live) {
         if (live) return `This folder's top-up ${live.what.nth} of listing ${id}, transaction ${live.hash}, is signed already, for ${eth(BigInt(live.value))}: it goes out again as it is, and no other is signed while it can still be mined. If it is settled and pays nothing, one of ${eth(amount)} is signed in its place.`;
-        const { l, heldAt, next } = w.view;
+        const { l, heldAt, next, outstanding } = w.view;
+        if (outstanding) return `This folder's top-up ${next} of listing ${id}, transaction ${outstanding.hash}, for ${eth(BigInt(outstanding.value))}, is signed already and not settled in a final block. No other top-up is signed until it has paid; its own command, with --nth ${next}, follows it.`;
         const e = topUpEffect(l, amount);
         const state = stateOf(l);
         return [
@@ -359,8 +382,8 @@ export async function runRollForward(ctx, o) {
   return onListing(ctx, o, async (f) => {
     const id = f.listingId;
     // the successor's folder is read, never written: it is held to the same chain, contract and wallet
-    const sws = openListingFolder(o.successorDir);
-    const s = readyFolder(ctx, sws, f.maker);
+    const { ws: sws, draft: sdraft } = heldDraft(ctx, o.successorDir);
+    const s = readyFolder(ctx, sws, sdraft, f.maker);
     const sid = await folderListingId(ctx, sws, s.terms);
     if (sid === null) throw fail('BAD_SUCCESSOR', 'The successor\'s folder has no listing on the chain: open it first.');
     const a = f.terms.list.params.artifact;
@@ -420,7 +443,7 @@ export async function runClose(ctx, o) {
         `close(${id}) ends the listing and sends its escrow back to this wallet (${eth(l.escrowWei)} now; a payment the contract cannot push waits in withdrawable, for maker withdraw). It cannot be undone: the listing takes late claims only from then on, and none if it never opened. The version may be listed anew. Cost: gas.`,
       ].join('\n'),
       async done({ l }, fin, sent) {
-        const closed = sent ? eventsIn(ctx, sent.receipt, 'Closed')[0] : null;
+        const closed = sent ? eventsIn(ctx, sent.receipt, 'Closed')[0] : await closedEvent(ctx, id, l.closedAt, fin);
         const withdrawableWei = await ctx.read('withdrawable', [f.maker]);
         return { ...f.base, status: 'closed', pending: false, closedAt: l.closedAt, escrowReturnedWei: closed ? closed.args.amountReturned : null, withdrawableWei, tx: sent?.hash ?? null, finalized: fin.number };
       },
@@ -446,7 +469,12 @@ export async function runWithdraw(ctx, o) {
       name: 'the withdrawal',
       async decide(fin) {
         const [now, final] = [await ctx.read('withdrawable', [maker]), await ctx.read('withdrawable', [maker], { blockTag: fin.number })];
-        if (now === 0n) return final === 0n ? { done: {} } : { pending: { what: 'a withdrawal of this wallet, mined, to show in a final block' } };
+        if (now === 0n) {
+          // nothing left: done only once no transaction of the wallet is above the finalized block, since a withdrawal
+          // of a credit the finalized block does not have leaves both at 0
+          const [atFinal, atNewest] = [await ctx.rpc(() => ctx.provider.getTransactionCount(maker, fin.number)), await ctx.rpc(() => ctx.provider.getTransactionCount(maker, 'latest'))];
+          return final === 0n && atFinal === atNewest ? { done: {} } : { pending: { what: 'a transaction of this wallet, which may be a withdrawal, to be in a final block' } };
+        }
         return { due: { data: ctx.encode('withdraw', []), amountWei: now } };
       },
       terms: ({ amountWei }) => `withdraw() pays this wallet, ${maker}, what the contract holds for it: ${eth(amountWei)} now, whatever listing or claim it came from. Cost: gas.`,
@@ -456,6 +484,22 @@ export async function runWithdraw(ctx, o) {
       },
     });
   });
+}
+
+/**
+ * The listing's Closed event, found in the blocks of its closedAt (settlement.js blocksAt), at or below the finalized
+ * block: what a close sent by an earlier run returned. Null when it cannot be read: said as unknown, never guessed.
+ */
+async function closedEvent(ctx, listingId, closedAt, fin) {
+  try {
+    const head = await ctx.rpc(() => ctx.provider.getBlock(fin.number));
+    const blocks = await blocksAt(ctx, Number(closedAt), { number: fin.number, timestamp: Number(head.timestamp) });
+    if (!blocks) return null;
+    const logs = await ctx.rpc(() => ctx.provider.getLogs({ address: ctx.contract, topics: ctx.topics('Closed', [listingId]), ...blocks }));
+    return logs.map((x) => ctx.parseLog(x)).find((e) => e?.name === 'Closed') ?? null;
+  } catch {
+    return null;
+  }
 }
 
 export { renewKey, topUpKey, topUps, topUpEffect, RENEWABLE, FUNDABLE };

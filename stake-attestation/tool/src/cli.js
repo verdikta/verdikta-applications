@@ -379,6 +379,7 @@ function printMakerStatus(out, r) {
   for (const p of r.payments) out(`Payment ${p.key}: ${p.tx}, ${eth(p.valueWei)}, ${p.fate === null ? 'not settled in a final block yet' : `${p.fate} in block ${p.block}`}.`);
   const n = r.next;
   if (r.listingId === null) return;
+  if (n.open) out(`Open: maker open ${dir} --yes: the listing is listed, and takes no claim until its opening fund().`);
   if (n.renew) out(`Renew: maker renew ${dir} --expect-paid-until ${n.renew.expectPaidUntil} --yes (the listing fee, ${eth(n.renew.feeWei)}).`);
   if (n.topUp) out(n.topUp.outstanding ? `Top up: this folder's top-up ${n.topUp.nth} is outstanding, transaction ${n.topUp.outstanding}: maker top-up ${dir} --amount-wei <wei> --nth ${n.topUp.nth} --yes follows it.` : `Top up: maker top-up ${dir} --amount-wei <wei> --nth ${n.topUp.nth} --yes${n.topUp.toReopenWei !== null ? ` (${eth(n.topUp.toReopenWei)} reopens it)` : ''}.`);
   if (n.hold) out(`Hold: maker hold ${dir} --yes.`);
@@ -398,7 +399,7 @@ function printUpkeep(out, r) {
   else if (r.status === 'topped-up') out(`Top-up ${r.nth} of listing ${r.listingId}: this folder's transaction ${r.tx}, ${eth(r.amountWei)}, ${final}. Escrow now ${eth(r.escrowWei)}, owed ${eth(r.owedWei)}; ${r.state}.`);
   else if (r.status === 'held') out(`Listing ${r.listingId} is on hold since ${when(r.heldAt)}, ${final} (${by}). The fix may be pushed now.`);
   else if (r.status === 'rolled') out(`Listing ${r.listingId} rolled forward to listing ${r.successorId}, ${final} (${by}). Close it once the last claim committed before the hold is settled or expired.`);
-  else if (r.status === 'closed') out(`Listing ${r.listingId} is closed, ${final} (${by})${r.escrowReturnedWei !== null ? `: it returned ${eth(r.escrowReturnedWei)}` : ''}.${r.withdrawableWei > 0n ? ` This wallet may withdraw ${eth(r.withdrawableWei)}: maker withdraw.` : ''}`);
+  else if (r.status === 'closed') out(`Listing ${r.listingId} is closed, ${final} (${by})${r.escrowReturnedWei !== null ? `: it returned ${eth(r.escrowReturnedWei)}` : ': what it returned could not be read'}.${r.withdrawableWei > 0n ? ` This wallet may withdraw ${eth(r.withdrawableWei)}: maker withdraw.` : ''}`);
   else if (r.status === 'withdrawn') out(`Withdrew ${eth(r.amountWei)} to ${r.maker}: transaction ${r.tx}, ${final}.`);
   else out(`Nothing to withdraw for ${r.maker}, ${final}.`);
 }

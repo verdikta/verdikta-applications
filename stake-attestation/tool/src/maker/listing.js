@@ -10,7 +10,7 @@
 import { LISTING_STATES } from '../abi.js';
 import { fail } from '../errors.js';
 import { openLedger } from '../sendOnce.js';
-import { loadListingState } from './folder.js';
+import { listDiffers, loadListingState, requestBody, requestDigest } from './folder.js';
 import { artifactHashOf, readyAnswer } from './request.js';
 
 const same = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
@@ -47,13 +47,22 @@ export function folderState(ctx, ws, maker = null) {
 }
 
 /**
- * A listing folder whose request is ready: its wallet and its terms.
- * @throws {ToolError} LISTING_NOT_READY, STATE_MISMATCH, STATE_INVALID, SAVED_ANSWER_CHANGED
+ * A listing folder whose request is ready, and whose saved answer is held to the request as maker open holds it before
+ * it signs: the answer whole (readyAnswer), the draft the one the request was made for (DRAFT_CHANGED), and the
+ * arguments of list() the draft's by the rule the listing page uses (LIST_MISMATCH). The site's answer is trusted only
+ * after these: an answer that named another listing's arguments would otherwise send a verb to that listing.
+ * @param {object} draft - the folder's draft, held to its key (folder.js heldDraft)
+ * @returns {{ maker: string, terms: object }} the wallet the folder is for, and its terms (folderTerms)
+ * @throws {ToolError} LISTING_NOT_READY, STATE_MISMATCH, STATE_INVALID, SAVED_ANSWER_CHANGED, DRAFT_CHANGED, LIST_MISMATCH
  */
-export function readyFolder(ctx, ws, maker = null) {
+export function readyFolder(ctx, ws, draft, maker = null) {
   const state = folderState(ctx, ws, maker);
-  if (state.request?.stage !== 'ready') throw fail('LISTING_NOT_READY');
-  const { list } = readyAnswer(ctx, ws, state.request, state.maker);
+  const req = state.request;
+  if (req?.stage !== 'ready') throw fail('LISTING_NOT_READY');
+  const { list } = readyAnswer(ctx, ws, req, state.maker);
+  if (requestDigest(requestBody(draft, state.maker)) !== req.digest) throw fail('DRAFT_CHANGED');
+  const differs = listDiffers(draft, list);
+  if (differs.length) throw fail('LIST_MISMATCH', `They differ in: ${differs.join(', ')}.`);
   return { maker: state.maker, terms: folderTerms(ctx, list, state.maker) };
 }
 

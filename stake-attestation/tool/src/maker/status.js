@@ -1,10 +1,11 @@
 // maker status (node P51): where the folder's listing stands, and what each upkeep verb would do now. It reads only:
-// it signs nothing, writes nothing in the folder and needs no wallet key (the folder names its wallet). The listing is
+// it signs nothing, writes nothing in the folder and needs no wallet key (the folder names its wallet). It needs the
+// folder's disclosure key file, as every maker verb does, to hold the draft to it. The listing is
 // read at the newest block and at the finalized one, the block a payment is decided on, and the fields that differ
 // between the two are named. The folder's payments are listed with their fates as the finalized block has them.
 import { LISTING_STATES } from '../abi.js';
 import { openLedger, settleKey } from '../sendOnce.js';
-import { openListingFolder } from './folder.js';
+import { heldDraft } from './folder.js';
 import { folderListingId, readOurs, readyFolder, stateOf } from './listing.js';
 import { FUNDABLE, RENEWABLE, topUpEffect, topUps } from './upkeep.js';
 
@@ -30,8 +31,9 @@ function closeTerms(v) {
 export async function runMakerStatus(ctx, { listingDir }) {
   const signer = ctx.signer ? await ctx.hunterAddress() : null;
   await ctx.ensureChain();
-  const ws = openListingFolder(listingDir);
-  const { maker, terms } = readyFolder(ctx, ws, signer);
+  // the draft held to the folder's key and the saved answer to the draft, as every maker verb holds them
+  const { ws, draft } = heldDraft(ctx, listingDir);
+  const { maker, terms } = readyFolder(ctx, ws, draft, signer);
   const fin = await ctx.finalizedBlock();
   const ledger = openLedger(ws, { write: false });
   // judged at the finalized block, and written nowhere: a run that may send writes the fates

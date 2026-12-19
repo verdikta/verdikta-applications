@@ -211,7 +211,7 @@ describe('GET /api/feed', () => {
     const second = await (await api.get(`/api/feed/events?limit=1000&listing=${id}&after=${encodeURIComponent(first.next)}`)).json();
     assert.deepEqual([...first.events, ...second.events], mine);
     // malformed: refused
-    for (const q of ['listing=0', 'listing=x', 'maker=0x12', 'maker=nobody']) {
+    for (const q of ['listing=0', 'listing=x', 'maker=0x12', 'maker=nobody', `listing=${id}&listing=${id}`, `listing[a]=${id}`, `maker=${maker}&maker=${maker}`, `maker[x]=${maker}`, `maker=${maker.slice(2)}`]) {
       const res = await api.get(`/api/feed/events?${q}`);
       assert.equal(res.status, 400, q);
     }

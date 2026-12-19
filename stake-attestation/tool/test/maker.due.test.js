@@ -6,13 +6,14 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { ethers } from 'ethers';
 
 import { RENEW_NOTICE_S } from '../src/maker/due.js';
 import { LISTING_FEE_WEI } from './helpers/chain.js';
 import { closeRpc, runCli } from './helpers/cli.js';
 import { startListingApi } from './helpers/listingApi.js';
-import { KEY_FILE, makeListingDir, makerOf, stateFile } from './helpers/maker.js';
-import { JUSTIFICATION_CID, REPORT, makeClaimDir, makeWorld, tmpDir, vectorOf } from './helpers/world.js';
+import { KEY_FILE, finality, makeListingDir, makerOf, stateFile } from './helpers/maker.js';
+import { JUSTIFICATION_CID, REPORT, codeReview, makeClaimDir, makeWorld, tmpDir, vectorOf } from './helpers/world.js';
 
 let w;
 let api;
@@ -215,4 +216,84 @@ test('--wait looks again until something is due, and ends with nothing due once 
   // and the CLI takes no option of another verb's
   assert.equal((await runCli(w, ['maker', 'due', dir, '--yes'], { extra: { VERDIKTA_WALLET_KEY: '' } })).code, 2);
   assert.equal((await runCli(w, ['maker', 'due', tmpDir('sa-empty-')], { extra: { VERDIKTA_WALLET_KEY: '' } })).code, 2);
+});
+
+test('R1-F1: a read with the wrong key, or that fetched nothing, read nothing: the read is due again', async () => {
+  const { dir, id } = await openDir(WINDOWS);
+  const { claimId } = await hunterClaim(id);
+  const keyFile = stateFile(dir, KEY_FILE);
+  const kept = fs.readFileSync(keyFile);
+  fs.writeFileSync(keyFile, `${codeReview.generateDisclosureKeyPair().identity}\n`);
+  await assert.rejects(m().read({ listingDir: dir, claimId }), (e) => e.code === 'WRONG_KEY');
+  fs.writeFileSync(keyFile, kept);
+  const c = (await one(dir)).claims.find((x) => x.claimId === claimId);
+  assert.deepEqual(actions(c.due), ['read']);
+  assert.match(c.due[0].why, /another key than the listing's/);
+});
+
+test('R1-F2 and R1-F3: a folder whose wallet is no address, and one whose tool folder is a link, are said or left out; the others are read', async () => {
+  const parent = tmpDir('sa-listings-');
+  const good = await openDir({}, parent);
+  const bad = await openDir({}, parent);
+  const state = JSON.parse(fs.readFileSync(stateFile(bad.dir, 'state.json'), 'utf8'));
+  fs.writeFileSync(stateFile(bad.dir, 'state.json'), JSON.stringify({ ...state, maker: 123 }));
+  // a folder whose .verdikta-listing is a link to the good one's: not a listing folder
+  const linked = path.join(parent, 'z-linked');
+  fs.mkdirSync(linked);
+  fs.symlinkSync(path.join(good.dir, '.verdikta-listing'), path.join(linked, '.verdikta-listing'));
+  const r = await keyless().due({ dir: parent });
+  assert.deepEqual(r.folders.map((f) => [path.basename(f.listingDir), f.error ?? f.listingId]), [[path.basename(good.dir), good.id], [path.basename(bad.dir), 'STATE_INVALID']].sort());
+  // and a root that is a link is refused
+  const root = path.join(tmpDir('sa-link-'), 'listings');
+  fs.symlinkSync(parent, root);
+  await assert.rejects(keyless().due({ dir: root }), (e) => e.code === 'USAGE');
+});
+
+test('R1-F4: a top-up of the folder\'s signed and not settled is named with its own amount, which its command sends', async () => {
+  const { dir, id } = await openDir();
+  const { claimDir, claimId } = await hunterClaim(id);
+  await w.hunter().reveal({ claimDir, acknowledge: true });
+  await (await w.scriptResult((await w.sa.getClaim(claimId)).requestId, vectorOf('CRITICAL'), JUSTIFICATION_CID)).wait();
+  await (await w.sa.finalize(claimId)).wait();
+  await w.increase((await w.sa.settleableAt(claimId)) - (await w.chainNow()) + 1n);
+  await (await w.sa.settle(claimId)).wait();
+  await assert.rejects(m({ onStep: (s) => { if (s === 'top-up:signed') throw new Error('stop'); } }).topUp({ listingDir: dir, amountWei: 12345n, nth: 1, acknowledge: true }), /stop/);
+  const f = await one(dir);
+  assert.deepEqual(actions(f.due), ['top-up']);
+  assert.match(f.due[0].command, / --amount-wei 12345 --nth 1 --yes$/);
+  assert.match(f.due[0].why, /is signed and not settled/);
+});
+
+test('R1-F9: a dispute of a claim the finalized block does not have yet is waited for', async () => {
+  const { dir, id } = await openDir();
+  const { provider, ctl } = finality(w);
+  await ctl.freeze();
+  const { claimDir, claimId } = await hunterClaim(id);
+  await w.hunter().reveal({ claimDir, acknowledge: true });
+  await (await w.scriptResult((await w.sa.getClaim(claimId)).requestId, vectorOf('HIGH'), JUSTIFICATION_CID)).wait();
+  await (await w.sa.finalize(claimId)).wait();
+  const file = path.join(tmpDir('sa-statement-'), 's.txt');
+  fs.writeFileSync(file, 'A known issue.\n');
+  const r = await m({ provider }).dispute({ listingDir: dir, claimId, statement: fs.readFileSync(file), maxFeeWei: await w.sa.disputeFee(id), acknowledge: true });
+  assert.equal(r.pending, true);
+  assert.match(r.waitingFor, /which the finalized block does not have yet/);
+  ctl.number = null;
+});
+
+test('R1-F6: with --wait, a scan after the first stops once the time given is over, and the run answers with its last whole scan', async () => {
+  const { dir, id } = await openDir();
+  const sa = w.sa.connect(w.hunterWallet);
+  for (const x of ['a', 'b', 'c']) await (await sa.commit(id, sha(Buffer.from(x)), sha(Buffer.from(`${x}x`)), { value: await w.sa.commitPrice(id) })).wait();
+  const clock = { t: 0, slow: false };
+  const request = async (call) => {
+    if (clock.slow && call.method === 'eth_call') clock.t += 400;
+    return w.hre.network.provider.request(call);
+  };
+  const provider = new ethers.BrowserProvider({ request }, 31337, { cacheTimeout: -1, staticNetwork: true });
+  const firstBlock = Number(await w.rpc('eth_blockNumber', []));
+  const sleep = async () => { await w.mine(); clock.slow = true; };
+  const r = await keyless({ provider, now: () => clock.t, sleep }).due({ dir, wait: true, maxWaitMs: 1000 });
+  assert.equal(clock.slow, true, 'a second scan started');
+  assert.equal(r.block, firstBlock, 'the answer is the first scan, whole');
+  assert.equal(r.folders[0].claims.length, 3);
 });

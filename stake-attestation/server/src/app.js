@@ -243,8 +243,9 @@ export function createApp({ config = loadConfig(process.env), builder, scanner, 
   app.get('/api/feed/events', chainRoute(async (req, res) => {
     const limit = req.query.limit === undefined ? undefined : Number(req.query.limit);
     const after = typeof req.query.after === 'string' ? req.query.after : null;
-    const listing = typeof req.query.listing === 'string' ? req.query.listing : null;
-    const maker = typeof req.query.maker === 'string' ? req.query.maker : null;
+    // a filter given is passed on as it came, a repeated or a structured one too: the site refuses any but one value
+    const listing = req.query.listing === undefined ? null : req.query.listing;
+    const maker = req.query.maker === undefined ? null : req.query.maker;
     return res.json(site.events({ after, limit, listing, maker }));
   }));
 

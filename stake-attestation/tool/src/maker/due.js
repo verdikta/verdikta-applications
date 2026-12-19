@@ -35,21 +35,24 @@ export const shellArg = (p) => (/^[\w./@:+-]+$/.test(p) ? p : `'${String(p).repl
  * is one, by name. Links are not followed.
  */
 export function dueFolders(dir) {
+  // a listing folder: its tool folder a folder and its state a file, neither a link (the workspace checks the rest)
   const isListing = (d) => {
     try {
-      return fs.lstatSync(path.join(d, LISTING_STATE_DIR, 'state.json')).isFile();
+      const st = fs.lstatSync(path.join(d, LISTING_STATE_DIR));
+      return st.isDirectory() && !st.isSymbolicLink() && fs.lstatSync(path.join(d, LISTING_STATE_DIR, 'state.json')).isFile();
     } catch {
       return false;
     }
   };
-  if (isListing(dir)) return [dir];
-  let entries;
+  let root;
   try {
-    entries = fs.readdirSync(dir, { withFileTypes: true });
+    root = fs.lstatSync(dir);
   } catch {
-    throw fail('USAGE', 'maker due needs a listing folder, or a folder of listing folders.');
+    root = null;
   }
-  const found = entries.filter((e) => e.isDirectory() && !e.isSymbolicLink()).map((e) => path.join(dir, e.name)).filter(isListing).sort();
+  if (!root || !root.isDirectory() || root.isSymbolicLink()) throw fail('USAGE', 'maker due needs a listing folder, or a folder of listing folders: a folder, not a link.');
+  if (isListing(dir)) return [dir];
+  const found = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.isSymbolicLink()).map((e) => path.join(dir, e.name)).filter(isListing).sort();
   if (!found.length) throw fail('USAGE', `${dir} is no listing folder and holds none.`);
   return found;
 }
@@ -57,12 +60,12 @@ export function dueFolders(dir) {
 /** One thing due: what, until when (seconds; null: no end), why, and the command for it. */
 const item = (action, until, why, command) => ({ action, until, why, command });
 
-/** What is due on one claim of the listing, and what it waits for otherwise. */
-async function claimDue(ctx, { ws, dir, l, now }, claimId) {
-  const c = await ctx.read('getClaim', [claimId]);
-  const state = CLAIM_STATES[Number(await ctx.read('claimState', [claimId]))];
-  const { discloseDeadline, revealableAt, revealDeadline } = await ctx.read('claimTimes', [claimId]);
-  const out = { claimId, state, late: c.late, outcome: ['Judged', 'Disputed', 'Settled'].includes(state) ? OUTCOMES[Number(c.outcome)] : null, due: [], waitingFor: null };
+/** What is due on one claim of the listing, and what it waits for otherwise: every read at the block `at`. */
+async function claimDue(ctx, { ws, dir, l, now, at }, claimId) {
+  const c = await ctx.read('getClaim', [claimId], at);
+  const state = CLAIM_STATES[Number(await ctx.read('claimState', [claimId], at))];
+  const { discloseDeadline, revealableAt, revealDeadline } = await ctx.read('claimTimes', [claimId], at);
+  const out = { claimId, state, late: c.late, outcome: ['Judged', 'Disputed', 'Settled'].includes(state) ? OUTCOMES[Number(c.outcome)] : null, due: [], waitingFor: null, nextInOrder: c.nextInOrder };
   const d = shellArg(dir);
   if (c.disclosedAt === 0n) {
     out.waitingFor = `its hunter's disclosure, by ${discloseDeadline}; after that anyone may expire it, and its bond is yours`;
@@ -70,36 +73,44 @@ async function claimDue(ctx, { ws, dir, l, now }, claimId) {
   }
   const graceEnds = c.disclosedAt + l.disclosureGrace;
   const beforeReveal = state === 'Committed' || state === 'Revealable';
+  // the folder's read of this very disclosure; one with the wrong key, or that fetched nothing, read nothing
   const read = savedRead(ws, claimId);
-  const readThis = read && read.ciphertextCid === c.ciphertextCid && read.ciphertextSha256 === String(c.ciphertextSha256).toLowerCase();
-  if (beforeReveal && now < revealableAt && !readThis) out.due.push(item('read', revealableAt, 'a disclosure this folder has not read: only your key reads the proof until the reveal', `verdikta-attest maker read ${d} --claim ${claimId}`));
-  if (readThis && ['bad', 'unavailable'].includes(read.verdict) && !c.flaggedBadDisclosure && now < graceEnds) out.due.push(item('flag', graceEnds, `this folder's read found the disclosure ${read.verdict}`, `verdikta-attest maker flag ${d} --claim ${claimId} --yes`));
-  if (readThis && read.verdict === 'match' && beforeReveal && now < revealableAt && !c.released) {
+  const ofThis = read && read.ciphertextCid === c.ciphertextCid && read.ciphertextSha256 === String(c.ciphertextSha256).toLowerCase();
+  const verdict = ofThis ? read.verdict : null;
+  if (beforeReveal && now < revealableAt && !['match', 'bad'].includes(verdict)) {
+    out.due.push(item('read', revealableAt, verdict === 'unavailable' ? 'no gateway delivered the disclosure to this folder\'s read: read it again' : verdict === 'wrongKey' ? 'this folder\'s read was made with another key than the listing\'s: read it with the listing\'s key' : 'a disclosure this folder has not read: only your key reads the proof until the reveal', `verdikta-attest maker read ${d} --claim ${claimId}`));
+  }
+  if (['bad', 'unavailable'].includes(verdict) && !c.flaggedBadDisclosure && now < graceEnds) out.due.push(item('flag', graceEnds, `this folder's read found the disclosure ${verdict}`, `verdikta-attest maker flag ${d} --claim ${claimId} --yes`));
+  if (verdict === 'match' && beforeReveal && now < revealableAt && !c.released) {
     out.due.push(item('decide', revealableAt, 'the fix window: release the claim, or hold the listing and fix it, or let the window run', `verdikta-attest maker release ${d} --claim ${claimId} (or maker hold ${d})`));
   }
   if (state === 'Judged' && Number(c.outcome) >= LOW && Number(c.dispute) === 0) {
-    const deadline = await ctx.read('disputeDeadline', [claimId]);
+    const deadline = await ctx.read('disputeDeadline', [claimId], at);
     if (deadline !== 0n && now < deadline) out.due.push(item('dispute', deadline, `a valid verdict, ${OUTCOMES[Number(c.outcome)]}: you may dispute it`, `verdikta-attest maker dispute ${d} --claim ${claimId} --statement <file>`));
   }
   if (beforeReveal) out.waitingFor = now < revealableAt ? `the end of its fix window, at ${revealableAt}` : `its hunter's reveal${revealDeadline !== 0n ? `, by ${revealDeadline}` : ', once every claim before it is settled or expired'}`;
   else if (state === 'Revealed' || state === 'Disputed') out.waitingFor = state === 'Revealed' ? 'the jury\'s round' : 'the dispute panel\'s round';
-  else if (state === 'Judged') out.waitingFor = `its settle, which anyone may send from ${await ctx.read('settleableAt', [claimId])} (the keeper does)`;
-  else if (state === 'RoundFailed') out.waitingFor = `its hunter's re-trigger, until ${await ctx.read('retriggerDeadline', [claimId])}; after that anyone may expire it`;
+  else if (state === 'Judged') out.waitingFor = `its settle, which anyone may send from ${await ctx.read('settleableAt', [claimId], at)} (the keeper does)`;
+  else if (state === 'RoundFailed') out.waitingFor = `its hunter's re-trigger, until ${await ctx.read('retriggerDeadline', [claimId], at)}; after that anyone may expire it`;
   return out;
 }
 
-/** What is due on one folder's listing. Throws for a folder that cannot be read: the caller says it by its code. */
-async function folderDue(ctx, dir, signer, now, fin) {
+/**
+ * What is due on one folder's listing, every read at the block `at`, so the queue is walked as one block has it.
+ * Throws for a folder that cannot be read: the caller says it by its code. `live` says whether the run may go on.
+ */
+async function folderDue(ctx, dir, { signer, now, at, fin, live }) {
   const ws = openListingFolder(dir);
+  ws.exists(); // the tool's folder is a folder of this user's, private, and no link
   const state = folderState(ctx, ws, signer);
   const d = shellArg(dir);
   if (state.request?.stage !== 'ready') return { listingDir: dir, maker: state.maker, listingId: null, due: [item('request', null, 'the listing request is not ready', `verdikta-attest maker request ${d} --yes --wait`)], claims: [] };
   const { maker, terms } = readyFolder(ctx, ws, readDraft(dir), signer);
   const listingId = await folderListingId(ctx, ws, terms);
   if (listingId === null) return { listingDir: dir, maker, listingId: null, due: [item('open', null, 'the version is not listed', `verdikta-attest maker open ${d} --yes`)], claims: [] };
-  const l = await readOurs(ctx, terms, listingId);
+  const l = await readOurs(ctx, terms, listingId, at.blockTag);
   const s = stateOf(l);
-  const heldAt = await ctx.read('heldAt', [listingId]);
+  const heldAt = await ctx.read('heldAt', [listingId], at);
   const top = l.awards[3];
   const out = { listingDir: dir, maker, listingId, state: s, heldAt, escrowWei: l.escrowWei, owedWei: l.owedWei, fundedUntil: l.fundedUntil, due: [], claims: [] };
   if (s === 'Listed') out.due.push(item('open', null, 'listed, not open: it takes no claim until its opening fund()', `verdikta-attest maker open ${d} --yes`));
@@ -107,21 +118,29 @@ async function folderDue(ctx, dir, signer, now, fin) {
     out.due.push(item('renew', l.fundedUntil, now >= l.fundedUntil ? 'the paid period has ended: the listing takes no commit until it is renewed' : 'the paid period ends within three days', `verdikta-attest maker renew ${d} --expect-paid-until ${l.fundedUntil} --yes`));
   }
   if (['Open', 'Depleted', 'Rolled'].includes(s) && (s === 'Depleted' || l.owedWei > 0n)) {
+    // the folder's top-ups as top-up counts them (judged at the finalized block, nothing written): one outstanding is
+    // followed by its own command, for its own amount, which is what a run of it sends
+    const count = await topUps(ctx, openLedger(ws, { write: false }), listingId, fin);
     const toReopen = l.owedWei + (top > l.escrowWei ? top - l.escrowWei : 0n);
-    // the folder's next top-up, as top-up counts them (its records judged at the finalized block, nothing written)
-    const next = (await topUps(ctx, openLedger(ws, { write: false }), listingId, fin)).paid + 1;
-    out.due.push(item('top-up', null, s === 'Rolled' ? `it owes hunters ${l.owedWei} wei` : `${l.owedWei > 0n ? `it owes hunters ${l.owedWei} wei; ` : ''}${toReopen} wei in all reopens it`, `verdikta-attest maker top-up ${d} --amount-wei ${s === 'Rolled' ? l.owedWei : toReopen} --nth ${next} --yes`));
+    if (count.live) out.due.push(item('top-up', null, `this folder's top-up ${count.paid + 1}, transaction ${count.live.hash}, for ${count.live.value} wei, is signed and not settled: its own command follows it`, `verdikta-attest maker top-up ${d} --amount-wei ${count.live.value} --nth ${count.paid + 1} --yes`));
+    else out.due.push(item('top-up', null, s === 'Rolled' ? `it owes hunters ${l.owedWei} wei` : `${l.owedWei > 0n ? `it owes hunters ${l.owedWei} wei; ` : ''}${toReopen} wei in all reopens it`, `verdikta-attest maker top-up ${d} --amount-wei ${s === 'Rolled' ? l.owedWei : toReopen} --nth ${count.paid + 1} --yes`));
   }
   if (s === 'Rolled' && l.pendingClaims === 0n && l.owedWei === 0n) out.due.push(item('close', null, 'rolled forward, with no claim from before the roll left and nothing owed: its escrow comes back on a close', `verdikta-attest maker close ${d} --yes`));
-  // the queue: every claim neither settled nor expired, oldest first, late claims among them
+  // the queue at one block: every claim neither settled nor expired, oldest first, late claims among them
   const seen = new Set();
   for (let id = l.headClaim; id !== 0n && seen.size < MAX_QUEUE && !seen.has(id);) {
+    if (!live()) throw OVER;
     seen.add(id);
-    out.claims.push(await claimDue(ctx, { ws, dir, l, now }, id));
-    id = (await ctx.read('getClaim', [id])).nextInOrder;
+    const c = await claimDue(ctx, { ws, dir, l, now, at }, id);
+    id = c.nextInOrder;
+    delete c.nextInOrder;
+    out.claims.push(c);
   }
   return out;
 }
+
+/** A scan stopped because the time given to wait is over: the run answers with its last whole scan. */
+const OVER = new Error('the time given to wait is over');
 
 /**
  * @param {{ dir: string, wait?: boolean, maxWaitMs?: number }} o - a listing folder, or a folder of them
@@ -133,29 +152,46 @@ export async function runDue(ctx, { dir, wait = false, maxWaitMs = DUE_WAIT_MAX_
   const signer = ctx.signer ? await ctx.hunterAddress() : null;
   await ctx.ensureChain();
   const dirs = dueFolders(dir);
+  let last = null;
   for (;;) {
-    const now = await ctx.chainTime();
-    const fin = await ctx.finalizedBlock();
-    const folders = [];
-    for (const d of dirs) {
-      try {
-        folders.push(await folderDue(ctx, d, signer, now, fin));
-      } catch (err) {
-        if (!(err instanceof ToolError) || err.code === 'RPC_UNAVAILABLE') throw err;
-        folders.push({ listingDir: d, error: err.code });
-      }
+    // the first scan is the answer, however long it takes; a later one, with --wait, stops once the time is over
+    const live = () => last === null || ctx.now() < until;
+    try {
+      last = await scan(ctx, { dir, dirs, signer, live });
+    } catch (err) {
+      if (err !== OVER) throw err;
+      return last;
     }
-    // the wallets' withdrawals: once each
-    const wallets = [];
-    for (const maker of [...new Set(folders.filter((f) => f.maker).map((f) => f.maker.toLowerCase()))]) {
-      const owner = folders.find((f) => f.maker?.toLowerCase() === maker);
-      const withdrawableWei = await ctx.read('withdrawable', [owner.maker]);
-      wallets.push({ maker: owner.maker, withdrawableWei, due: withdrawableWei > 0n ? [item('withdraw', null, `the contract holds ${withdrawableWei} wei for this wallet`, `verdikta-attest maker withdraw ${shellArg(owner.listingDir)} --yes`)] : [] });
-    }
-    const all = [...folders.flatMap((f) => [...(f.due ?? []), ...(f.claims ?? []).flatMap((c) => c.due)]), ...wallets.flatMap((w) => w.due)];
-    const deadlines = all.map((x) => x.until).filter((x) => x !== null);
-    const result = { dir, checkedAt: now, folders, wallets, due: all.length, next: deadlines.length ? deadlines.reduce((a, b) => (a < b ? a : b)) : null, errors: folders.filter((f) => f.error).length };
-    if (result.due > 0 || !wait || ctx.now() + (ctx.pollMs ?? POLL_MS) >= until) return result;
+    if (last.due > 0 || !wait || ctx.now() + (ctx.pollMs ?? POLL_MS) >= until) return last;
     await ctx.sleep(ctx.pollMs ?? POLL_MS);
   }
+}
+
+/** One scan of every folder, at one block. */
+async function scan(ctx, { dir, dirs, signer, live }) {
+  const head = await ctx.rpc(() => ctx.provider.getBlock('latest'));
+  if (!head) throw fail('RPC_UNAVAILABLE', 'The newest block could not be read.');
+  const at = { blockTag: head.number };
+  const now = BigInt(head.timestamp);
+  const fin = await ctx.finalizedBlock();
+  const folders = [];
+  for (const d of dirs) {
+    if (!live()) throw OVER;
+    try {
+      folders.push(await folderDue(ctx, d, { signer, now, at, fin, live }));
+    } catch (err) {
+      if (err === OVER || !(err instanceof ToolError) || err.code === 'RPC_UNAVAILABLE') throw err;
+      folders.push({ listingDir: d, error: err.code });
+    }
+  }
+  // the wallets' withdrawals: once each
+  const wallets = [];
+  for (const maker of [...new Set(folders.filter((f) => f.maker).map((f) => f.maker.toLowerCase()))]) {
+    const owner = folders.find((f) => f.maker?.toLowerCase() === maker);
+    const withdrawableWei = await ctx.read('withdrawable', [owner.maker], at);
+    wallets.push({ maker: owner.maker, withdrawableWei, due: withdrawableWei > 0n ? [item('withdraw', null, `the contract holds ${withdrawableWei} wei for this wallet`, `verdikta-attest maker withdraw ${shellArg(owner.listingDir)} --yes`)] : [] });
+  }
+  const all = [...folders.flatMap((f) => [...(f.due ?? []), ...(f.claims ?? []).flatMap((c) => c.due)]), ...wallets.flatMap((w) => w.due)];
+  const deadlines = all.map((x) => x.until).filter((x) => x !== null);
+  return { dir, checkedAt: now, block: head.number, folders, wallets, due: all.length, next: deadlines.length ? deadlines.reduce((a, b) => (a < b ? a : b)) : null, errors: folders.filter((f) => f.error).length };
 }

@@ -335,7 +335,14 @@ export async function runDispute(ctx, o) {
       },
       async decide(fin) {
         const at = { blockTag: fin.number };
-        const cf = await claimOn(ctx, id, claimId, fin.number);
+        // a claim the finalized block does not have yet is waited for, as a judgement it does not have yet is
+        let cf;
+        try {
+          cf = await claimOn(ctx, id, claimId, fin.number);
+        } catch (err) {
+          if (err.code !== 'CONTRACT_REFUSED') throw err;
+          return { view: { c: await claimOn(ctx, id, claimId), state: 'not final', deadline: 0n, fee: await ctx.read('disputeFee', [id], at), keeper: await keeperDrives(ctx) }, pending: { what: `claim ${claimId}, which the finalized block does not have yet` } };
+        }
         const [state, deadline, deadlineNow, feeF, feeN, now, keeper] = [CLAIM_STATES[Number(await ctx.read('claimState', [claimId], at))], await ctx.read('disputeDeadline', [claimId], at), await ctx.read('disputeDeadline', [claimId]), await ctx.read('disputeFee', [id], at), await ctx.read('disputeFee', [id]), await ctx.chainTime(), await keeperDrives(ctx)];
         const view = { c: cf, state, deadline, fee: feeF, keeper };
         if (Number(cf.dispute) !== 0) return { view, refuse: fail('CLAIM_DISPUTED', `Claim ${claimId} has a round of the dispute panel already, and not by a payment of this folder's. Nothing was sent.`) };

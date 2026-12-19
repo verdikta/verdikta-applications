@@ -537,8 +537,9 @@ export function createSite({ config, provider, env = process.env, fetchArchive, 
       from = [Number(m[1]), Number(m[2])];
     }
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > EVENTS_MAX) throw new SiteError('BAD_LIMIT', `limit is 1 to ${EVENTS_MAX}`, 400);
-    if (listing !== null && !/^[1-9][0-9]{0,19}$/.test(listing)) throw new SiteError('BAD_LISTING', 'listing is a listing id, a whole number from 1', 400);
-    if (maker !== null && !isAddress(maker)) throw new SiteError('BAD_MAKER', 'maker is an address', 400);
+    if (listing !== null && (typeof listing !== 'string' || !/^[1-9][0-9]{0,19}$/.test(listing))) throw new SiteError('BAD_LISTING', 'listing is one listing id, a whole number from 1', 400);
+    // an address in the one form the projection holds it in: 0x and 40 hex digits (its checksum, if mixed case)
+    if (maker !== null && (typeof maker !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(maker) || !isAddress(maker))) throw new SiteError('BAD_MAKER', 'maker is one address, 0x and 40 hex digits', 400);
     const proj = projectionOf(state);
     // node P53: a maker's listings are the ones its Listed events name, as the projection holds them
     const makers = maker === null ? null : new Set([...proj.listings].filter(([, l]) => String(l.maker).toLowerCase() === maker.toLowerCase()).map(([id]) => String(id)));

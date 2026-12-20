@@ -223,13 +223,14 @@ test('a crash in the round, not a signal, stops everything the same way, and exi
 });
 
 test('stopped in the middle of a build, it stops the builder too, though the builder has a process group of its own', async () => {
-  let timer = null;
-  const r = await runRound('signal-in-build', {}, {
-    onLine: (line, child) => {
-      if (!timer && line.includes('[round] list')) timer = setTimeout(() => child.kill('SIGTERM'), 3000);
-    },
-  });
-  assert.ok(timer, r.out.slice(-1500));
+  // Node P54: the list stage begins with the maker tool's own runs (the keys, two refused requests), and a request
+  // the site took may still wait for its proof check or a build slot. So no timer: the round signals itself when the
+  // site says the first listing is building, on its second look at that (SA_E2E_BREAK=signal-in-build). A round that
+  // never sees it goes on and does not exit 143.
+  const r = await runRound('signal-in-build', { SA_E2E_BREAK: 'signal-in-build' });
+  // the site took the request, and the build was not over: the tool's second look, which reads the ready answer, never ran
+  assert.ok(r.out.includes('verdikta-attest maker request -> exit 4'), r.out.slice(-1500));
+  assert.ok(!r.out.includes('verdikta-attest maker request -> exit 0'), r.out.slice(-1500));
   assert.equal(r.code, 143, r.out.slice(-1500));
   assert.equal(r.report.signal, 'SIGTERM');
   assertNothingLeft(r.report, r.out);

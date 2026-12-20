@@ -86,7 +86,7 @@ export async function startChain({ logDir }) {
       aggregator: aggregatorAdmin.connect(accounts.bridge),
       aggregatorAddress: await aggregatorAdmin.getAddress(),
       accounts,
-      keys: { hunter: keyOf(2), keeper: keyOf(9) },
+      keys: { maker: keyOf(1), hunter: keyOf(2), other: keyOf(5), keeper: keyOf(9) },
       /** Moves the chain's clock on: the windows are forced, never slept through. */
       async advance(seconds) {
         await provider.send('evm_increaseTime', [Number(seconds)]);

@@ -121,7 +121,7 @@ test('node P42: the maker holds the listing: a commit is then refused and a late
   // that late claim, once the earlier one is settled: released, revealed, judged by the jury, and settled by the
   // keeper with no confirmation and no award; the record counts it under its late claims and publishes it as found later
   has('held.late.waitedItsTurn', 'held.late.jury.scriptInStep', 'held.late.released', 'late.request.cids', 'late.request.disclosureLine', 'late.round.vector', 'late.round.everyRevealSame', 'held.late.jury.reached', 'held.late.judged.outcome', 'held.late.judged.escrowUntouched');
-  has('late.settled.state', 'late.settled.outcome', 'late.keeper.finalized', 'late.keeper.settled', 'held.late.noConfirmation', 'held.late.noAward', 'late.money.bondBack', 'late.money.makerUntouched', 'held.late.settled.stillOnHold');
+  has('late.settled.state', 'late.settled.outcome', 'late.keeper.finalized', 'late.keeper.settled', 'held.late.noConfirmation', 'held.late.noAward', 'late.money.bondBack', 'late.money.makerPaysTheDispute', 'held.late.settled.stillOnHold');
   has('held.record.lateClaims', 'held.record.lateOutcomes', 'held.record.notAmongTheClaims', 'held.record.lateFindings', 'held.record.noAward', 'held.late.record.stillOnHold');
   assert.match(detail('held.late.judged.outcome'), /HIGH/);
   assert.match(detail('held.late.isALateClaim'), /1 LateClaim, 0 Committed/);
@@ -181,6 +181,24 @@ test('on the class platform the runner\'s own entry point and report path; elsew
   if (process.env.SA_E2E_REQUIRE_CLASS_PLATFORM === '1') assert.equal(report.classPlatform, true);
   if (!classPlatform) assert.match(run.out, /the A6a launcher in front of the runner/);
   else assert.match(run.out, /the runner's real entry point/);
+});
+
+test('node P54: the maker\'s whole life is the tool\'s: request, open, read, every release, hold, the fix, roll-forward, a dispute, close and withdraw, with maker due between them', () => {
+  // the first listing, from the key to its opening fund(), and the refused requests, each through maker request
+  has('maker.keygen', 'listing.accepted', 'maker.request.ready', 'scan.makerReads', 'maker.open', 'list.artifactHash', 'fund.opened', 'listing.proofRefusesAnotherWallet', 'listing.shellPrefixRefused');
+  // the proof read by the tool into the folder, with nothing of it printed, once maker due says it is due
+  has('maker.due.read', 'valid.disclosure.makerDecrypts', 'maker.read.printsNoProof');
+  // every release by maker release, naming the head of the queue
+  const releases = names().filter((n) => /^maker\.release\.\d+$/.test(n));
+  assert.equal(releases.length, 8, releases.join(', '));
+  // the hold, the documents listing, the fixed version's request and open, and the roll forward
+  has('maker.hold', 'maker.documents.keygen', 'documents.listing.accepted', 'maker.documents.request.ready', 'maker.fix.keygen', 'held.fix.accepted', 'maker.fix.request.ready', 'maker.fix.open', 'maker.rollForward');
+  // the maker's dispute of the late claim: the statement pinned and held to its CID, the dispute panel's round on the
+  // dispute archive, held by the panel, finalized by the keeper, and the money to the wei
+  has('maker.dispute', 'maker.dispute.statement', 'maker.dispute.addendum', 'maker.dispute.request.disputeArchive', 'maker.dispute.request.disclosureLine', 'maker.dispute.byTheDisputePanel', 'maker.dispute.held', 'late.money.makerPaysTheDispute');
+  assert.match(detail('maker.dispute.byTheDisputePanel'), /claude-opus-5-5/);
+  // the end: maker due says close, the tool closes and withdraws, and then nothing is due
+  has('maker.due.close', 'maker.close', 'close.money.escrowBack', 'maker.withdraw', 'maker.due.nothing');
 });
 
 test('it left nothing behind', () => {

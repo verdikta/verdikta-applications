@@ -2769,12 +2769,33 @@ is untouched and the listing is on hold as it was; and the tool's answer says `l
 later*, once the earlier claim is settled and the late claim is first: the maker releases it, the hunter reveals it,
 the request carries the listing's archive, the claim's and the two valid findings before it, oldest first, the runner
 and the jury give the first claim's HIGH (the second juror's script answers it so, and the round first checks that
-juror has answered exactly the three claims before), and after the dispute window the keeper settles it. No award
+juror has answered exactly the three claims before); the maker then disputes that verdict inside its dispute window
+(node P54, below), the dispute panel holds it, and the keeper settles the claim from that verdict. No award
 rides on a late claim: no confirmation is asked of the dispute panel, the claim is paid and owed nothing, not a wei of
-the escrow moves, and the bond and the unspent prepay come back to the hunter, to the wei, with the maker's balance
-untouched and the listing still on hold. The site's record then has one late claim, a HIGH, none expired; its stake's
+the escrow moves, and the bond and the unspent prepay come back to the hunter, to the wei, while the maker's balance
+moves by the dispute alone, and the listing is still on hold. The site's record then has one late claim, a HIGH, none expired; its stake's
 own claims and verdicts are what they were before it; and the finding is published as found later, with nothing paid
 or owed.
+
+**The maker's whole life with the tool** (node P54, issue #269): every step of the maker's above is `verdikta-attest
+maker`, with no browser and no call of the round's own. `maker keygen` makes each listing folder's key, under one
+folder of listings; `maker request` sends the draft (the round follows the build on the site, as before, and the tool,
+run again, saves the ready answer and reads the baseline scan), and so do the documents listing (a folder of its own,
+never opened) and the two refused requests (another wallet's, and a build command with a shell prefix: the tool
+reports the site's code and saves no request); `maker open` lists and funds it; `maker due` says the
+read is due once the valid claim is disclosed, and `maker read` reads it into the folder, printing none of it; every
+release is `maker release`, naming the head of the queue; the hold is `maker hold`; the fixed version is a folder of
+its own, requested and opened the same way, and `maker roll-forward` rolls the stake to it. Two steps are new to the
+round: **the maker disputes the late claim's verdict** (`maker dispute`, inside its dispute window: the statement pinned
+through the site and held to its CID, the fee paid once; the keeper drives the dispute panel's round, on the dispute
+archive, the claim and the findings its own round carried, with only the dispute panel's jurors asked; the panel holds
+the HIGH, the keeper's second finalize records it, and the claim settles from that verdict, with the maker out the fee and gas less what the round did not
+spend, to the wei), and, once the old listing rolled forward with nothing left on it, `maker due` says **close it**:
+`maker close` returns its escrow, `maker withdraw` takes what the contract holds for the wallet, and `maker due` then
+says nothing is due. The harness's local IPFS answers every pin with a CIDv0, and the site takes a statement only under
+its raw CIDv1, so the round puts `e2e/src/statementIpfs.js` in front of it: a dispute statement's pin is passed on, and when
+the harness holds its bytes under the CID it answers, the answer names, and the proxy serves, the statement's raw CID;
+every other request and answer is the harness's.
 
 
 | Piece | Here |
@@ -2785,7 +2806,7 @@ or owed.
 | External Adapter, code runner, forge | Real, from the pin, under `runc`, dev trust with one explicit key |
 | AI Node | Real under `next dev`; **its LLM provider is the mock**, scripted per model, every call logged |
 | Registry | Real `registry:2`, local: A6a's, plus a sidecar over its storage for this machine's reads |
-| IPFS | **A stand-in**: A6a's local IPFS, real CIDv0s |
+| IPFS | **A stand-in**: A6a's local IPFS, real CIDv0s; a dispute statement under its raw CIDv1, through `e2e/src/statementIpfs.js` |
 | Builder, baseline scan, server, indexer, keeper, tool | Real, as a deployment starts them, with a per-run dev builder key |
 | Client | The production build; Chromium reads the record and the feed, and, while the listing is on hold, its own page. Its wallet flows are its own Playwright tests |
 | Maker | A plain wallet: signs the request, `list`, `fund`, `release`, `hold`, `rollForward` |

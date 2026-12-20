@@ -557,6 +557,8 @@ the command of each step it takes now; it reads only, and needs no wallet key. `
 and pay the wallet what the contract holds for it (M17). For a claim on it, `maker read` reads a
 disclosed proof into the listing folder and prints none of it (M10), and `maker flag`,
 `maker release` and `maker dispute` send the maker's three claim calls (M11, M12 and M14).
+`verdikta-attest maker due ./listings` says, for each listing folder in ./listings, what is due
+and until when, with the command for each (M9); it ends with exit 6 when something is.
 Without --yes, `maker request` prints what it would sign and send and stops (exit 3), and so does
 each maker command that sends, with what it costs: `maker open` with the fee read live, the escrow
 and the total. A build that is not over, or a block that is not final yet, ends it with exit 4:
@@ -573,6 +575,7 @@ Exit codes:
   4  still pending (TX_PENDING, WALLET_BUSY, WALLET_NOT_FINAL, or status --wait out of time): run the same command again
   5  status --wait: your claim's round ended with no verdict, finalized or not yet: read what it
      printed and section 3, step 6, before you re-trigger
+  6  maker due: something is due for the maker: read what it printed
 
 A stopped run, at any point, can be run again: it goes on from what it saved and sends the saved
 transaction again rather than a new one, so it never pays twice. The tool refuses any chain but
@@ -828,7 +831,7 @@ listing, reads its scan and checks the arguments of `list` (M5 to M7), `maker op
 `maker renew` and `maker top-up` keep the listing paid and funded (M16), `maker close` and
 `maker withdraw` end it (M17), `maker status` says where it stands, and for a claim, `maker read`
 reads a disclosed proof (M10), and `maker flag`, `maker release` and `maker dispute` answer it
-(M11, M12 and M14). Every other step here is a request to this site's API or a call of the
+(M11, M12 and M14). `maker due` says what is due on each listing, and until when (M9). Every other step here is a request to this site's API or a call of the
 contract, sent with your own code (section 11).
 Each step ends with a line "Tool:" that says so; a step that gets a command will name it there.
 
@@ -883,7 +886,8 @@ listing come after them, each with what starts it. Every time is the chain's.
 
 What to read, and how often. GET /api/feed/events (section 2) gives the contract's events that
 name a listing or a claim, and no other, in chain order: keep the last page's `next`, ask again
-with `?after=`, and act on the events whose `listingId` is yours (M9). The site allows one
+with `?after=`, and act on the events whose `listingId` is yours (M9): or ask for them alone, with
+`listing=<listingId>`, or `maker=<your address>` for every listing of yours. The site allows one
 client address 5 requests a second under /api (a burst of 30), of which 12 a minute may be POST
 requests (a burst of 12), and of those 2 a minute POST /api/listings (a burst of 2); past that
 it answers Too Many Requests, and you wait. One read of the events every few minutes is far
@@ -1127,7 +1131,9 @@ M9. Learn of a commit or a disclosure. In GET /api/feed/events, by `name`, with 
     Disputed, Settled, Expired, RoundFailed. Revealable is never stored: once a claim's fix
     window has ended `getClaim(claimId)` still reads Committed, and only the view
     `claimState(claimId)`, which answers in the same numbers, says Revealable.
-    Tool: none yet.
+    Tool: `verdikta-attest maker due <listing-dir>`, on a listing folder or a folder of them: each
+    listing's open claims, read from the chain's queue, with what each allows, until when, and
+    the command for it. Exit 6 when something is due; --wait looks again until it is.
 M10. Read a disclosed proof. `getClaim(claimId)` has `ciphertextCid`, `ciphertextSha256` and
     `archiveHash`: where the hunter's archive, encrypted to your disclosure key, is pinned, the
     sha256 of that file, and the sha256 of the archive inside it. Until the hunter reveals it,

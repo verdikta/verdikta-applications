@@ -10,6 +10,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isAddress } from 'ethers';
 import { disclosureRecipientOf } from '@verdikta/stake-attestation-shared/disclosure-key';
 import { DEFAULT_LISTING_CLASS, LISTING_CLASSES, listingOracleOf } from '@verdikta/stake-attestation-shared/class-presets';
 import { listMismatches } from '@verdikta/stake-attestation-shared/list-mismatches';
@@ -201,7 +202,10 @@ export const requestDigest = (body) => crypto.createHash('sha256').update(JSON.s
 
 /** The folder's state, held to this chain, contract and wallet: a folder of another's is refused. */
 export function loadListingState(ctx, ws, maker) {
-  const state = ws.loadState() ?? { version: 1, chainId: String(ctx.chainId()), contract: ctx.contract, maker, request: null };
+  const saved = ws.loadState();
+  // the wallet a saved state names is an address in its one form, for every verb: anything else is no state of this tool's
+  if (saved && (typeof saved.maker !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(saved.maker) || !isAddress(saved.maker))) throw fail('STATE_INVALID');
+  const state = saved ?? { version: 1, chainId: String(ctx.chainId()), contract: ctx.contract, maker, request: null };
   if (state.chainId !== String(ctx.chainId()) || String(state.contract).toLowerCase() !== ctx.contract.toLowerCase() || String(state.maker).toLowerCase() !== maker.toLowerCase()) throw fail('STATE_MISMATCH');
   return state;
 }

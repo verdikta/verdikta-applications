@@ -1989,8 +1989,8 @@ ended with no verdict.
 
 A maker lists a version on the site's pages. Its first steps also have verbs of the same tool, so that an agent can do
 them: making the disclosure key and requesting the listing (node P50, issue #255), sending `list()` and the opening
-`fund()` (node P57, issue #258), keeping the listing paid, funded and ended (node P51, issue #263), and answering the
-claims on it (node P52, issue #265). The listing page sends those two only for a request it made itself, so a listing
+`fund()` (node P57, issue #258), keeping the listing paid, funded and ended (node P51, issue #263), answering the claims
+on it (node P52, issue #265), and saying what is due on it (node P53, issue #267). The listing page sends those two only for a request it made itself, so a listing
 requested with the tool is opened with `maker open`. `maker` is one command word
 with verbs under it; the library's `createMaker` (`src/maker/index.js`) is what the CLI wraps. `request` needs the
 wallet, `VERDIKTA_CONTRACT` and the RPC, as a hunter's verbs do, and takes the site's address (`--site` or
@@ -2016,6 +2016,7 @@ verdikta-attest maker read ./listing --claim <id> --gateway <url>             # 
 verdikta-attest maker flag ./listing --claim <id> --yes # a disclosure the folder's read found bad
 verdikta-attest maker release ./listing --claim <id> --expect-head <id> --yes # ends the claim's fix window now
 verdikta-attest maker dispute ./listing --claim <id> --statement s.txt --max-fee-wei <fee> --yes   # pin, then one fee
+verdikta-attest maker due ./listings                    # what is due on each listing folder in ./listings; exit 6 if anything
 ```
 
 **The listing folder.** The maker writes the draft in it: `code_review.json` (what the listing API takes as `spec`) and,
@@ -2225,6 +2226,28 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
     about to be signed, it pins the statement (UTF-8, not blank, at most 4,096 bytes; `STATEMENT_INVALID`) through
     the site, with a sign-in the tool builds itself, and holds the answer to the statement's own raw CID
     (`PIN_MISMATCH`). A pin of the same bytes is kept in the folder and used again.
+
+- **`maker due`** (node P53, issue #267; `src/maker/due.js`) says what is due and until when, for a listing folder or
+  for each listing folder in a folder (links not followed). It reads each folder's listing, and the open claims of its
+  queue from the chain (`headClaim`, then each claim's `nextInOrder`): never the site's list. Each thing due comes with
+  its deadline and its command:
+  - the listing's: `open` while it is Listed (or `request` while its request is being built); `renew` from three days
+    before its paid period ends (`RENEW_NOTICE_S`), and after; `top-up` for a Depleted listing or an amount owed,
+    with the amount that reopens it and the folder's next `--nth`; `close` for a Rolled listing with no claim from
+    before the roll left and nothing owed;
+  - each claim's: `read` for a disclosure the folder has not read, until its fix window ends; `flag` when that read
+    found it bad or unavailable, until the grace ends; `decide` (release, or hold and fix) when it matched, until the
+    fix window ends; `dispute` for a valid verdict, until its dispute deadline; and what the claim waits for
+    otherwise;
+  - each wallet's `withdraw`, once.
+
+  It reads only, at the newest block, needs no wallet key and never reads a folder's disclosure key file. A folder
+  that cannot be read is said by its code, and the others are read all the same. Exit 6 when something is due, 0
+  when nothing is, 1 when a folder could not be read and nothing is due; `--wait` looks again until something is due,
+  for up to 30 minutes.
+- **The events feed** takes `listing=<id>` and `maker=<address>` (node P53): GET /api/feed/events then answers the
+  events of that listing, or of every listing that maker's `Listed` events name, paged with `after` as before; a
+  malformed value is 400 (`BAD_LISTING`, `BAD_MAKER`).
 
 Not among these verbs: a dispute's deferred refund (`recoverLeftoverEth`), a contract listing's signature, a
 wallet that is not a key file, a contract wallet's sign-in. The tests run them on the in-process chain against a stand-in for the listing API

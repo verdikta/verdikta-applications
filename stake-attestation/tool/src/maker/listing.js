@@ -9,6 +9,7 @@
 // that one was closed, never becomes the folder's: a folder holds one listing. A verb then reads that listing at the
 // block it decides on, and holds it to the folder's arguments there too: an id a replaced block gave another listing
 // is refused, never acted on.
+
 import { LISTING_STATES } from '../abi.js';
 import { fail } from '../errors.js';
 import { openLedger } from '../sendOnce.js';
@@ -45,7 +46,8 @@ export function folderTerms(ctx, list, maker) {
 export function folderState(ctx, ws, maker = null) {
   const saved = ws.readOptional('state.json') === null ? null : ws.loadState();
   if (!saved) throw fail('LISTING_NOT_READY');
-  return loadListingState(ctx, ws, maker ?? String(saved.maker));
+  // the wallet it names is an address in its one form, or loadListingState refuses it (STATE_INVALID)
+  return loadListingState(ctx, ws, maker ?? saved.maker);
 }
 
 /**

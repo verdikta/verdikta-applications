@@ -19,6 +19,7 @@ import { REQUEST_WAIT_MAX_MS } from './maker/request.js';
 import { siteUrl } from './maker/site.js';
 import { UPKEEP_WAIT_MAX_MS } from './maker/upkeep.js';
 import { readStatement } from './maker/claims.js';
+import { DUE_WAIT_MAX_MS } from './maker/due.js';
 import { forecastFooter, LATE_CLAIM_NOTE } from './notices.js';
 import { oneLine, plainText, quotedLines, scrubber } from './secrets.js';
 import { settlementLines } from './settlement.js';
@@ -62,6 +63,7 @@ export const MAKER_VERBS = Object.freeze({
   flag: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--claim'] },
   release: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--claim', '--expect-head'] },
   dispute: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--site', '--claim', '--statement', '--max-fee-wei'] },
+  due: { flags: ['--wait'], values: ['--max-wait-ms'] },
 });
 
 /** The maker's claim verbs of node P52 that send (src/maker/claims.js): each ends still pending (exit 4) until it is final. */
@@ -396,6 +398,32 @@ function printMakerStatus(out, r) {
   if (n.withdraw) out(`Withdraw: maker withdraw ${dir} --yes.`);
 }
 
+/** What is due, listing by listing, with each deadline and command. */
+function printDue(out, r) {
+  const at = (s) => (s === null ? 'no deadline' : `until ${when(s)}`);
+  const items = (list, indent) => {
+    for (const x of list) {
+      out(`${indent}due: ${x.action}, ${at(x.until)}: ${x.why}`);
+      out(`${indent}     ${x.command}`);
+    }
+  };
+  for (const f of r.folders) {
+    if (f.error) {
+      out(`${f.listingDir}: could not be read (${f.error}).`);
+      continue;
+    }
+    out(`${f.listingDir}: ${f.listingId === null ? 'no listing yet' : `listing ${f.listingId}, ${f.state}${f.heldAt && f.heldAt !== 0n ? ', on hold' : ''}`}.`);
+    items(f.due, '  ');
+    for (const c of f.claims) {
+      out(`  claim ${c.claimId}: ${c.state}${c.outcome ? ` ${c.outcome}` : ''}${c.late ? ', a late claim' : ''}.`);
+      items(c.due, '    ');
+      if (c.waitingFor) out(`    waits for ${c.waitingFor}.`);
+    }
+  }
+  for (const w of r.wallets) items(w.due, `${w.maker}: `);
+  out(r.due === 0 ? `Nothing is due (the chain's time is ${when(r.checkedAt)}).` : `${r.due} thing${r.due === 1 ? ' is' : 's are'} due${r.next !== null ? `; the earliest deadline is ${when(r.next)}` : ''}.`);
+}
+
 /** What a read found, and where its files are: never a byte of the proof itself. */
 function printRead(out, r) {
   const head = `Claim ${r.claimId} on listing ${r.listingId}`;
@@ -594,6 +622,18 @@ async function dispatch(verb, args, io, env, write) {
         if (!/^[1-9][0-9]{0,19}$/.test(given['--claim'])) throw usageError('--claim is a claim id');
         return BigInt(given['--claim']);
       };
+      if (sub === 'due') {
+        // it reads only: no wallet key; each folder names its wallet. Exit 6: something is due; 1: a folder could not
+        // be read and nothing is due; 0: nothing is due
+        const wait = given['--wait'] === true;
+        const started = Date.now();
+        const limit = Math.min(DUE_WAIT_MAX_MS, given['--max-wait-ms'] === undefined ? DUE_WAIT_MAX_MS : Number(given['--max-wait-ms']));
+        const r = await createMaker({ ...shared, ...(await chainOptions(wait ? limit : undefined)) }).due({ dir: listingDir, wait, maxWaitMs: Math.max(0, limit - (Date.now() - started)) });
+        if (json) write(io.stdout, asJson(r));
+        else printDue(out, r);
+        if (r.due > 0) return 6;
+        return r.errors > 0 ? 1 : 0;
+      }
       if (sub === 'read') {
         // it reads only: no wallet key, since the folder names its wallet; the proof's bytes are never printed
         const claimId = claimOf();

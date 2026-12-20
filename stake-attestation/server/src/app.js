@@ -72,7 +72,8 @@ const consoleLogger = {
  * and, with a deployment configured (node P4b1; src/site/), everything at the indexed block:
  *
  *   GET  /api/feed                     the listings that take commits (design §15)
- *   GET  /api/feed/events?after=&limit=  the contract's events of listings and claims (§13.4)
+ *   GET  /api/feed/events?after=&limit=&listing=&maker=  the contract's events of listings and claims (§13.4), of one
+ *                                      listing or of one maker's listings when asked (node P53)
  *   GET  /api/records/:hash            recordByHash for an artifact hash, its labels, its history
  *   GET  /api/records/:hash/badge.svg  the hash's badge (§4.1)
  *   GET  /api/status                   the indexer's cursor, the keeper's state, refused listing attempts
@@ -242,7 +243,10 @@ export function createApp({ config = loadConfig(process.env), builder, scanner, 
   app.get('/api/feed/events', chainRoute(async (req, res) => {
     const limit = req.query.limit === undefined ? undefined : Number(req.query.limit);
     const after = typeof req.query.after === 'string' ? req.query.after : null;
-    return res.json(site.events({ after, limit }));
+    // a filter given is passed on as it came, a repeated or a structured one too: the site refuses any but one value
+    const listing = req.query.listing === undefined ? null : req.query.listing;
+    const maker = req.query.maker === undefined ? null : req.query.maker;
+    return res.json(site.events({ after, limit, listing, maker }));
   }));
 
   app.get('/api/records/:hash', chainRoute(async (req, res) => {

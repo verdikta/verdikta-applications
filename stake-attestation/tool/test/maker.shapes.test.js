@@ -89,7 +89,7 @@ test('the stand-in site answers what the server answers: its routes, the fields 
 });
 
 test('maker is one command word: its row in the table is its verbs\' flags together, and the help shows each verb with its own', () => {
-  assert.deepEqual(Object.keys(MAKER_VERBS), ['keygen', 'request', 'open', 'status', 'renew', 'top-up', 'hold', 'roll-forward', 'close', 'withdraw', 'read', 'flag', 'release', 'dispute']);
+  assert.deepEqual(Object.keys(MAKER_VERBS), ['keygen', 'request', 'open', 'status', 'renew', 'top-up', 'hold', 'roll-forward', 'close', 'withdraw', 'read', 'flag', 'release', 'dispute', 'due']);
   assert.deepEqual([...USAGE.matchAll(/^ +maker ([a-z-]+) <listing-dir>/gm)].map((m) => m[1]), Object.keys(MAKER_VERBS), 'the help names no verb the tool does not have');
   for (const kind of ['flags', 'values']) {
     assert.deepEqual([...new Set(Object.values(MAKER_VERBS).flatMap((row) => row[kind]))], TAKES.maker[kind], kind);
@@ -124,6 +124,7 @@ test('the README\'s tool section describes the maker\'s verbs and the listing fo
   const start = readme.indexOf('\n## The hunter tool\n');
   const section = readme.slice(start, readme.indexOf('\n## ', start + 1));
   for (const line of ['verdikta-attest maker keygen ./listing', 'verdikta-attest maker request ./listing --yes --wait', 'verdikta-attest maker open ./listing --yes', 'verdikta-attest maker status ./listing', 'verdikta-attest maker renew ./listing --expect-paid-until <fundedUntil> --yes', 'verdikta-attest maker top-up ./listing --amount-wei <wei> --nth <n> --yes', 'verdikta-attest maker hold ./listing --yes', 'verdikta-attest maker roll-forward ./listing --successor ./fixed --yes', 'verdikta-attest maker close ./listing --yes', 'verdikta-attest maker withdraw ./listing --yes', 'verdikta-attest maker read ./listing --claim <id> --gateway <url>', 'verdikta-attest maker flag ./listing --claim <id> --yes', 'verdikta-attest maker release ./listing --claim <id> --expect-head <id> --yes', 'verdikta-attest maker dispute ./listing --claim <id> --statement s.txt --max-fee-wei <fee> --yes']) assert.ok(section.includes(line), line);
+  assert.ok(section.includes('verdikta-attest maker due ./listings'), 'maker due');
   for (const said of ['CLAIM_NOT_ON_LISTING', 'WRONG_KEY', 'FLAG_NOT_FOUND_BAD', 'KEEPER_NOT_DRIVING', 'PIN_MISMATCH', 'dispute:<claimId>', 'claim-<id>-read.json']) assert.ok(section.replace(/\s+/g, ' ').includes(said), said);
   for (const said of ['renew:<listingId>:<fundedUntil>', 'top-up:<listingId>:<n>', 'TERMS_CHANGED', 'WALLET_BUSY', 'BAD_SUCCESSOR', 'NOT_LISTED']) assert.ok(section.replace(/\s+/g, ' ').includes(said), said);
   for (const said of ['payments.json', 'WALLET_NOT_FINAL', 'FINALIZED_UNAVAILABLE', 'LIST_MISMATCH', 'finalized block']) assert.ok(section.replace(/\s+/g, ' ').includes(said), said);

@@ -12,7 +12,7 @@ Hunters claim with the command-line tool verdikta-attest, not in the browser: th
 
 - [Listings that take claims](https://verifiers.verdikta.org/api/feed): each listing's repository and commit, scope, awards, bond, windows, archives, the maker's disclosure key in its two encodings, and the other listings of the same repository.
 - [Status](https://verifiers.verdikta.org/api/status): the chain id and the contract address.
-- [Events](https://verifiers.verdikta.org/api/feed/events): the contract's listing and claim events, in chain order.
+- [Events](https://verifiers.verdikta.org/api/feed/events): the contract's listing and claim events, in chain order; `listing=<id>` or `maker=<address>` asks for one listing's, or one maker's listings'.
 
 ## API for a maker (JSON; the guide's Part 2 says what each takes)
 

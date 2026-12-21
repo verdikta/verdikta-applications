@@ -899,8 +899,12 @@ revoked alone. Each server lists and cancels only runs of its own file under its
 `client` rewrites exactly two strings in the built copies, and nothing else: `https://verifiers.verdikta.org` becomes
 `https://test.verifiers.verdikta.org`, and `git clone --branch main https://github.com/verdikta/verdikta-applications.git`
 clones `--branch beacon`. It stops when either string is missing before the rewrite or left after it, so a change to
-the documents' wording stops the install instead of passing silently. Their other mentions of `main` (the tool's
-branch in prose, the links to the README and the contracts) are left as they are.
+the documents' wording stops the install instead of passing silently. Those two strings are all the documents say
+of either: the clone line is the one place that names this repository's branch (the prose points at that line, and
+every file of the repository is named by its path in the clone, never by a link to a branch), and the site's origin
+is in every address of the site, the maker's `VERDIKTA_SITE_URL` line among them. So the rewritten copies agree with
+themselves: `client/test/agentDocs.test.js` makes the same two replacements and holds the result to the rules it
+holds the documents to.
 
 **The install**, from a checkout of this branch, each step as root on the host and each one checked before the next.
 The contract first, on the machine with the deployer's key, as launch step 1 (with the v2 aggregator), then
@@ -2609,9 +2613,11 @@ goes in a URL.
   environment variable, exit code, API route, contract function or constant, file, `@verdikta/common` version in a
   link or host they name stops matching the code (the CLI's own lists, the tool's exit table, `server/src`'s routes,
   the tool's merged ABI, the Solidity source, common's installed release). It names the branches they send an agent to
-  once each, both `main`: `TOOL_REF` for the tool and this repository's links, and `ARBITER_DOCS_REF` for the
-  code-runner link, a constant of its own and not the arbiter pin's branch (see "Moving the arbiter pin"). It fails a
-  document that names the integration branch anywhere.
+  once each, both `main`: `TOOL_REF` for the tool's clone line, the one place a document names this repository's
+  branch (a file of the repository is named by its path in that clone, and a link to one at a branch fails), and
+  `ARBITER_DOCS_REF` for the code-runner link, a constant of its own and not the arbiter pin's branch (see "Moving the
+  arbiter pin"). It fails a document that names the integration branch anywhere, and it holds the copies the test
+  site's install rewrites ("The test site") to the same rules.
   `client/test/agentDocsBuild.test.js` builds the client and reads both files in the build, and the build's
   `index.html`: its two links and description, the text left once `<head>`, `<noscript>` and tags are stripped, and
   each path it names in `client/public/`. CI's deploy job reads both files back through nginx with the kit's headers. So a change to what they name fails the client's tests until the

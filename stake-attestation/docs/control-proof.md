@@ -40,6 +40,12 @@ A listing counts when, in this order:
 | `ORACLE_NOT_SITE` | the listing's oracle settings on-chain are not the ones the site's listing flow writes (`listingOracle` for one of the listing classes): another class, fee ceiling, base cost or alpha, a larger price boost, a lower fee floor, or a jury no class has. The archive does not hold them, and they decide who judges every claim: a maker who chose a ceiling only its own arbiters post under, or a class only they serve, would judge its own claims and take its hunters' bonds. A higher floor and a smaller boost (scaling 1) favour nobody and are accepted. Listings made before a change of the site's `SA_ORACLE_*` settings stop counting |
 | the proof's reasons, below | the on-chain maker is not the one the repository names, or a contract has no signature |
 
+A listing that has just opened is not counted at first, and that is no refusal. Its reason reads
+`ARCHIVE_UNAVAILABLE` until the site has fetched its two archives, then `NOT_CHECKED_YET` until the site
+has finished checking it, the project's proof among what it checks. The site goes on by itself and tries
+again what failed, so a maker has nothing to send: the listing moves to `listings` once it counts
+(`client/public/agents.txt`, M8).
+
 A maker who runs the builder in their own CI builds the archives from the signed files with the same
 writer (`buildListingArchives`, `shared/src/zip.js`), or they are other bytes. The hunter tool reuses
 this: `@verdikta/stake-attestation-shared/builder-signature` exports `didBuilderSign` and `readSignedListing`, and `.../listing-warning` the warning every listing page

@@ -214,7 +214,7 @@ does not take it: nothing is read or sent.
 
 Environment:
   VERDIKTA_WALLET_KEY          The wallet key, instead of --key-file. Never pass a key as an argument.
-  VERDIKTA_SITE_URL            The site maker request asks, instead of --site (default https://verifiers.verdikta.org)
+  VERDIKTA_SITE_URL            The site maker request and maker dispute ask, instead of --site (default https://verifiers.verdikta.org)
   VERDIKTA_PIN_BACKEND         kubo, filebase or pinata
   VERDIKTA_PIN_URL             The pin target's base URL
   VERDIKTA_PIN_TOKEN           Its token (filebase, pinata)

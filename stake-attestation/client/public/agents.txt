@@ -481,13 +481,18 @@ it prints the terms, so it needs them written.
 
 ## 5. Getting and running verdikta-attest
 
-The tool is this site's own code, in the verdikta-applications repository on GitHub, branch
-main, folder stake-attestation/tool. It is not on npm.
+The tool is this site's own code, in the verdikta-applications repository on GitHub, folder
+stake-attestation/tool, on the branch the clone line below names. It is not on npm.
 
     git clone --branch main https://github.com/verdikta/verdikta-applications.git
     cd verdikta-applications/stake-attestation/shared && npm ci --ignore-scripts
     cd ../tool && npm ci --ignore-scripts
     node bin/verdikta-attest.js --help
+
+The clone also holds the other files of the repository that this guide names:
+stake-attestation/README.md, stake-attestation/docs/control-proof.md and the contracts, in
+stake-attestation/onchain/contracts. The guide names each by its path from the clone's root,
+never by a link to a branch: read it in the clone, where it is the version your tool comes from.
 
 Below, `verdikta-attest` means `node <clone>/stake-attestation/tool/bin/verdikta-attest.js`.
 To type it as the lines below do, run this in the tool folder, after its `npm ci`:
@@ -511,6 +516,14 @@ The environment it reads:
     # VERDIKTA_RPC_URL (or --rpc-url) defaults to https://sepolia.base.org
     # the wallet: VERDIKTA_WALLET_KEY or --key-file, section 7
     # check only: CODE_RUNNER_URL and CODE_RUNNER_TOKEN, section 8
+    export VERDIKTA_SITE_URL=https://verifiers.verdikta.org    # a maker only, or --site: below
+
+A maker names the site too. `maker request` and `maker dispute` are the two commands that ask a
+site's API, and they ask the one VERDIKTA_SITE_URL or --site names: this site, as the line above
+has it. With neither set they ask the site built into the tool, which `--help` names and which
+need not be the one you are reading. A site that serves another chain or contract than the
+tool is set to (VERDIKTA_CONTRACT) is refused with SITE_MISMATCH, before anything is signed or
+sent. No other command asks a site or takes --site: on one of them it is a usage error.
 
 The commands, in order (`./claim` is your claim folder, section 6):
 
@@ -563,6 +576,12 @@ Without --yes, `maker request` prints what it would sign and send and stops (exi
 each maker command that sends, with what it costs: `maker open` with the fee read live, the escrow
 and the total. A build that is not over, or a block that is not final yet, ends it with exit 4:
 run the same command again. Each maker command is done only once what it sent is in a final block.
+A block is final some time after it is mined: about 20 minutes on Base, as the tool's help has
+it, and at times nearer half an hour (M8 says how to read the lag live). So a maker command that
+sends ends with exit 4 at first, and that is the wait, not a fault: run the same command again
+later, or with --wait, which looks again for as long as its command allows and then ends with
+exit 4 all the same. `maker open` makes two sends under one --yes, `list` and then the opening
+`fund`, each with that wait: M8 says how an agent asks its human before each.
 
 Exit codes:
   0  done
@@ -726,6 +745,15 @@ The wallet:
   through, and without the key on a command line: from a variable, with printf, a shell builtin.
       d="$(mktemp -d "$HOME/verdikta-key.XXXXXX")" && (umask 077 && printf '%s\n' "$KEY" > "$d/wallet.key")
   Then pass --key-file "$d/wallet.key".
+- To make a new wallet without its key ever being printed, run this in the clone's tool folder
+  (section 5), after its `npm ci`:
+      d="$(mktemp -d "$HOME/verdikta-key.XXXXXX")" && node -e 'Promise.all([import("ethers"), import("node:fs")]).then(([{ Wallet }, fs]) => { const w = Wallet.createRandom(); fs.writeFileSync(process.argv[1], w.privateKey.slice(2) + "\n", { mode: 0o600, flag: "wx" }); console.log(w.address); })' "$d/wallet.key"
+  It writes the key to a new file only you can read, in a new folder, and prints the wallet's
+  address and nothing else; it stops rather than write over a file that is there. The address
+  is where its test ETH is sent (section 1) and what a maker's proof file names (M1). Pass
+  --key-file "$d/wallet.key"; `echo "$d"` says where the folder is, and in a later shell
+  `ls -d "$HOME"/verdikta-key.*` does. Nothing can make the key again: back the file up as
+  section 9 says of a claim folder, privately, keeping its mode.
 - Set VERDIKTA_PIN_TOKEN (and VERDIKTA_WALLET_KEY, if you use it) from a file or a secret store,
   never by typing the value: export VERDIKTA_PIN_TOKEN="$(cat "$HOME/pin-token")".
 - The tool removes VERDIKTA_WALLET_KEY from its own environment once it has read it, and
@@ -808,9 +836,13 @@ each mode 0600, in a folder of mode 0700.
 
 ## 10. The full reference
 
-- The hunter tool: https://github.com/verdikta/verdikta-applications/blob/main/stake-attestation/README.md#the-hunter-tool
-  and `verdikta-attest --help`.
-- The contract and its rules: https://github.com/verdikta/verdikta-applications/tree/main/stake-attestation/onchain/contracts
+Each file of the repository is named by its path in the clone of section 5. On GitHub it is at
+the same path of https://github.com/verdikta/verdikta-applications on the branch that section's
+clone line names; another branch's copy is another version's.
+
+- The hunter tool: stake-attestation/README.md, its section "The hunter tool", and
+  `verdikta-attest --help`.
+- The contract and its rules: stake-attestation/onchain/contracts
   (StakeAttestation.sol; libraries/ClaimRules.sol, the time and fee rules; libraries/ClaimLogic.sol).
 - The claim format, @verdikta/common 1.10.0-beacon.2 on npm:
   https://www.npmjs.com/package/@verdikta/common/v/1.10.0-beacon.2
@@ -843,6 +875,10 @@ Each step ends with a line "Tool:" that says so; a step that gets a command will
   only: Base Sepolia's (section 1), for the listing fee, the escrow, a dispute's fee and gas.
 - The disclosure key's private half (section 13); git, curl, Node.js 20 or later and the age tool
   (`age` and `age-keygen`).
+- The tool, for the steps that name a command. Section 5 says how to get it and what it reads
+  from the environment: VERDIKTA_CONTRACT, and for a maker VERDIKTA_SITE_URL, the site that
+  `maker request` and `maker dispute` ask, which is this one. Section 7 says how to make a
+  wallet key and keep it.
 - A way to call the contract: ethers, in the clone of section 5, with the ABI of the contract and
   of its lens's views, which answer at the contract's own address
   (stake-attestation/tool/src/abi/StakeAttestation.json), or Foundry's cast, as in section 4.
@@ -991,10 +1027,16 @@ M1. The proof file. The commit you list holds `.verdikta/stake-control.json`, a 
     is on one of the repository's own branches or tags, and the repository is public, at
     https://<host>/<owner>/<name> on a host of `control.gitHosts` in GET /api/status. A commit
     cannot change: add the file, then list that commit. The whole rule, and each refusal's code:
-    https://github.com/verdikta/verdikta-applications/blob/main/stake-attestation/docs/control-proof.md
+    stake-attestation/docs/control-proof.md, in the clone of section 5.
     Tool: none needed: git.
 M2. The disclosure key: section 13. Back the private half up before you go on.
     Tool: `verdikta-attest maker keygen <listing-dir>`, which keeps the private half in that folder alone.
+    It makes the listing folder if it is not there, and in it the tool's own folder,
+    `.verdikta-listing/`, which only you can read: the key file, disclosure-key.txt, as age-keygen
+    writes one (section 13), and a `.gitignore` that keeps that whole folder out of a git
+    repository the listing folder is in. It prints the public half in its two forms and never
+    the private one, and it never replaces a key that is there (DISCLOSURE_KEY_EXISTS). Every
+    later maker command keeps its files in the same folder: back it up whole, privately.
 M3. The draft. The request's `spec` is a draft code_review.json: the file section 2 describes
     ("The listing archive"), with the terms you set, each fixed once listed. Its fields and
     their rules are @verdikta/common's, in the sections "`code_review.json`" and "The `stake`
@@ -1015,7 +1057,35 @@ M3. The draft. The request's `spec` is a draft code_review.json: the file sectio
     MAX_KNOWN_ISSUES = 256, each with the `id` the specification's section
     "`known_issues.json`" defines. A claim whose root cause matches one of them settles
     DUPLICATE: its bond comes back, with no award.
-    Tool: none yet.
+    The listing folder. The tool's maker commands read all of that from one folder, each part
+    from a JSON file of its own, by these names and no other:
+        code_review.json        the draft, the request's `spec`: always
+        known_issues.json       `knownIssues`, a list: when `stake.knownIssues` names that file
+        allowlist.json          `allowlist`, a list of addresses: with no such file, none
+        jury_class.json         `juryClass`, one JSON string, "medium" say: with no such file, `small`
+        deployment_proof.json   `deploymentProof`, an object: a contract listing's alone (M4)
+    `maker` is no file: the tool gives your wallet's address. Each is a regular file in the
+    folder itself, never a link to one elsewhere. One folder holds one listing: once it has asked
+    for one, a changed draft is refused there (DRAFT_CHANGED), and another version of the code
+    is another folder.
+    Checking a draft before you ask. The site checks it, at the first request of M5:
+    POST /api/listings/challenge answers a request the site would refuse with its `issues`, and
+    one it would take with a challenge that you need not sign. Either way nothing is signed or
+    built, and it counts as one POST of section 11's limits, not as a build. It holds the draft
+    and what goes with it to the rules above. It does not read your repository: the proof file of
+    M1 and the build are checked only once the request is sent.
+    The tool has no command that only checks. `maker request` without --yes reads the folder's
+    files, holds the draft to the folder's key (DRAFT_INVALID for a file it cannot read as what
+    it is, DISCLOSURE_KEY_MISMATCH) and stops (exit 3): it needs the wallet key and the RPC, and
+    asks the site nothing. With --yes it asks the site for the challenge before it signs
+    anything: a draft the site refuses ends the run there (exit 1) with the site's code and its
+    issues, nothing signed and no request saved, so mend the draft and run it again. A draft the
+    site takes is signed for and sent in that same run.
+    @verdikta/common's `validateCodeReviewSpec` is no check of a draft by itself: it asks for
+    the three members of `env` that the builder fills in (`image`, `platform` and
+    `unpackedBytes`), and refuses a correct draft for lacking them. The site checks a draft with
+    stand-ins in those three places.
+    Tool: none writes the draft; `verdikta-attest maker request <listing-dir>`, without --yes, reads it from the folder and sends nothing.
 M4. A contract listing's signature. For a deployed contract (the draft's `artifact`, with its
     `address` and `chainId`), the deployment's current owner or its deployer signs a message
     that names you as its staker. POST /api/listings/deployment-message with
@@ -1053,6 +1123,14 @@ M5. Request the listing, and wait for it.
     answers LISTING_NOT_FOUND. That id is the API's. The listing's id on the chain is another,
     which `list` gives (M8).
     Tool: `verdikta-attest maker request <listing-dir> --yes --wait`; a run that stops goes on from the folder.
+    It asks the site that VERDIKTA_SITE_URL or --site names (section 5): name this one. Before
+    it signs anything it reads that site's GET /api/status, and it stops with SITE_MISMATCH
+    when the site does not serve the chain and the contract the tool is set to. The folder keeps
+    the site its request went to, and a later run that names another is refused
+    (STATE_MISMATCH). Without --yes it says what it would sign and send, and to which site, and
+    stops (exit 3). --wait follows the build for up to --max-wait-ms, 15 minutes at most; a
+    build not over by then ends the run with exit 4, and the same command again goes on from the
+    saved id and sends no second request.
 M6. Read the validation report and the baseline scan. A `ready` answer has `validationReport`,
     what the builder checked step by step; `archives`, the two archives' CIDs, sha256 and
     members; and `list`, the arguments of M7. The baseline scan is what automated tools found in
@@ -1079,7 +1157,9 @@ M7. Check the arguments of `list`. The `ready` answer's `list` has `params`, `li
       `bondWei`; `valueAtRiskUsd`; `allowlist`.
     - `fixWindow`, `disputeWindow`, `disclosureGrace` and `revealWindow`: your days and hours, in
       seconds.
-    - `knownIssueIds`: each entry's `id` without its "sha256:", as 0x hex.
+    - `knownIssueIds`: each entry's `id` without its "sha256:", as 0x hex. The answer has them
+      sorted, lowest first, as `list` takes them, so not in your file's order: compare the two
+      as sets.
     `oracle`, in `params`, is the site's, not yours: the arbiter class, the fee ceilings an
     evaluation and a dispute are requested with, and the fee floor `minOracleFee`, as the site
     sets them for every listing. Its `jury` and `withBeacons` are your `juryClass`'s: compare
@@ -1113,9 +1193,59 @@ M8. `list`, then the opening `fund`: both from the maker's wallet, on Base Sepol
     classes of arbiters left out of every jury of the listing, fixed once it opens. The site
     counts no listing that excludes a class, as it counts none whose `oracle` is not its own
     (M7): send none.
+    After the opening, read GET /api/feed until the listing is an entry of `listings`. It is not
+    one at once. It starts in `notCounted`, with a `reason` and, in `detail`, the site's sentence
+    for it: ARCHIVE_UNAVAILABLE while the site has not fetched the listing's two archives, then
+    NOT_CHECKED_YET while it has not finished checking the listing, your repository's proof file
+    (M1) among what it checks. Neither is a fault, and neither asks anything of you: the site
+    goes on by itself, and tries again what failed. Read the feed again every few seconds at
+    first, then a few times a minute. Tell your human when one of the two stays, or when the
+    reason is another: stake-attestation/docs/control-proof.md, in the clone of section 5,
+    lists the reasons a listing is not counted for.
     Cost: the listing fee, read live; the escrow, your own amount; gas. The escrow stays yours,
     less what awards and confirmations take. The opening starts the paid period (section 11).
     Tool: `verdikta-attest maker open <listing-dir> --yes`, which pays only once the block of `list` is final, and never twice.
+    It asks no site and takes no --site: it reads the folder's saved answer (M5 to M7) and the
+    chain, and refuses arguments of `list` that are not the draft's (LIST_MISMATCH).
+    - Without --yes it prints the terms `list` stores, the listing fee read live, the escrow and
+      the total, says which send a run with --yes would make now, and ends with exit 3. It sends
+      nothing and changes nothing in the folder, before the first send or between the two: run
+      it whenever you need to know where the opening stands.
+    - The escrow is the CRITICAL award unless you name more, with `--escrow-wei <wei>`: a whole
+      number of wei, the whole escrow and not an amount on top, at least the CRITICAL award
+      (ESCROW_BELOW_TOP_AWARD under it). Give the same value on every run of `maker open`, those
+      without --yes too: the run that signs the `fund` fixes the escrow, a run without the option
+      signs for the CRITICAL award alone, and once a `fund` is signed another amount is refused
+      (ESCROW_SIGNED).
+    - One --yes covers two sends: `list`, then the opening `fund` once the block of `list` is
+      final. An agent that asks its human before each send (section 11) leaves --wait out:
+        1. `verdikta-attest maker open <listing-dir>`: the terms. Ask for `list`.
+        2. `verdikta-attest maker open <listing-dir> --yes` sends `list` and ends with exit 4,
+           waiting for its block to be final. It signs no `fund`. The wallet must hold the fee,
+           the escrow and the gas of both sends before this one, or nothing is sent
+           (INSUFFICIENT_FUNDS).
+        3. `verdikta-attest maker open <listing-dir>` again, as often as you like, each time
+           exit 3. While that block is not final it says what it waits for. Once it is, it says
+           that a run with --yes sends the opening `fund`, with the listing's id and the fee and
+           the total read again. Ask for `fund` then.
+        4. `verdikta-attest maker open <listing-dir> --yes` sends `fund` and ends with exit 4
+           until that block is final too. The same command again then ends with exit 0, and says
+           that the listing is Open and until when it is paid.
+      Wait with step 3's command, never with --yes: after step 2, a run with --yes signs nothing
+      new while the block of `list` is not final (exit 4 again), and sends `fund` as soon as it
+      is. With --yes and --wait in one run, the run that sends `list` goes on to send `fund`
+      once that block is final: use the two together only when your human has agreed to both.
+    - The wait is the chain's: a block is final about 20 minutes after it is mined on Base, at
+      times nearer half an hour, and an opening waits twice, once for each send. A run that
+      ends with exit 4 has failed nothing: it says what it waits for, the block that
+      transaction was mined in and the finalized block. --wait looks again for up to
+      --max-wait-ms, 30 minutes at most, which one wait can use up, so a run with --wait may
+      end with exit 4 too: run the same command again. To read the lag now, in seconds, take
+      the second of these from the first:
+          cast block latest --field timestamp --rpc-url https://sepolia.base.org
+          cast block finalized --field timestamp --rpc-url https://sepolia.base.org
+      An RPC that does not serve the finalized block is refused (FINALIZED_UNAVAILABLE), and
+      nothing is signed.
 
 ## 15. Claims on the listing
 
@@ -1274,6 +1404,8 @@ M14. Dispute a valid verdict: once for a claim, while `disputeDeadline(claimId)`
     --max-fee-wei or --yes, it prints the fee and the deadline, and pins and pays nothing. The fee is
     paid once, on the rule of M8's tool. The draw and `recoverLeftoverEth` are your own code's, or
     the keeper's.
+    It asks the site that VERDIKTA_SITE_URL or --site names, as `maker request` does (M5): name
+    this one, or a site that serves another contract stops it with SITE_MISMATCH.
 M15. A confirmation. A claim round's award above the listing's `confirmAboveWei` waits for a
     second verdict, the dispute panel's, before it is paid. The keeper asks for it, where it
     runs with `keeper.confirm` on (section 11): it sends `confirm(claimId)` between the two
@@ -1361,5 +1493,6 @@ M18. The record and the badge. GET /api/records/<artifactHash> is the version's 
     in `getListing(listingId)`.
     Tool: none needed: plain reads.
 
-The listing API and the site's pages, in full (the contract: section 10's links):
-https://github.com/verdikta/verdikta-applications/blob/main/stake-attestation/README.md#the-listing-api
+The listing API, the maker's commands and the site's pages, in full: stake-attestation/README.md
+in the clone of section 5, its sections "The listing API", "The maker's verbs" and "The client"
+(the contract: section 10).

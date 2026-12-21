@@ -23,10 +23,19 @@
 //
 // The branches the documents send an agent to are named once each, below: TOOL_REF for the tool and the site's code,
 // ARBITER_DOCS_REF for the arbiters' code-runner. No document names the integration branch the build was made on.
+// A document names TOOL_REF in one place, the clone line of agents.txt: the prose points at that line, and a file of the
+// repository is named by its path in the clone, never by a link to a branch. So the copies the test site's install
+// rewrites (deploy/test-site.sh: the site's origin and that one line) agree with themselves, which a test below holds.
+//
+// Since the review of 2026-12-21 (a maker's agent that had only the guide listed a version on the test site, and
+// reported what it had to guess or read in the tool's help): the last tests of this file hold what the guide now says
+// of each of those to the tool's source, the server's and the contract's.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -40,7 +49,10 @@ const CLIENT = path.resolve(here, '..');
 const APP = path.resolve(CLIENT, '..');
 const read = (...parts) => fs.readFileSync(path.join(APP, ...parts), 'utf8');
 
-/** Where the documents send an agent for the tool: verdikta-applications' branch. Named here only. */
+/**
+ * Where the documents send an agent for the tool: verdikta-applications' branch. Named here, and in the documents on
+ * the clone line of agents.txt alone (refProblems).
+ */
 const TOOL_REF = 'main';
 /**
  * The verdikta-arbiter ref of the documents' code-runner link. Named here only, and not read from
@@ -219,6 +231,15 @@ const COMMON = path.join(CLIENT, 'node_modules', '@verdikta', 'common');
 const { codeReview } = createRequire(import.meta.url)('@verdikta/common');
 const pinnedCommon = () => pkg('client').dependencies['@verdikta/common'];
 
+/** The longest a --wait of the tool looks again, in minutes: a constant of its source, as `export const NAME = ...;`. */
+const waitMinutes = (file, constant) => Function(`return (${new RegExp(`export const ${constant} = ([^;]+);`).exec(toolSrc(file))[1]}) / 60000;`)();
+/** How long the tool's help gives a block to be final on Base, in minutes (tool/src/usage.js, maker open). */
+function finalAfterMinutes() {
+  const m = /waits until that block is final \(about (\d+) minutes on Base\)/.exec(toolSrc('usage.js'));
+  assert.ok(m, 'the help says how long maker open waits for a final block');
+  return Number(m[1]);
+}
+
 // -------------------------------------------------------------------------------------------------- tests
 
 test('both documents exist, are UTF-8 text, and the README says how they stay true', () => {
@@ -310,7 +331,7 @@ test('every verdikta-attest command they name is one of the CLI\'s, and each fla
 
 test('every --flag anywhere in them is the CLI\'s, or one of the few another command line owns', () => {
   const parsed = parsedFlags();
-  const FOREIGN = new Map([['--branch', /^\s*git clone /], ['--cached', /\bgit diff --cached\b/], ['--match-test', /\bforge test --match-test\b/], ['--ignore-scripts', /\bnpm ci\b/]]);
+  const FOREIGN = new Map([['--branch', /^\s*git clone /], ['--cached', /\bgit diff --cached\b/], ['--match-test', /\bforge test --match-test\b/], ['--ignore-scripts', /\bnpm ci\b/], ['--field', /^\s*cast block (?:latest|finalized) --field timestamp --rpc-url /]]);
   for (const [name, text] of docs()) {
     lines(text).forEach((line, i) => {
       for (const m of line.matchAll(/(?<![\w-])--[a-z][a-z-]*/g)) {
@@ -594,14 +615,21 @@ test('every contract constant they state is the Solidity source\'s value, and ev
       assert.ok(raw.has(s.name), `${name}: ${s.name} is no constant of the contract`);
       assert.equal(s.value, value(s.name), `${name}: ${s.name} = ${s.value}, but the contract says ${value(s.name)}`);
     }
-    // a duration anywhere else is a timing fact nothing checks, but for the watch's limit (tool/src/status.js)
-    const watchMinutes = Function(`return (${/export const WATCH_MAX_MS = ([^;]+);/.exec(toolSrc('status.js'))[1]}) / 60000;`)();
+    // a duration anywhere else is a timing fact nothing checks, but for the tool's own: the longest a --wait looks
+    // (status --wait's, tool/src/status.js; maker request's, of a build; a maker verb's that waits for a final block),
+    // each said of --wait, and how long a block takes to be final on Base, as the tool's help says it of maker open
+    const waits = new Set([['status.js', 'WATCH_MAX_MS'], ['maker/request.js', 'REQUEST_WAIT_MAX_MS'], ['maker/open.js', 'OPEN_WAIT_MAX_MS']].map(([file, constant]) => waitMinutes(file, constant)));
     for (const m of text.matchAll(/\b(\d+) (seconds?|minutes?|hours?|days?|weeks?)\b/g)) {
       const inStatement = stated.some((s) => m.index >= s.at && m.index <= s.end + 1);
       if (inStatement) continue;
-      assert.ok(/^minutes?$/.test(m[2]) && Number(m[1]) === watchMinutes, `${name}: "${m[0]}" is a time nothing here checks`);
       const sentence = text.slice(Math.max(0, m.index - 80), m.index);
-      assert.match(sentence, /--wait/, `${name}: "${m[0]}" is said of status --wait`);
+      if (/\babout $/.test(sentence)) {
+        assert.ok(/^minutes$/.test(m[2]) && Number(m[1]) === finalAfterMinutes(), `${name}: "about ${m[0]}" is not how long the tool's help gives a block to be final`);
+        assert.match(text.slice(Math.max(0, m.index - 80), m.index + 40).replace(/\s+/g, ' '), /\bfinal\b[^.]*\babout \d+ minutes (?:after it is mined )?on Base\b/, `${name}: "about ${m[0]}" is said of a block's being final on Base`);
+        continue;
+      }
+      assert.ok(/^minutes?$/.test(m[2]) && waits.has(Number(m[1])), `${name}: "${m[0]}" is a time nothing here checks`);
+      assert.match(sentence, /--wait/, `${name}: "${m[0]}" is said of a --wait`);
     }
   }
   assert.ok(statedConstants(agents()).some((s) => s.name === 'DISCLOSE_WINDOW'), 'agents.txt states the disclose window');
@@ -626,9 +654,11 @@ test('every file they name is one the arbiters, the listing flow or the tool nam
     }
   }
   const stateDir = /export const STATE_DIR = '([^']+)'/.exec(toolSrc('workspace.js'))[1];
-  const folders = [...agents().matchAll(/\.verdikta-[a-z]+(?=\/)/g)].map((m) => m[0]);
-  assert.ok(folders.length > 0);
-  for (const f of folders) assert.equal(f, stateDir, 'the claim\'s state folder is the tool\'s');
+  // the listing folder's own, which the maker's part alone names (tool/src/maker/folder.js)
+  const listingStateDir = /export const LISTING_STATE_DIR = '([^']+)'/.exec(toolSrc('maker/folder.js'))[1];
+  const folders = [...agents().matchAll(/\.verdikta-[a-z]+(?=\/)/g)].map((m) => ({ name: m[0], maker: inMakerPart('agents.txt', agents(), m.index) }));
+  assert.ok(folders.some((f) => f.name === stateDir) && folders.some((f) => f.name === listingStateDir));
+  for (const f of folders) assert.ok(f.name === stateDir || (f.maker && f.name === listingStateDir), `${f.name}/ is the claim's state folder, or in the maker's part the listing's`);
 });
 
 test('every @verdikta/common version in a link is the one this app pins, and each linked file is in that release', () => {
@@ -651,12 +681,19 @@ test('every @verdikta/common version in a link is the one this app pins, and eac
 
 const escaped = (ref) => ref.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
 
+/** The names "branch <name>" in the prose would name a branch by: the tool's, the one a rewrite gives, and the usual ones. */
+const branchNames = (toolRef) => [...new Set([TOOL_REF, toolRef, 'main', 'master', 'beacon'])];
+
 /**
- * Every place a document sends an agent to a branch, held to TOOL_REF and ARBITER_DOCS_REF: the GitHub links (to the
- * two public repositories only), the clone line and the prose of agents.txt, and any branch of the build's (claude/...)
- * named anywhere. An empty list is a document that sends an agent nowhere else.
+ * Every place a document sends an agent to a branch. The tool's branch, `toolRef`, is named in one place, the clone
+ * line of agents.txt, and nothing else names it: no link into this repository at a branch (a file of the repository is
+ * named by its path in the clone, where it is the version the tool comes from), and no "branch <name>" in the prose.
+ * So a copy whose clone line is rewritten to another branch (deploy/test-site.sh, for the test site) still names one
+ * branch, and its text, its command and its files agree. The arbiters' code-runner link is held to ARBITER_DOCS_REF,
+ * and any branch of the build's (claude/...) named anywhere is found. An empty list is a document that sends an agent
+ * nowhere else.
  */
-function refProblems(name, text) {
+function refProblems(name, text, toolRef = TOOL_REF) {
   const problems = [];
   for (const m of text.matchAll(/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?(?=[/\s)#]|$)(\/(?:tree|blob)\/([^\s)#]+))?/g)) {
     if (![APPS_REPO, ARBITER_REPO].includes(m[1])) {
@@ -664,19 +701,23 @@ function refProblems(name, text) {
       continue;
     }
     if (m[3] === undefined) continue;
-    const ref = m[1] === APPS_REPO ? TOOL_REF : ARBITER_DOCS_REF;
-    if (!m[3].startsWith(`${ref}/`)) problems.push(`${name}: ${m[1]} at ${m[3]}: the ref is ${ref}`);
+    if (m[1] === APPS_REPO) problems.push(`${name}: ${m[1]} at ${m[3]}: a file of this repository is named by its path in the clone, not by a link to a branch`);
+    else if (!m[3].startsWith(`${ARBITER_DOCS_REF}/`)) problems.push(`${name}: ${m[1]} at ${m[3]}: the ref is ${ARBITER_DOCS_REF}`);
   }
   for (const m of text.matchAll(/--branch (\S+)/g)) {
-    if (m[1] !== TOOL_REF) problems.push(`${name}: git clone --branch ${m[1]}: the ref is ${TOOL_REF}`);
+    if (m[1] !== toolRef) problems.push(`${name}: git clone --branch ${m[1]}: the ref is ${toolRef}`);
   }
   for (const m of text.matchAll(/(?<![\w-])claude\/[\w.-]*\w/g)) {
     problems.push(`${name}:${text.slice(0, m.index).split('\n').length}: names the branch ${m[0]}`);
   }
   if (/\bmoves? to main\b/i.test(text)) problems.push(`${name}: says the tool moves to main: it is there`);
+  for (const ref of branchNames(toolRef)) {
+    if (new RegExp(`(?<![\\w-])branch\\s+${escaped(ref)}\\b`).test(text)) problems.push(`${name}: the prose names the branch ${ref}: the clone line alone names it`);
+  }
   if (name === 'agents.txt') {
-    if (!text.includes(`git clone --branch ${TOOL_REF} https://github.com/${APPS_REPO}.git`)) problems.push(`agents.txt: no clone of the tool at ${TOOL_REF}`);
-    if (!new RegExp(`(?<![\\w-])branch\\s+${escaped(TOOL_REF)}\\b`).test(text)) problems.push(`agents.txt: the prose does not name the branch ${TOOL_REF}`);
+    if (!text.includes(`git clone --branch ${toolRef} https://github.com/${APPS_REPO}.git`)) problems.push(`agents.txt: no clone of the tool at ${toolRef}`);
+    if (text.split('--branch ').length - 1 !== 1) problems.push('agents.txt: one line names the tool\'s branch, the clone line');
+    if (!text.replace(/\s+/g, ' ').includes('on the branch the clone line below names')) problems.push('agents.txt: the prose says where the branch is named');
     if (!text.includes(`https://github.com/${ARBITER_REPO}/tree/${ARBITER_DOCS_REF}/code-runner`)) problems.push(`agents.txt: no code-runner link at ${ARBITER_DOCS_REF}`);
   }
   return problems;
@@ -702,18 +743,27 @@ test('every host they name is an allowed one; GitHub links go to the two public 
   assert.doesNotMatch(agents(), /verdikta-common\b/, 'never the private repository of @verdikta/common');
 });
 
-test('a document that still names the integration branch, in a link, the clone line or the prose, fails', () => {
+test('a document that names the integration branch anywhere, or the tool\'s branch anywhere but on the clone line, fails', () => {
   const from = INTEGRATION_BRANCH;
+  const link = (kind, ref, file) => `https://github.com/${APPS_REPO}/${kind}/${ref}/stake-attestation/${file}`;
   const cases = [
-    ['llms.txt', 'the tool README link', (t) => t.replace(`${APPS_REPO}/blob/${TOOL_REF}/`, `${APPS_REPO}/blob/${from}/`)],
-    ['agents.txt', 'the tool README link', (t) => t.replace(`${APPS_REPO}/blob/${TOOL_REF}/`, `${APPS_REPO}/blob/${from}/`)],
-    ['agents.txt', 'the contracts link', (t) => t.replace(`${APPS_REPO}/tree/${TOOL_REF}/`, `${APPS_REPO}/tree/${from}/`)],
+    ['llms.txt', 'a link to the tool README', (t) => t.replace('stake-attestation/README.md in that clone', link('blob', from, 'README.md'))],
+    ['agents.txt', 'a link to the tool README', (t) => t.replace('- The hunter tool: stake-attestation/README.md,', `- The hunter tool: ${link('blob', from, 'README.md')},`)],
+    ['agents.txt', 'a link to the contracts', (t) => t.replace('- The contract and its rules: stake-attestation/onchain/contracts', `- The contract and its rules: ${link('tree', from, 'onchain/contracts')}`)],
     ['agents.txt', 'the code-runner link', (t) => t.replace(`${ARBITER_REPO}/tree/${ARBITER_DOCS_REF}/`, `${ARBITER_REPO}/tree/${from}/`)],
     ['agents.txt', 'the clone line', (t) => t.replace(`--branch ${TOOL_REF} `, `--branch ${from} `)],
-    ['agents.txt', 'the prose naming the branch', (t) => t.replace(new RegExp(`(?<![\\w-])branch(\\s+)${escaped(TOOL_REF)}\\b`), `branch$1${from}`)],
+    ['agents.txt', 'the prose naming the branch', (t) => t.replace('on the branch the clone line below names', `on the branch ${from}`)],
     ['agents.txt', 'the branch in other prose', (t) => t.replace('It is not on npm.', `It is not on npm. Its source was ${from}.`)],
-    ['llms.txt', 'the branch in other prose', (t) => t.replace('in the README of the branch', `in the README of ${from}, the branch`)],
+    ['llms.txt', 'the branch in other prose', (t) => t.replace('which names its branch', `which names ${from}, its branch`)],
     ['agents.txt', 'the sentence that it moves to main', (t) => t.replace('It is not on npm.', 'It is not on npm. It moves to main once the site\'s build merges there.')],
+    // The tool's own branch, named anywhere but on the clone line: what the review of 2026-12-21 met on the test site,
+    // whose install rewrites that line alone. In the prose, in a link to a file, and a second clone line.
+    ['agents.txt', 'the tool\'s branch in the prose', (t) => t.replace('on the branch the clone line below names', `branch ${TOOL_REF}`)],
+    ['agents.txt', 'the tool\'s branch in a link to the proof file\'s rule', (t) => t.replace('    stake-attestation/docs/control-proof.md, in the clone of section 5.', `    ${link('blob', TOOL_REF, 'docs/control-proof.md')}`)],
+    ['agents.txt', 'the tool\'s branch in a link to the contracts', (t) => t.replace('- The contract and its rules: stake-attestation/onchain/contracts', `- The contract and its rules: ${link('tree', TOOL_REF, 'onchain/contracts')}`)],
+    ['agents.txt', 'the tool\'s branch in a link to the listing API', (t) => t.replace('in full: stake-attestation/README.md\nin the clone of section 5', `in full:\n${link('blob', TOOL_REF, 'README.md')}#the-listing-api`)],
+    ['llms.txt', 'the tool\'s branch in a link to the README', (t) => t.replace('stake-attestation/README.md in that clone', link('blob', TOOL_REF, 'README.md'))],
+    ['agents.txt', 'a second line that names a branch', (t) => t.replace('    cd ../tool && npm ci --ignore-scripts\n', `    cd ../tool && npm ci --ignore-scripts\n    git clone --branch ${TOOL_REF} https://github.com/${ARBITER_REPO}.git\n`)],
   ];
   const texts = new Map(docs());
   for (const [name, text] of texts) assert.deepEqual(refProblems(name, text), [], `${name} as it is`);
@@ -721,7 +771,7 @@ test('a document that still names the integration branch, in a link, the clone l
     const text = texts.get(name);
     const changed = change(text);
     assert.notEqual(changed, text, `${name}, ${where}: the change applies to the document`);
-    assert.notDeepEqual(refProblems(name, changed), [], `${name}, ${where}: a document naming ${from} there fails`);
+    assert.notDeepEqual(refProblems(name, changed), [], `${name}, ${where}: found`);
   }
 });
 
@@ -1516,7 +1566,9 @@ test('node P41: the command lines agents.txt had are as they were, node P43\'s a
   ]) assert.ok(text.includes(`\n${line}\n`), line.trim());
   const casts = lines(text).filter((l) => /^\s+cast /.test(l)).map((l) => l.trim());
   assert.deepEqual(casts.filter((l) => /heldAt/.test(l)), ['cast call "$VERDIKTA_CONTRACT" "heldAt(uint256)(uint64)" <listingId> --rpc-url https://sepolia.base.org']);
-  assert.equal(casts.length, 7, 'the six the guide had, and the hold\'s');
+  // review 2026-12-21: M8's two, the newest block's time and the finalized block's, whose difference is the wait
+  assert.deepEqual(casts.filter((l) => /^cast block /.test(l)), ['latest', 'finalized'].map((tag) => `cast block ${tag} --field timestamp --rpc-url https://sepolia.base.org`));
+  assert.equal(casts.length, 9, 'the six the guide had, the hold\'s, and the two that read how far behind the finalized block is');
   assert.equal(lines(text).filter((l) => /^ {4,}verdikta-attest /.test(l)).length, 10, 'and the tool\'s command lines are the ten it had');
 });
 
@@ -1585,6 +1637,8 @@ const [DRAFT, CHECK, KEY] = ['draft.js', 'check.js', 'disclosure.js'].map((f) =>
 // the check of list()'s arguments: the page's and the tool's, one rule in the shared package (node P50)
 const MISMATCHES = 'shared/src/listMismatches.js';
 const [PROOF, AGE, SPEC] = ['shared/src/controlProof.js', '@common/src/codeReview/disclosure.js', '@common/docs/CODE_REVIEW_SPECIFICATION.md'];
+// the tool's own, which the review's rows name (2026-12-21): its command line, and the maker's verbs
+const [CLI, TOOL_SITE, TOOL_REQUEST, OPEN, FOLDER] = ['cli.js', 'maker/site.js', 'maker/request.js', 'maker/open.js', 'maker/folder.js'].map((f) => `tool/src/${f}`);
 
 /** The server's codes Part 2 names, and the one of common's, each with the file that answers it. No other is named. */
 const MAKER_CODES = new Map([
@@ -1594,6 +1648,8 @@ const MAKER_CODES = new Map([
   ...['MAKER_BUILD_LIMIT', 'BUILD_BUDGET_EXHAUSTED'].map((c) => [c, 'server/src/listing/buildBudget.js']),
   ['CLAIM_NOT_DISPUTABLE', STATEMENT],
   ['REENCRYPTION_MISMATCH', '@common/src/codeReview/disclosure.js'],
+  // why the feed does not count a listing yet (M8, review 2026-12-21): the site's reasons, not a refusal of the maker's
+  ...['ARCHIVE_UNAVAILABLE', 'NOT_CHECKED_YET'].map((c) => [c, 'server/src/control/counting.js']),
 ]);
 
 /** Section `n` of a text, flattened, from its heading to the next; '' when the text has none. */
@@ -1616,8 +1672,21 @@ function makerSteps(text) {
   }));
 }
 
-/** Where a statement is made: a step ("M8") or a section ("12") of the text, flattened. */
-const said = (text, where) => (where.startsWith('M') ? makerSteps(text).get(Number(where.slice(1)))?.flat : sectionIn(text, Number(where))) ?? '';
+/**
+ * A step with what follows its "Tool:" line, to the next step or section, flattened: where a step says what its command
+ * does (review 2026-12-21). The step itself, to its Tool line, is makerSteps'.
+ */
+function stepWithTool(text, n) {
+  const part = makerPart(text);
+  const start = new RegExp(`^M${n}\\. `, 'm').exec(part);
+  if (!start) return '';
+  const rest = part.slice(start.index + 1);
+  const end = rest.search(/^(?:M\d+\. |## )/m);
+  return flatOf(part[start.index] + (end < 0 ? rest : rest.slice(0, end)));
+}
+
+/** Where a statement is made: a step ("M8"), a step with what follows its Tool line ("M8+") or a section ("12"), flattened. */
+const said = (text, where) => (where.endsWith('+') ? stepWithTool(text, Number(where.slice(1, -1))) : where.startsWith('M') ? makerSteps(text).get(Number(where.slice(1)))?.flat : sectionIn(text, Number(where))) ?? '';
 
 // What each criterion's test holds, by its tag: when (the windows and the keeper), signIn, key (the disclosure key and
 // a disclosed proof), api (the server's side of a step) and checks (what the site's page checks before a call).
@@ -1852,6 +1921,70 @@ const FACTS = {
     ['M10', 'Until the hunter reveals it, the proof is no one\'s to read but yours'],
     ['M15', 'It is not yours to count on'],
   ],
+  // The review of 2026-12-21: what a maker's agent with the guide alone had to guess, or read in the tool's help. Each
+  // row is what the guide now says of it, and the line of the tool, the server or the contract that makes it so. A
+  // place that ends in "+" is a step with what follows its Tool line, where the guide says what the step's command does.
+  review: [
+    // 1. the site a maker's commands ask
+    ['5', 'A maker names the site too. `maker request` and `maker dispute` are the two commands that ask a site\'s API, and they ask the one VERDIKTA_SITE_URL or --site names', CLI, 'const site = siteUrl(given[\'--site\'] ?? env.VERDIKTA_SITE_URL);', CLI, 'const site = sub === \'dispute\' ? siteUrl(given[\'--site\'] ?? env.VERDIKTA_SITE_URL) : undefined;'],
+    ['5', 'With neither set they ask the site built into the tool, which `--help` names and which need not be the one you are reading', TOOL_SITE, 'url = new URL(value ?? DEFAULT_SITE_URL);', 'tool/src/usage.js', 'VERDIKTA_SITE_URL The site maker request and maker dispute ask, instead of --site (default https://verifiers.verdikta.org)'],
+    ['5', 'A site that serves another chain or contract than the tool is set to (VERDIKTA_CONTRACT) is refused with SITE_MISMATCH, before anything is signed or sent', TOOL_SITE, 'if (chain === ctx.chainId() && contract !== null && contract.toLowerCase() === ctx.contract.toLowerCase()) return;', TOOL_SITE, 'throw fail(\'SITE_MISMATCH\',', TOOL_REQUEST, '// Every run that goes on from here signs or sends something: first, the site is this deployment\'s.'],
+    ['5', 'No other command asks a site or takes --site: on one of them it is a usage error', CLI, 'if (given[name] !== undefined && !Object.values(MAKER_VERBS[sub]).flat().includes(name)) throw usageError(`maker ${sub} takes no ${name}`);'],
+    ['11', 'Section 5 says how to get it and what it reads from the environment: VERDIKTA_CONTRACT, and for a maker VERDIKTA_SITE_URL, the site that `maker request` and `maker dispute` ask, which is this one', CLI, 'const site = siteUrl(given[\'--site\'] ?? env.VERDIKTA_SITE_URL);', 'tool/src/usage.js', '--contract <addr> The StakeAttestation address (or VERDIKTA_CONTRACT)'],
+    ['M5+', 'It asks the site that VERDIKTA_SITE_URL or --site names (section 5): name this one. Before it signs anything it reads that site\'s GET /api/status, and it stops with SITE_MISMATCH when the site does not serve the chain and the contract the tool is set to', TOOL_REQUEST, 'await call(\'status\', {}, (c, _name, o) => holdSiteToChain(c, o));', TOOL_SITE, 'const { status, json } = await siteCall(ctx, \'status\', { timeoutMs });'],
+    ['M5+', 'The folder keeps the site its request went to, and a later run that names another is refused (STATE_MISMATCH)', TOOL_REQUEST, 'if (req && req.site !== ctx.site) throw fail(\'STATE_MISMATCH\', `Its request was sent to ${req.site}.`);'],
+    ['M5+', 'Without --yes it says what it would sign and send, and to which site, and stops (exit 3)', TOOL_REQUEST, '`This asks ${ctx.site} to build and sign a listing of', TOOL_REQUEST, 'if (!acknowledge) { ctx.notice(stageNotice(ctx, req, body, key, unanswered)); throw fail(\'NEEDS_ACKNOWLEDGEMENT\'); }'],
+    ['M5+', '--wait follows the build for up to --max-wait-ms, 15 minutes at most; a build not over by then ends the run with exit 4, and the same command again goes on from the saved id and sends no second request', TOOL_REQUEST, 'export const REQUEST_WAIT_MAX_MS = 15 * 60 * 1000;', TOOL_REQUEST, 'if (!wait || ctx.now() + poll >= until) return result(last, { pending: true });', CLI, 'if (r.pending) return 4;'],
+    ['M8+', 'It asks no site and takes no --site: it reads the folder\'s saved answer (M5 to M7) and the chain, and refuses arguments of `list` that are not the draft\'s (LIST_MISMATCH)', CLI, 'open: { flags: [\'--yes\', \'--wait\'], values: [\'--max-wait-ms\', \'--escrow-wei\'] },', OPEN, 'const { list, listData, artifactHash, top, isOurs, listedIn } = readyFolder(ctx, ws, draft, maker).terms;', 'tool/src/maker/listing.js', 'if (differs.length) throw fail(\'LIST_MISMATCH\','],
+    ['M14+', 'It asks the site that VERDIKTA_SITE_URL or --site names, as `maker request` does (M5): name this one, or a site that serves another contract stops it with SITE_MISMATCH', 'tool/src/maker/claims.js', 'await holdSiteToChain(ctx);', CLI, 'dispute: { flags: [\'--yes\', \'--wait\'], values: [\'--max-wait-ms\', \'--site\', \'--claim\', \'--statement\', \'--max-fee-wei\'] },'],
+    // 4. a wallet made without its key printed (the line itself is run by a test below)
+    ['7', 'It writes the key to a new file only you can read, in a new folder, and prints the wallet\'s address and nothing else; it stops rather than write over a file that is there', CLI, '(st.mode & 0o077) !== 0) throw fail(\'WALLET_KEY_FILE\')'],
+    // the line the report adds: what maker keygen leaves in the folder
+    ['M2+', 'It makes the listing folder if it is not there, and in it the tool\'s own folder, `.verdikta-listing/`, which only you can read: the key file, disclosure-key.txt, as age-keygen writes one (section 13), and a `.gitignore` that keeps that whole folder out of a git repository the listing folder is in', FOLDER, 'fs.mkdirSync(listingDir, { recursive: true });', FOLDER, 'export const LISTING_STATE_DIR = \'.verdikta-listing\';', FOLDER, 'export const KEY_FILE = \'disclosure-key.txt\';', 'tool/src/workspace.js', 'fs.mkdirSync(dir, { mode: 0o700 });', 'tool/src/workspace.js', 'if (!fs.existsSync(pathOf(\'.gitignore\'))) writePrivate(\'.gitignore\', Buffer.from(\'*\\n\'));', 'tool/src/usage.js', '<listing-dir>/.verdikta-listing/disclosure-key.txt, in age-keygen\'s format; it is never printed'],
+    ['M2+', 'It prints the public half in its two forms and never the private one, and it never replaces a key that is there (DISCLOSURE_KEY_EXISTS)', FOLDER, 'if (ws.readOptional(KEY_FILE) !== null) throw there();', FOLDER, 'return { listingDir, keyFile: path.join(ws.dir, KEY_FILE), ...formsOf(keyBytes32(pair.recipient)) };'],
+    // 5. the listing folder's files
+    ['M3', 'The tool\'s maker commands read all of that from one folder, each part from a JSON file of its own, by these names and no other', FOLDER, 'export const DRAFT_FILES = Object.freeze({ spec: \'code_review.json\', knownIssues: \'known_issues.json\', allowlist: \'allowlist.json\', deploymentProof: \'deployment_proof.json\', juryClass: \'jury_class.json\' });'],
+    ['M3', 'allowlist.json `allowlist`, a list of addresses: with no such file, none', FOLDER, 'const allowlist = readJson(listingDir, DRAFT_FILES.allowlist, { refuse }) ?? [];', FOLDER, 'if (!Array.isArray(allowlist) || allowlist.some((a) => typeof a !== \'string\')) throw fail(\'DRAFT_INVALID\','],
+    ['M3', 'jury_class.json `juryClass`, one JSON string, "medium" say: with no such file, `small`', FOLDER, 'if (juryClass !== undefined && !LISTING_CLASSES.includes(juryClass)) throw fail(\'DRAFT_INVALID\',', TOOL_REQUEST, '`Jury class: ${body.juryClass ?? `${DEFAULT_LISTING_CLASS}, as the site gives a request that names none`}.`'],
+    ['M3', 'known_issues.json `knownIssues`, a list: when `stake.knownIssues` names that file', FOLDER, 'if (knownIssues !== undefined && !Array.isArray(knownIssues)) throw fail(\'DRAFT_INVALID\',', REQUEST, 'if (named && !given) issues.push({ code: \'KNOWN_ISSUES_MISSING\','],
+    ['M3', 'deployment_proof.json `deploymentProof`, an object: a contract listing\'s alone (M4)', FOLDER, 'if (deploymentProof !== undefined && !isObject(deploymentProof)) throw fail(\'DRAFT_INVALID\',', REQUEST, 'a repository listing has no deployment signature: its proof is the file at the commit'],
+    ['M3', '`maker` is no file: the tool gives your wallet\'s address', TOOL_REQUEST, 'const maker = await ctx.hunterAddress();', TOOL_REQUEST, 'const body = requestBody(draft, maker);'],
+    ['M3', 'Each is a regular file in the folder itself, never a link to one elsewhere', FOLDER, 'fd = fs.openSync(path.join(listingDir, name), fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);', FOLDER, 'if (!st.isFile() || st.size > DRAFT_MAX_BYTES) throw fail(\'DRAFT_INVALID\','],
+    ['M3', 'One folder holds one listing: once it has asked for one, a changed draft is refused there (DRAFT_CHANGED), and another version of the code is another folder', TOOL_REQUEST, 'if (req && req.digest !== digest) throw fail(\'DRAFT_CHANGED\');'],
+    // 6. checking a draft before the request
+    ['M3', 'POST /api/listings/challenge answers a request the site would refuse with its `issues`, and one it would take with a challenge that you need not sign', SERVICE, 'challenge(body) { const request = parse(body); return auth.challenge({ action: LIST_ACTION, resource: `list-request:${request.digest}`, address: request.maker }); },', SERVER, 'if (err instanceof RequestError) return res.status(400).json({ error: err.code, issues: err.issues });', WALLET_AUTH, 'They hold no state until they are answered:'],
+    ['M3', 'Either way nothing is signed or built, and it counts as one POST of section 11\'s limits, not as a build', 'deploy/nginx/verifiers.verdikta.org.conf', '"~*^POST /api/listings/?$" $binary_remote_addr;', SERVICE, '// Only once the wallet has signed: no one can use up another wallet\'s attempts.'],
+    ['M3', 'It does not read your repository: the proof file of M1 and the build are checked only once the request is sent', SERVICE, 'const TERMINAL = Object.freeze([\'ready\', \'refused\', \'error\']);', REQUEST, 'export function parseListingRequest(body, { gitHosts = DEFAULT_GIT_HOSTS } = {}) {'],
+    ['M3', 'The tool has no command that only checks. `maker request` without --yes reads the folder\'s files, holds the draft to the folder\'s key (DRAFT_INVALID for a file it cannot read as what it is, DISCLOSURE_KEY_MISMATCH) and stops (exit 3): it needs the wallet key and the RPC, and asks the site nothing', TOOL_REQUEST, 'const { ws, key, draft } = heldDraft(ctx, listingDir);', FOLDER, 'throw fail(\'DISCLOSURE_KEY_MISMATCH\',', TOOL_REQUEST, 'if (!acknowledge) { ctx.notice(stageNotice(ctx, req, body, key, unanswered)); throw fail(\'NEEDS_ACKNOWLEDGEMENT\'); }'],
+    ['M3', 'With --yes it asks the site for the challenge before it signs anything: a draft the site refuses ends the run there (exit 1) with the site\'s code and its issues, nothing signed and no request saved, so mend the draft and run it again. A draft the site takes is signed for and sent in that same run', TOOL_REQUEST, 'const asked = await call(\'challenge\', { body }); if (asked.status === 400) return invalid(asked, unanswered);', TOOL_REQUEST, 'if (uncertain) mark(); else forget();', CLI, 'return r.status === \'ready\' ? 0 : 1;'],
+    ['M3', '@verdikta/common\'s `validateCodeReviewSpec` is no check of a draft by itself: it asks for the three members of `env` that the builder fills in (`image`, `platform` and `unpackedBytes`), and refuses a correct draft for lacking them. The site checks a draft with stand-ins in those three places', REQUEST, 'env: { from: env.from, image: PLACEHOLDER_IMAGE, platform: codeReview.OCI_PLATFORM, unpackedBytes: 1 },', REQUEST, 'const v = codeReview.validateCodeReviewSpec(standIn);'],
+    // 7. the known issues' ids, sorted
+    ['M7', 'The answer has them sorted, lowest first, as `list` takes them, so not in your file\'s order: compare the two as sets', 'server/src/listing/listParams.js', 'knownIssueIds: (knownIssues ?? []).map((k) => knownIssueIdBytes32(k.id)).sort(),', SOL, 'require(ids[i] > prev, "bad knownIssueIds");', MISMATCHES, 'issues.map((k) => `0x${k.id.slice(\'sha256:\'.length)}`).sort()'],
+    // 8. an escrow above the CRITICAL award
+    ['M8+', 'The escrow is the CRITICAL award unless you name more, with `--escrow-wei <wei>`: a whole number of wei, the whole escrow and not an amount on top, at least the CRITICAL award (ESCROW_BELOW_TOP_AWARD under it)', OPEN, 'return first ? BigInt(first.what.escrowWei) : escrowWei ?? top;', OPEN, 'if (escrow < top) throw fail(\'ESCROW_BELOW_TOP_AWARD\',', OPEN, 'const value = w.fee + escrow;', CLI, 'if (given[\'--escrow-wei\'] !== undefined && !/^[1-9][0-9]{0,77}$/.test(given[\'--escrow-wei\'])) throw usageError(\'--escrow-wei is a whole number of wei above 0\');'],
+    ['M8+', 'Give the same value on every run of `maker open`, those without --yes too: the run that signs the `fund` fixes the escrow, a run without the option signs for the CRITICAL award alone, and once a `fund` is signed another amount is refused (ESCROW_SIGNED)', OPEN, 'const first = ledger.all().find((r) => r.key.startsWith(\'open:fund:\'));', OPEN, 'if (escrowWei !== null && escrowWei !== escrow) throw fail(\'ESCROW_SIGNED\','],
+    // 9. how long a final block takes
+    ['5', 'A block is final some time after it is mined: about 20 minutes on Base, as the tool\'s help has it, and at times nearer half an hour', 'tool/src/usage.js', 'waits until that block is final (about 20 minutes on Base)', 'tool/src/context.js', 'ctx.provider.send(\'eth_getBlockByNumber\', [\'finalized\', false])'],
+    ['5', 'So a maker command that sends ends with exit 4 at first, and that is the wait, not a fault: run the same command again later, or with --wait, which looks again for as long as its command allows and then ends with exit 4 all the same', CLI, 'return r.pending ? 4 : 0;', 'tool/src/errors.js', 'const EXIT = Object.freeze({ USAGE: 2, NOTHING_TO_SEND_AGAIN: 2, NEEDS_ACKNOWLEDGEMENT: 3, NEEDS_WAIVER: 3, TX_PENDING: 4, WALLET_BUSY: 4, WALLET_NOT_FINAL: 4 });'],
+    ['M8+', 'The wait is the chain\'s: a block is final about 20 minutes after it is mined on Base, at times nearer half an hour, and an opening waits twice, once for each send', OPEN, '/** The longest a run waits with --wait: a list() and a fund(), each to its final block, take about 40 minutes on Base. */', 'tool/src/usage.js', 'waits until that block is final (about 20 minutes on Base)'],
+    ['M8+', 'A run that ends with exit 4 has failed nothing: it says what it waits for, the block that transaction was mined in and the finalized block', CLI, 'out(`Waiting for ${r.waitingFor}${r.tx ? `, transaction ${r.tx}` : \'\'}${r.minedIn !== null ? `, mined in block ${r.minedIn}` : \'\'}, to be final (the finalized block is ${r.finalized}). Run the same command again: it goes on from the folder, and pays nothing twice.`);'],
+    ['M8+', '--wait looks again for up to --max-wait-ms, 30 minutes at most, which one wait can use up, so a run with --wait may end with exit 4 too: run the same command again', OPEN, 'export const OPEN_WAIT_MAX_MS = 30 * 60 * 1000;', OPEN, 'const until = ctx.now() + Math.min(OPEN_WAIT_MAX_MS, maxWaitMs);'],
+    ['M8+', 'An RPC that does not serve the finalized block is refused (FINALIZED_UNAVAILABLE), and nothing is signed', 'tool/src/context.js', 'if (number === null || !Number.isSafeInteger(number) || number > head || !/^0x[0-9a-fA-F]{64}$/.test(block?.hash ?? \'\')) throw fail(\'FINALIZED_UNAVAILABLE\');'],
+    // 10. two sends under one --yes
+    ['M8+', 'Without --yes it prints the terms `list` stores, the listing fee read live, the escrow and the total, says which send a run with --yes would make now, and ends with exit 3. It sends nothing and changes nothing in the folder, before the first send or between the two', OPEN, 'const ledger = openLedger(ws, { write: acknowledge });', OPEN, 'if (!acknowledge) throw fail(\'NEEDS_ACKNOWLEDGEMENT\');', OPEN, ': w.due === \'list\' ? \'With --yes this sends list(), waits until its block is final, then sends the opening fund().\'', OPEN, ': `With --yes this sends the opening fund() of listing ${listingId}.`);'],
+    ['M8+', 'One --yes covers two sends: `list`, then the opening `fund` once the block of `list` is final. An agent that asks its human before each send (section 11) leaves --wait out', OPEN, 'if (!wait || ctx.now() + (ctx.pollMs ?? POLL_MS) >= until) return pendingResult(w.pending, fin);'],
+    ['M8+', '2. `verdikta-attest maker open <listing-dir> --yes` sends `list` and ends with exit 4, waiting for its block to be final. It signs no `fund`. The wallet must hold the fee, the escrow and the gas of both sends before this one, or nothing is sent (INSUFFICIENT_FUNDS)', OPEN, 'return { pending: { rec: listed.live, receipt: listed.receipt, what: \'list()\' } };', OPEN, 'throw fail(\'INSUFFICIENT_FUNDS\', \'list() and the opening fund() together need the fee, the escrow and their gas.\');', CLI, 'return r.pending ? 4 : 0;'],
+    ['M8+', '3. `verdikta-attest maker open <listing-dir>` again, as often as you like, each time exit 3. While that block is not final it says what it waits for. Once it is, it says that a run with --yes sends the opening `fund`, with the listing\'s id and the fee and the total read again', OPEN, 'ctx.notice(w.pending ? `Waiting for ${w.pending.what}${w.pending.rec ? `, transaction ${w.pending.rec.hash}` : \'\'}, to be final: nothing new is signed until it is.`', OPEN, 'const fee = w.due === \'fund\' ? w.fee : await ctx.read(listingId === null ? \'listingFeeWei\' : \'feeDue\', listingId === null ? [] : [listingId]);'],
+    ['M8+', '4. `verdikta-attest maker open <listing-dir> --yes` sends `fund` and ends with exit 4 until that block is final too. The same command again then ends with exit 0, and says that the listing is Open and until when it is paid', OPEN, 'if (funded.live) return { pending: { rec: funded.live, receipt: funded.receipt, what: \'the opening fund()\', listingId }, listingId, note };', CLI, 'out(`Listing ${r.listingId}: ${r.state}, final at block ${r.finalized}.`);', CLI, 'out(`Paid until ${new Date(Number(r.fundedUntil) * 1000).toISOString()}. Its page: /#/fund/${r.listingId}`);'],
+    ['M8+', 'Wait with step 3\'s command, never with --yes: after step 2, a run with --yes signs nothing new while the block of `list` is not final (exit 4 again), and sends `fund` as soon as it is', OPEN, 'return { due: \'fund\', listingId, fee: feeFinal, note };', OPEN, 'const rec = await signOnce(ctx, ledger, `open:fund:${listingId}`,'],
+    ['M8+', 'With --yes and --wait in one run, the run that sends `list` goes on to send `fund` once that block is final: use the two together only when your human has agreed to both', OPEN, 'await ctx.sleep(ctx.pollMs ?? POLL_MS); continue;'],
+    // 11. a listing's first minutes in the feed
+    ['M8', 'It starts in `notCounted`, with a `reason` and, in `detail`, the site\'s sentence for it', SITE_INDEX, 'if (reason) notCounted.push({ listingId: e.listingId, artifactHash: e.artifactHash, artifact: e.artifact, maker: e.maker, reason, detail: CONTROL_REASONS[reason] ?? null });'],
+    ['M8', 'ARCHIVE_UNAVAILABLE while the site has not fetched the listing\'s two archives', 'server/src/control/counting.js', 'for (const answer of [known, dispute]) { if (!answer) return \'ARCHIVE_UNAVAILABLE\';', 'server/src/control/facts.js', 'ARCHIVE_UNAVAILABLE: \'The site has not read the listing archive: it has not fetched it yet, or no fetch returned it.'],
+    ['M8', 'then NOT_CHECKED_YET while it has not finished checking the listing, your repository\'s proof file (M1) among what it checks', 'server/src/control/counting.js', 'if (fact.proof !== \'yes\') return fact.reason ?? \'NOT_CHECKED_YET\'; if (!terms) return \'NOT_CHECKED_YET\';', 'server/src/control/facts.js', 'NOT_CHECKED_YET: \'The site has not finished checking this listing yet.\','],
+    ['M8', 'Neither is a fault, and neither asks anything of you: the site goes on by itself, and tries again what failed', 'server/src/control/facts.js', 'The site tries again while a listing that names it is open', 'server/src/site/archives.js', 'const delay = attempts >= MAX_ATTEMPTS ? FINAL_RETRY_MS : Math.min(RETRY_MAX_MS, retryMs * 2 ** (attempts - 1));'],
+    ['M8', 'stake-attestation/docs/control-proof.md, in the clone of section 5, lists the reasons a listing is not counted for', 'docs/control-proof.md', '| `ARCHIVE_UNAVAILABLE`, `ARCHIVE_TOO_LARGE`, `ARCHIVE_NOT_CID` | its listing or dispute archive could not be read |', 'docs/control-proof.md', 'then `NOT_CHECKED_YET` until the site has finished checking it'],
+  ],
 };
 
 /** The statements of `tag` that `text` does not make where it should. */
@@ -2000,7 +2133,7 @@ test('node P49: the maker\'s part gives every step in order, from the wallet nam
   assert.deepEqual(labels, ['Version', 'Maker', 'Artifact Hash', 'Chain Id', 'Contract', 'Stake Chain Id', 'Stake Contract']);
   for (const label of labels.slice(1)) assert.ok(new RegExp(`\\b${label}\\b`).test(said(agents(), 'M4')), `M4 names the message's ${label}`);
   // M3 and M1: the links lead to files that exist, and the proof file is the shared rule's
-  assert.ok(fs.existsSync(path.join(APP, 'docs', 'control-proof.md')) && said(agents(), 'M1').includes(`https://github.com/${APPS_REPO}/blob/${TOOL_REF}/stake-attestation/docs/control-proof.md`));
+  assert.ok(fs.existsSync(path.join(APP, 'docs', 'control-proof.md')) && said(agents(), 'M1').includes('stake-attestation/docs/control-proof.md, in the clone of section 5.'));
   assert.ok(fs.existsSync(path.join(COMMON, 'schemas', 'code_review.v1.json')) && said(agents(), 'M3').includes(`https://unpkg.com/@verdikta/common@${pinnedCommon()}/schemas/code_review.v1.json`));
   assert.equal(codeReview.KNOWN_ISSUES_FILE, 'known_issues.json');
   assert.equal(controlFileMaxBytes(), 4096);
@@ -2439,4 +2572,206 @@ test('node P49: a seeded wrong fact in the maker\'s part fails: a route, an argu
   assert.notDeepEqual(indexProblems(llms.replace('POST /api/listings/<id>/scan/challenge', 'POST /api/listings/<id>/scan/sign-in')), []);
   assert.notDeepEqual(indexProblems(llms.replace(/^- \[Dispute statement\][^\n]*\n/m, '')), []);
   assert.notEqual(llms.replace(/^- \[Dispute statement\][^\n]*\n/m, ''), llms);
+});
+
+// ------------------------------------------------------------------------------------- review 2026-12-21
+
+// A maker's agent that had the guide and none of the build's notes listed a version on the test site, with the
+// maker's commands, and reported eleven places where the guide left it to guess or sent it to the tool's help: the
+// site a maker's commands ask, a branch named in three places of which the test site's install rewrites one, how a
+// wallet key is made unprinted, the listing folder's files, how a draft is checked before the request, the order of
+// the known issues' ids, an escrow above the top award, how long a final block takes, the two sends one --yes
+// covers, and a new listing's first reasons in the feed. FACTS.review holds what the guide says of each to its
+// source; the tests below hold the rest: the lines an agent copies, and the copies the test site serves.
+
+/** The file names M3 lists for the listing folder, in its order: the lines eight spaces in, a name and what it is. */
+const listedDraftFiles = (text) => [...(makerSteps(text).get(3)?.raw ?? '').matchAll(/^ {8}([a-z_]+\.json) {2,}`([A-Za-z]+)`|^ {8}([a-z_]+\.json) {2,}the draft, the request's `([a-z]+)`/gm)].map((m) => [m[2] ?? m[4], m[1] ?? m[3]]);
+/** The tool's own names for them, by what each is in the request (tool/src/maker/folder.js DRAFT_FILES). */
+function draftFiles() {
+  const m = /export const DRAFT_FILES = Object\.freeze\(\{([^}]+)\}\);/.exec(toolSrc('maker/folder.js'));
+  assert.ok(m, 'tool/src/maker/folder.js holds DRAFT_FILES');
+  return [...m[1].matchAll(/(\w+): '([^']+)'/g)].map((x) => [x[1], x[2]]);
+}
+/** The maker's verbs that take an option, by the parser's own table (tool/src/cli.js MAKER_VERBS). */
+function makerVerbsWith(option) {
+  const m = /export const MAKER_VERBS = Object\.freeze\(\{\n([\s\S]*?)\n\}\);/.exec(toolSrc('cli.js'));
+  assert.ok(m, 'tool/src/cli.js holds MAKER_VERBS');
+  return lines(m[1]).filter((l) => l.includes(`'${option}'`)).map((l) => /^ {2}'?([a-z-]+)'?: /.exec(l)[1]);
+}
+const SITE_LINE = `    export VERDIKTA_SITE_URL=${SITE}    # a maker only, or --site: below\n`;
+const KEY_LINE = /^ {6}(d="\$\(mktemp -d "\$HOME\/verdikta-key\.XXXXXX"\)") && node -e '([^']+)' "\$d\/wallet\.key"$/m;
+
+/** What the review's statements leave unsaid in a text, and the lines an agent copies that it lacks. */
+function reviewProblems(text) {
+  const out = unsaid(text, 'review');
+  const section5 = text.slice(text.indexOf('\n## 5. '), text.indexOf('\n## 6. '));
+  if (!section5.includes(SITE_LINE)) out.push('section 5 has the line that names the site a maker\'s commands ask');
+  const listed = listedDraftFiles(text);
+  if (JSON.stringify([...listed].sort()) !== JSON.stringify([...draftFiles()].sort())) out.push(`M3 lists the listing folder's files as the tool names them: ${listed.map((x) => x.join(' ')).join(', ')}`);
+  if (!KEY_LINE.test(text.slice(text.indexOf('\n## 7. '), text.indexOf('\n## 8. ')))) out.push('section 7 has the line that makes a wallet key');
+  return out;
+}
+
+test('review 2026-12-21: what a maker\'s agent had to guess or read in the help is said, each in its place, and rests on the code', () => {
+  assert.deepEqual(reviewProblems(agents()), []);
+  holdsInSource('review');
+  for (const row of FACTS.review) assert.ok(/^(?:\d+|M\d+\+?)$/.test(row[0]) && said(agents(), row[0]).length > 0, `${row[0]} is a place of the guide`);
+  // 1. the site: the line names the first site, which is the tool's default, so it changes nothing there; the two
+  // verbs that take --site are the two that ask a site; and the guide never says where the default is, since the test
+  // site's install would rewrite that address into a wrong sentence
+  assert.equal(/export const DEFAULT_SITE_URL = '([^']+)';/.exec(toolSrc('maker/site.js'))[1], SITE);
+  assert.deepEqual(makerVerbsWith('--site'), ['request', 'dispute']);
+  assert.deepEqual(makerVerbsWith('--escrow-wei'), ['open']);
+  for (const m of flatOf(agents()).matchAll(/[^.]*\b(?:default|built into)\b[^.]*/g)) assert.ok(!m[0].includes(SITE), `"${m[0].trim()}" gives the default site's address`);
+  // 5. the folder's files: five, the tool's, and the tool's help names the same ones
+  assert.equal(listedDraftFiles(agents()).length, 5);
+  for (const [, file] of draftFiles()) assert.ok(flatOf(toolSrc('usage.js')).includes(file), `the help names ${file}`);
+  // 6. the validator alone: common refuses a correct draft for the three members of `env` the builder fills in, and
+  // takes it with the site's stand-ins in those places. The draft is this repository's own seed listing's.
+  const draft = JSON.parse(read('onchain', 'foundry', 'listing', 'code_review.json'));
+  assert.deepEqual(Object.keys(draft.env), ['from'], 'the seed draft gives `from` alone, as M3 says a draft does');
+  const alone = codeReview.validateCodeReviewSpec(draft);
+  assert.equal(alone.ok, false);
+  assert.deepEqual([...new Set(alone.issues.map((i) => i.path))], ['/env'], 'refused for `env`, and for nothing else');
+  assert.equal(alone.issues.length, 3, 'once for each member the builder fills in');
+  const standIns = /env: \{ from: env\.from, image: PLACEHOLDER_IMAGE, platform: codeReview\.OCI_PLATFORM, unpackedBytes: 1 \},/.test(source(REQUEST));
+  assert.ok(standIns, 'the server\'s stand-ins are those three');
+  assert.equal(codeReview.validateCodeReviewSpec({ ...draft, env: { ...draft.env, image: `registry.invalid/draft@sha256:${'0'.repeat(64)}`, platform: codeReview.OCI_PLATFORM, unpackedBytes: 1 } }).ok, true);
+  for (const member of ['image', 'platform', 'unpackedBytes']) assert.ok(said(agents(), 'M3').includes(`\`${member}\``), `M3 names env.${member}`);
+  // 3 and the rest: no command line of the guide gives a maker's command an option its verb does not take
+  const verbs = Function(`return (${/export const MAKER_VERBS = Object\.freeze\((\{[\s\S]*?\n\})\);/.exec(toolSrc('cli.js'))[1]});`)();
+  let seen = 0;
+  for (const { line, args } of invocations(agents())) {
+    if (args[0] !== 'maker') continue;
+    seen += 1;
+    assert.ok(Object.hasOwn(verbs, args[1]), `agents.txt:${line}: maker ${args[1]} is a verb`);
+    const takes = [...verbs[args[1]].flags, ...verbs[args[1]].values, '--json', '--key-file', '--rpc-url', '--contract', '--gateway'];
+    for (const flag of args.filter((a) => a.startsWith('--')).map((a) => a.split('=')[0])) assert.ok(takes.includes(flag), `agents.txt:${line}: maker ${args[1]} takes no ${flag}`);
+  }
+  assert.ok(seen >= 20, `the guide shows the maker's commands (${seen})`);
+});
+
+test('review 2026-12-21: the line of section 7 makes a wallet key that is never printed, in a file only its owner reads, and prints its address', async () => {
+  const m = KEY_LINE.exec(agents());
+  assert.ok(m, 'section 7 has the line');
+  // the folder is made as the line above it makes one, and the tool folder has what the line imports
+  assert.ok(agents().includes(`      ${m[1]} && (umask 077 && printf '%s\\n' "$KEY" > "$d/wallet.key")\n`), 'the same new folder as the line that stores a key');
+  assert.equal(pkg('tool').dependencies.ethers, pkg('client').dependencies.ethers, 'the tool folder has ethers, the release this test runs the line with');
+  const { Wallet } = await import('ethers');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sa-key-line-'));
+  try {
+    const file = path.join(dir, 'wallet.key');
+    const run = () => spawnSync(process.execPath, ['-e', m[2], file], { cwd: CLIENT, encoding: 'utf8' });
+    const first = run();
+    assert.equal(first.status, 0, 'the line runs');
+    assert.match(first.stdout, /^0x[0-9a-fA-F]{40}\n$/, 'it prints an address and nothing else');
+    assert.equal(first.stderr, '');
+    const key = fs.readFileSync(file, 'utf8');
+    assert.ok(/^[0-9a-f]{64}\n$/.test(key), 'the file holds the key as the tool reads one: 64 hex characters');
+    assert.ok(!first.stdout.includes(key.trim()), 'the key is not printed');
+    assert.equal(fs.statSync(file).mode & 0o777, 0o600, 'only its owner reads the file');
+    assert.equal(new Wallet(key.trim()).address, first.stdout.trim(), 'the address printed is the key\'s');
+    // a second run writes over nothing
+    const second = run();
+    assert.notEqual(second.status, 0, 'a file that is there is not written over');
+    assert.equal(fs.readFileSync(file, 'utf8'), key);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** The two strings the test site's install rewrites in the built documents, and what each becomes (deploy/test-site.sh). */
+function testSiteRewrite() {
+  const sh = read('deploy', 'test-site.sh');
+  const constant = (name) => {
+    const m = new RegExp(`^${name}=(?:'([^']*)'|(\\S+))$`, 'm').exec(sh);
+    assert.ok(m, `deploy/test-site.sh: ${name}`);
+    return m[1] ?? m[2];
+  };
+  const pairs = [[constant('V1_CLONE'), constant('TEST_CLONE')], [constant('V1_ORIGIN'), `https://${constant('SITE')}`]];
+  // the script makes these two replacements and no other, the clone line first
+  assert.ok(sh.includes('perl -pi -e \'s/\\Q$ENV{FROM_CLONE}\\E/$ENV{TO_CLONE}/g; s/\\Q$ENV{FROM_ORIGIN}\\E/$ENV{TO_ORIGIN}/g;\' "$f"'), 'deploy/test-site.sh rewrites the clone line and the origin');
+  assert.ok(sh.includes('FROM_ORIGIN="$V1_ORIGIN" TO_ORIGIN="https://$SITE" FROM_CLONE="$V1_CLONE" TO_CLONE="$TEST_CLONE"'));
+  return { pairs, ref: /--branch (\S+) /.exec(pairs[0][1])[1], origin: pairs[1][1], apply: (text) => pairs.reduce((t, [from, to]) => t.split(from).join(to), text) };
+}
+
+test('review 2026-12-21: the copies the test site\'s install rewrites name one branch and one site, as the documents do', () => {
+  const { pairs, ref, origin, apply } = testSiteRewrite();
+  assert.equal(pairs[0][0], `git clone --branch ${TOOL_REF} https://github.com/${APPS_REPO}.git`, 'it rewrites the documents\' clone line');
+  assert.equal(pairs[1][0], SITE, 'and the documents\' origin');
+  assert.ok(ref !== TOOL_REF && !origin.startsWith(SITE), 'to another branch and another site');
+  for (const [name, text] of docs()) {
+    const rewritten = apply(text);
+    assert.notEqual(rewritten, text, name);
+    assert.ok(!rewritten.includes(SITE) && !rewritten.includes(pairs[0][0]), `${name}: neither string is left`);
+    // the rules the documents are held to, with the test site's branch as the tool's
+    assert.deepEqual(refProblems(name, rewritten, ref), [], `${name} as the test site serves it`);
+    // and every address of the site is the test site's: none is left on the first site's host in another form
+    for (const m of rewritten.matchAll(/\bhttps?:\/\/([^/\s)<>"'`]+)/g)) assert.ok(!m[1].endsWith('verdikta.org') || `https://${m[1]}` === origin, `${name}: ${m[0]}`);
+  }
+  // a maker's agent that copies the rewritten lines asks the test site for its contract, and asks the test site
+  const served = apply(agents());
+  assert.ok(served.includes(SITE_LINE.replace(SITE, origin)), 'the site line names the test site');
+  assert.ok(served.includes(`\n    export VERDIKTA_CONTRACT="$(curl -fsS ${origin}/api/status | jq -r .contract)"\n`), 'and so does the contract line');
+  assert.ok(served.includes(`\n    git clone --branch ${ref} https://github.com/${APPS_REPO}.git\n`), 'and it clones the test site\'s branch');
+  // shown to fail: the branch in the prose and in a link, as the documents had them, are left by the rewrite and found
+  const link = `https://github.com/${APPS_REPO}/blob/${TOOL_REF}/stake-attestation/docs/control-proof.md`;
+  for (const [what, change] of [
+    ['the prose', (t) => t.replace('on the branch the clone line below names', `branch ${TOOL_REF}`)],
+    ['a link', (t) => t.replace('    stake-attestation/docs/control-proof.md, in the clone of section 5.', `    ${link}`)],
+  ]) {
+    const changed = change(agents());
+    assert.notEqual(changed, agents(), what);
+    const left = refProblems('agents.txt', apply(changed), ref);
+    assert.ok(left.some((p) => p.includes(`${TOOL_REF}`) && !p.includes(ref)), `${what}: the rewritten copy still names ${TOOL_REF}: ${left.join('; ')}`);
+  }
+});
+
+test('review 2026-12-21: every path of the repository they name is in the checkout, and every README section they name is one of its headings', () => {
+  const repo = path.resolve(APP, '..');
+  const paths = [];
+  for (const [name, text] of docs()) {
+    for (const m of text.replace(/https?:\/\/\S+/g, ' ').matchAll(/(?<![\w./<>-])stake-attestation\/[\w./-]*\w/g)) {
+      paths.push(m[0]);
+      assert.ok(fs.existsSync(path.join(repo, m[0])), `${name}: ${m[0]} is in the repository`);
+    }
+  }
+  for (const p of ['stake-attestation/README.md', 'stake-attestation/docs/control-proof.md', 'stake-attestation/onchain/contracts', 'stake-attestation/tool']) assert.ok(paths.includes(p), `the documents name ${p}`);
+  const headings = new Set(lines(read('README.md')).filter((l) => /^#{2,3} /.test(l)).map((l) => l.replace(/^#+ /, '')));
+  let named = 0;
+  for (const [name, text] of docs()) {
+    for (const m of flatOf(text).matchAll(/README\.md[^.]*?\bits sections? ((?:"[^"]+"(?:, | and )?)+)/g)) {
+      for (const h of m[1].matchAll(/"([^"]+)"/g)) {
+        named += 1;
+        assert.ok(headings.has(h[1]), `${name}: the README has a section "${h[1]}"`);
+      }
+    }
+  }
+  assert.ok(named >= 6, `the documents name the README's sections (${named})`);
+});
+
+test('review 2026-12-21: a seeded wrong fact of the review\'s fails: the site, a file\'s name, the ids\' order, the escrow, the two sends, the first reasons', () => {
+  const text = agents();
+  assert.deepEqual(reviewProblems(text), []);
+  for (const [what, change] of [
+    ['the site left to the tool\'s own', (t) => t.replace(SITE_LINE, '')],
+    ['open sent to a site', (t) => t.replace('It asks no site and takes no --site:', 'It asks the site --site names:')],
+    ['a file under another name', (t) => t.replace('        jury_class.json         `juryClass`', '        jury.json               `juryClass`')],
+    ['a file left out', (t) => t.replace(/^ {8}deployment_proof\.json [^\n]*\n/m, '')],
+    ['a check that signs', (t) => t.replace('with a challenge that you need not sign', 'with a challenge that you must sign')],
+    ['the validator taken for a check', (t) => t.replace('is no check of a draft by itself', 'is the check of a draft')],
+    ['ids compared in order', (t) => t.replace('compare the two\n      as sets', 'compare the two\n      in order')],
+    ['an escrow on top of the award', (t) => t.replace('the whole escrow and not an amount on top', 'an amount on top of the award')],
+    ['an escrow given once', (t) => t.replace('Give the same value on every run of `maker open`', 'Give it on the first run of `maker open`')],
+    ['a wait with --yes', (t) => t.replace('Wait with step 3\'s command, never with --yes:', 'Wait with step 4\'s command, with --yes:')],
+    ['one send a --yes', (t) => t.replace('One --yes covers two sends:', 'One --yes covers one send:')],
+    ['an exit 4 taken for a fault', (t) => t.replace('A run that\n      ends with exit 4 has failed nothing:', 'A run that\n      ends with exit 4 has failed:')],
+    ['a first reason taken for a fault', (t) => t.replace('Neither is a fault, and neither asks anything of you:', 'Each is a fault of the listing\'s:')],
+    ['a reason misnamed', (t) => t.replace('then\n    NOT_CHECKED_YET while', 'then\n    NOT_COUNTED_YET while')],
+    ['the key line left out', (t) => t.replace(KEY_LINE, '')],
+  ]) {
+    const changed = change(text);
+    assert.notEqual(changed, text, `${what}: the change applies to the document`);
+    assert.notDeepEqual(reviewProblems(changed), [], `${what}: found`);
+  }
 });

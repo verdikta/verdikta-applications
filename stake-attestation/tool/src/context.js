@@ -32,7 +32,11 @@ export const DEFAULT_MAX_FEE_PER_GAS_WEI = 50n * 10n ** 9n;
  * an estimate (commit, lateClaim, disclose), or the contract's SUBMISSION_GAS_NEEDED as the RPC reads it (reveal,
  * retrigger, appeal, confirm). The largest call the tool makes is one that starts a jury round: the contract's
  * SUBMISSION_GAS_NEEDED (10258730) and the tool's own 1750000, 12008730 in all. An estimated call does no such
- * work and gets a bound of its own, far above what one uses.
+ * work and gets a bound of its own, far above what one uses. The one exception is drawJury: under the v2 aggregator
+ * the draw is where a round's jury is selected and polled, and its gas grows with the jury (estimates measured
+ * against the real aggregator, 2026-12-22: 6 seats 1.8M, 12 seats 2.8M, 50 seats 9.7M to 10.7M), so it is bounded
+ * by MAX_GAS_LIMIT (claim.js). Under the lower bound a draw of 12 seats or more was refused, and a round not
+ * drawn within a day is cancelled and its prepay is not returned.
  */
 export const MAX_GAS_LIMIT = 15_000_000n;
 export const MAX_ESTIMATED_GAS_LIMIT = 3_000_000n;
@@ -204,12 +208,12 @@ export function makeContext(options = {}) {
 
   /**
    * The gas limit for a call whose gas the RPC estimated: the estimate and a quarter more, refused above the bound
-   * for such calls.
+   * for such calls, or above `max` for the one call that says it needs more (drawJury: MAX_GAS_LIMIT).
    * @throws {ToolError} GAS_LIMIT_ABOVE_MAXIMUM
    */
-  ctx.gasLimitFor = (estimate) => {
+  ctx.gasLimitFor = (estimate, max = MAX_ESTIMATED_GAS_LIMIT) => {
     const gasLimit = (BigInt(estimate) * 5n) / 4n + 10000n;
-    if (gasLimit > MAX_ESTIMATED_GAS_LIMIT) throw fail('GAS_LIMIT_ABOVE_MAXIMUM', `The RPC's estimate gives a gas limit of ${gasLimit}; the most for this call is ${MAX_ESTIMATED_GAS_LIMIT}.`);
+    if (gasLimit > max) throw fail('GAS_LIMIT_ABOVE_MAXIMUM', `The RPC's estimate gives a gas limit of ${gasLimit}; the most for this call is ${max}.`);
     return gasLimit;
   };
 
@@ -301,9 +305,9 @@ export function makeContext(options = {}) {
   };
 
   /** For calls with nothing to lose on a crash (finalize, settle, withdraw): the chain's state is the resume. */
-  ctx.sendSimple = async ({ data, value = 0n }) => {
+  ctx.sendSimple = async ({ data, value = 0n, maxGasLimit = MAX_ESTIMATED_GAS_LIMIT }) => {
     const estimate = await ctx.estimate({ data, value });
-    const rec = await ctx.sign({ data, value, gasLimit: ctx.gasLimitFor(estimate) });
+    const rec = await ctx.sign({ data, value, gasLimit: ctx.gasLimitFor(estimate, maxGasLimit) });
     await ctx.broadcast(rec);
     const { receipt, gone } = await ctx.waitMined(rec);
     if (gone) throw fail('RPC_UNAVAILABLE', 'The transaction was replaced before it was mined.');

@@ -32,7 +32,7 @@ export const ERROR_TEXTS = Object.freeze({
   DRAFT_HOLDS_PRIVATE_KEY: 'The draft holds the private half of this folder\'s disclosure key, and the draft is sent to the site and published with the listing. Take it out: it belongs in the key file alone, and the draft names the public half. Nothing was signed or sent.',
   DRAFT_INVALID: 'The listing folder\'s draft cannot be read.',
   FEE_ABOVE_CEILING: 'The network fee the RPC asks is above this tool\'s ceiling, so nothing was signed or sent. Check the RPC you gave it; if the fee is real, set VERDIKTA_MAX_FEE_GWEI to the most you accept per gas and run the same command again.',
-  GAS_LIMIT_ABOVE_MAXIMUM: 'The gas limit this transaction would be given, from what the RPC answered, is above the most this tool signs for such a call, so nothing was signed or sent. No call of this tool needs that much: check the RPC you gave it.',
+  GAS_LIMIT_ABOVE_MAXIMUM: 'The gas limit this transaction would be given, from what the RPC answered, is above the most this tool signs for such a call, so nothing was signed or sent. The tool allows 3000000 gas for a light call and 15000000 for one that starts a round or draws a jury. Check the RPC you gave the tool first. If another RPC gives the same estimate, the call needs more gas than this tool signs, and it has to be sent another way: any wallet can send it, and a round whose jury is not drawn within a day of its request is cancelled and its prepay is not returned.',
   FILE_CHANGED: 'A saved file is not what the commitment says. Nothing was pinned or sent.',
   FILE_ERROR: 'A file could not be read or written.',
   FILE_EXISTS: 'A file of that name is there already, and it is never replaced.',

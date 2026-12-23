@@ -43,3 +43,33 @@ test('v2: a round still to be drawn waits for its draw; claim draws it through t
   assert.match(r.next, /drawn and open/);
   assert.match(r.next, new RegExp(`deadline is ${info.deadline}`));
 });
+
+// 2026-12-23: the draw went through the bound for light estimated calls (3000000), so a draw whose estimate with its
+// margin was above it (12 seats or more) was refused, and a round not drawn within a day is cancelled, its prepay
+// not returned. A node answering the estimate measured for a 50-seat draw (10700699) stands in for a large jury here.
+test('a draw whose estimate is a large jury\'s is signed and sent; a light call with that estimate is still refused', async () => {
+  const l = await w.listing();
+  const dir = makeClaimDir();
+  const { claimId } = await w.hunter().commit({ claimDir: dir, listingId: l.listingId, acknowledge: true });
+  await w.hunter().reveal({ claimDir: dir, acknowledge: true });
+  const { requestId } = await w.sa.getClaim(claimId);
+  await w.mine(2);
+  const JUMBO_ESTIMATE = 10_700_699n;
+  const estimates = [];
+  const provider = new Proxy(w.provider, {
+    get(target, prop) {
+      if (prop === 'estimateGas') return async (tx) => { estimates.push(tx.data.slice(0, 10)); return JUMBO_ESTIMATE; };
+      const v = Reflect.get(target, prop, target);
+      return typeof v === 'function' ? v.bind(target) : v;
+    },
+  });
+  const hunter = w.hunter({ provider });
+  const r = await hunter.claim({ claimDir: dir });
+  assert.deepEqual(r.sent.map((x) => x.action), ['drawJury']);
+  assert.equal(estimates.length, 1);
+  const tx = await w.provider.getTransaction(r.sent[0].tx);
+  assert.equal(tx.gasLimit, (JUMBO_ESTIMATE * 5n) / 4n + 10000n);
+  assert.equal((await w.aggregator.getRoundInfo(requestId)).phase, 3n);
+  // the bound for light calls is unchanged: finalize with such an estimate is not signed
+  await assert.rejects(hunter.finalize(claimId), (err) => err.code === 'GAS_LIMIT_ABOVE_MAXIMUM' && /the most for this call is 3000000/.test(err.message));
+});

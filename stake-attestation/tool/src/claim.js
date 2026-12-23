@@ -12,17 +12,18 @@
 // A settle reports what its Settled event says (node P33, settlement.js): one this run sends from its own receipt, as
 // sent by this run; any other, the site's keeper's or an earlier run's, from the event in the blocks of its settledAt.
 import { CLAIM_STATES, OUTCOMES } from './abi.js';
+import { MAX_GAS_LIMIT } from './context.js';
 import { fail } from './errors.js';
 import { waiverNotice } from './notices.js';
 import { settlementFromReceipt } from './settlement.js';
 import { claimIdOf, runStatus, snapshot } from './status.js';
 
-async function send(ctx, name, args) {
+async function send(ctx, name, args, { maxGasLimit } = {}) {
   await ctx.hunterAddress();
   await ctx.ensureChain();
   const data = ctx.encode(name, args);
   try {
-    return await ctx.sendSimple({ data });
+    return await ctx.sendSimple({ data, maxGasLimit });
   } catch (err) {
     if (err.code === 'CONTRACT_REFUSED') throw fail('NOT_READY', err.detail);
     throw err;
@@ -36,7 +37,9 @@ async function stateAfter(ctx, claimId) {
 }
 
 export async function runDraw(ctx, claimId) {
-  const { hash } = await send(ctx, 'drawJury', [claimId]);
+  // The draw selects and polls the whole jury, so its gas grows with the jury's size: bounded by the tool's largest
+  // limit, not by the one for light estimated calls (context.js, MAX_GAS_LIMIT).
+  const { hash } = await send(ctx, 'drawJury', [claimId], { maxGasLimit: MAX_GAS_LIMIT });
   return { action: 'drawJury', tx: hash, claimId: BigInt(claimId) };
 }
 

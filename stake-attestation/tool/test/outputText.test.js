@@ -137,6 +137,13 @@ test('no transaction is signed above the tool\'s gas limit, and an estimated cal
   assert.equal(ctx.gasLimitFor(200000n), 260000n);
   assert.equal(ctx.gasLimitFor((MAX_ESTIMATED_GAS_LIMIT - 10000n) * 4n / 5n), MAX_ESTIMATED_GAS_LIMIT);
   assert.throws(() => ctx.gasLimitFor(30_000_000n), (err) => err.code === 'GAS_LIMIT_ABOVE_MAXIMUM' && /the most for this call is 3000000/.test(err.message));
+  // the draw's own bound (2026-12-23): a 50-seat draw's estimate fits, a 12-seat one no longer trips the light bound
+  assert.equal(ctx.gasLimitFor(10_700_699n, MAX_GAS_LIMIT), 13_385_873n);
+  assert.throws(() => ctx.gasLimitFor(2_764_373n), (err) => err.code === 'GAS_LIMIT_ABOVE_MAXIMUM');
+  assert.equal(ctx.gasLimitFor(2_764_373n, MAX_GAS_LIMIT), 3_465_466n);
+  assert.throws(() => ctx.gasLimitFor(30_000_000n, MAX_GAS_LIMIT), (err) => err.code === 'GAS_LIMIT_ABOVE_MAXIMUM' && /the most for this call is 15000000/.test(err.message));
+  assert.match(new ToolError('GAS_LIMIT_ABOVE_MAXIMUM').message, /15000000 for one that starts a round or draws a jury/);
+  assert.doesNotMatch(new ToolError('GAS_LIMIT_ABOVE_MAXIMUM').message, /No call of this tool needs that much/);
   // every estimated send goes through it
   for (const f of ['commit.js', 'context.js', 'reveal.js', 'appeal.js', 'late.js']) {
     const file = new URL(`../src/${f}`, import.meta.url);

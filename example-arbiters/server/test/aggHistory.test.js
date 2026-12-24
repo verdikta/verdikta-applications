@@ -70,6 +70,22 @@ test('_getJury reads a round\'s own jury, caches it, and returns null for an unk
   assert.equal(await svc._getJury(id(6)), null);
 });
 
+test('_getJury gives M+ by the rule of the aggregator it reads', async () => {
+  const small = { K: 6n, M: 5n, N: 4n, P: 3n, timeout: 900n };
+  // the current source: T_PLUS_DIVISOR() answers, so M+ = K - max(1, floor((K - M) / 2)) = 5
+  const now = new VerdiktaService('http://127.0.0.1:1', AGG);
+  now._agg = () => ({ getJury: async () => small, T_PLUS_DIVISOR: async () => 6n });
+  assert.equal((await now._getJury(id(7))).mPlus, 5);
+  // a deployment from before it: no T_PLUS_DIVISOR(), bonusMultiplier() answers, M+ = M + ceil((K - M) / 2) = 6
+  const old = new VerdiktaService('http://127.0.0.1:1', AGG);
+  old._agg = () => ({
+    getJury: async () => small,
+    T_PLUS_DIVISOR: async () => { throw new Error('execution reverted'); },
+    bonusMultiplier: async () => 3n,
+  });
+  assert.equal((await old._getJury(id(7))).mPlus, 6);
+});
+
 test('juryTally groups rounds by their jury, most used first', () => {
   const small = { K: 6, M: 5, N: 4, P: 3, timeout: 900 };
   const jumbo = { K: 50, M: 38, N: 27, P: 17, timeout: 900 };

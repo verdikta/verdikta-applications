@@ -1307,7 +1307,7 @@ describe("BountyEscrow", function () {
       const { bountyEscrow, verdiktaAggregator, creator, hunter } = await loadFixture(deployBountyEscrowFixture);
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
       const { submissionId, ethMaxBudget: estimate } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-      await verdiktaAggregator.setBonusMultiplier(5); // was 3
+      await verdiktaAggregator.setBonusFactor(20); // was 10 (1.0): the bonus term doubles
       const live = await bountyEscrow.requiredPrepay(bountyId);
       expect(live).to.be.gt(estimate);
       await expect(startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: estimate }))
@@ -1321,7 +1321,7 @@ describe("BountyEscrow", function () {
       const { bountyEscrow, verdiktaAggregator, creator, hunter } = await loadFixture(deployBountyEscrowFixture);
       const { bountyId } = await createDefaultBounty(bountyEscrow, creator);
       const { submissionId, ethMaxBudget: estimate } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-      await verdiktaAggregator.setBonusMultiplier(1);
+      await verdiktaAggregator.setBonusFactor(5); // was 10 (1.0): the bonus term halves
       const live = await bountyEscrow.requiredPrepay(bountyId);
       expect(live).to.be.lt(estimate);
       await expect(startSubmission(bountyEscrow, hunter, bountyId, submissionId, { value: estimate }))
@@ -1337,7 +1337,7 @@ describe("BountyEscrow", function () {
         creatorPay: BOUNTY_WEI, arbiterPay: BOUNTY_WEI, windowSize: 3600,
       });
       const { submissionId } = await prepareDefaultSubmission(bountyEscrow, hunter, bountyId);
-      await verdiktaAggregator.setBonusMultiplier(7);
+      await verdiktaAggregator.setBonusFactor(20);
       await time.increase(3601);
       const live = await bountyEscrow.requiredPrepay(bountyId);
       await expect(startSubmission(bountyEscrow, other, bountyId, submissionId, { value: live }))

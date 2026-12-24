@@ -152,10 +152,10 @@ describe('shared/classPresets', () => {
     let last = -1;
     for (const c of classPresets.CLASS_PRESETS) {
       const { K, M, N, P, timeout } = c.jury;
-      // the escrow's createBounty rule, and the aggregator's default limits (maxJury 50, T+ 155 < timeout <= 3600)
+      // the escrow's createBounty rule, and the aggregator's default limits (maxJury 50, T+ 155 < timeout <= 7200)
       expect(P >= 2 && P <= N && N <= M && M <= K && N <= 40).toBe(true);
       expect(K).toBeLessThanOrEqual(50);
-      expect(timeout > 155 && timeout <= 3600).toBe(true);
+      expect(timeout > 155 && timeout <= 7200).toBe(true);
       expect(c.forfeitLine).toBeLessThanOrEqual(c.quota);
       expect(c.quota).toBeLessThanOrEqual(N);
       expect(c.withBeacons).toBe(c.key === 'jumbo');

@@ -112,7 +112,7 @@ const config = {
   // available to anyone through the calldata endpoints. Keep it in the secrets file, not .env.
   keeperPrivateKey: process.env.KEEPER_PRIVATE_KEY || '',
   // Seconds between the keeper's own passes over the rounds in flight (SyncService.keeperTick). It
-  // runs apart from the event sync: a round with an absent juror needs closeCommits and then promote
+  // runs apart from the event sync: a round with M commits but fewer than M+ needs closeCommits and then promote
   // within about 145 s of T+, which a slow or backed-off sync cycle used to miss.
   keeperIntervalSeconds: /^\d+$/.test(process.env.KEEPER_INTERVAL_SECONDS || '') && parseInt(process.env.KEEPER_INTERVAL_SECONDS, 10) >= 1
     ? parseInt(process.env.KEEPER_INTERVAL_SECONDS, 10) : 10,
@@ -175,7 +175,7 @@ config.rpcProviderUrl = config.rpcUrl;
 // Hunters pass none of them to prepareSubmission. At start the escrow clamps the
 // fee ceiling to the aggregator's live maxOracleFee (effectiveOracleParams) and
 // sizes the prepay as aggregator.maxTotalFee(maxOracleFee, minOracleFee, withBeacons, K, P) for
-// the bounty's own jury: juror x (K + bonusMultiplier x P [+ the beacon quorum]) + eff x (drawRewardFees +
+// the bounty's own jury: juror x (K + K x bonusFactor / 10 [+ the beacon quorum]) + eff x (drawRewardFees +
 // promoteRewardFees), where eff = min(maxOracleFee, the aggregator's ceiling) and
 // juror = max(eff, minOracleFee).
 //

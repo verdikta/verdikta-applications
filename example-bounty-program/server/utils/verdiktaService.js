@@ -205,15 +205,24 @@ class VerdiktaService {
    * (and the keeper's shortlist), T+ < timeout (at least 900 s) <= maxTimeout and <= 1 day. A round's commit window closes at M+
    * commits, or after T+ (from the draw) with at least M; the round deadline (its timeout) runs
    * from the draw.
+   *
+   * Two generations of the contract answer here until the next deployment. The 2026-12-24 source has
+   * bonusFactor() (tenths: a clustered reveal earns its fee x bonusFactor / 10 x K / P) and
+   * T_PLUS_DIVISOR() (a round's own T+ is tPlus or timeout / 6, the longer; getRoundInfo's windowEnd
+   * holds it); the contracts deployed before it have bonusMultiplier() (fee x it per clustered reveal)
+   * and every round's T+ is tPlus. The one a contract lacks is reported as null.
    */
   async getAggregatorConfig() {
     const agg = this.aggregator;
-    const [bonusMultiplier, maxOracleFee, tPlus, revealWindow, maxJury, maxTimeout] =
+    const [maxOracleFee, tPlus, revealWindow, maxJury, maxTimeout] =
       await this._withRetry(() => Promise.all([
-        agg.bonusMultiplier(), agg.maxOracleFee(), agg.tPlus(), agg.revealWindow(), agg.maxJury(), agg.maxTimeout()
+        agg.maxOracleFee(), agg.tPlus(), agg.revealWindow(), agg.maxJury(), agg.maxTimeout()
       ]), 'aggregator-config');
     // Newer reads: optional, so an older deployment still answers the core config.
     const opt = async (fn) => { try { return await this._withRetry(fn, 'aggregator-config-opt', 2); } catch { return null; } };
+    // the bonus getter and the T+ divisor differ by generation (see above): each contract has one bonus getter
+    const [bonusFactor, tPlusDivisor] = await Promise.all([opt(() => agg.bonusFactor()), opt(() => agg.T_PLUS_DIVISOR())]);
+    const bonusMultiplier = bonusFactor == null ? await opt(() => agg.bonusMultiplier()) : null;
     // the arbiter pool is the ledger entry ethOwed(address(0)): forfeits in, an eighth out per draw
     const [drawRewardFees, promoteRewardFees, spreadFloor, beaconsAddr, poolWei] = await Promise.all([
       opt(() => agg.drawRewardFees()), opt(() => agg.promoteRewardFees()), opt(() => agg.spreadFloor()),
@@ -227,7 +236,9 @@ class VerdiktaService {
     }
     return {
       aggregator: this.aggregatorAddress,
-      bonusMultiplier: Number(bonusMultiplier),
+      bonusFactor: bonusFactor == null ? null : Number(bonusFactor),
+      bonusMultiplier: bonusMultiplier == null ? null : Number(bonusMultiplier),
+      tPlusDivisor: tPlusDivisor == null ? null : Number(tPlusDivisor),
       maxJury: Number(maxJury),
       maxTimeout: Number(maxTimeout),
       tPlus: Number(tPlus),

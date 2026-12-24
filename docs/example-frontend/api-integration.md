@@ -58,7 +58,8 @@ A v2 request only prepays the round. The requester then moves it from phase to p
 ```javascript
 // phase 1 (draw): from block B+2 of the request. Within 30 s only the requester earns 2 x fee.
 await contract.drawJury(aggId);          // with beacons: once to start the stage, again once the values are in
-// phase 3 (commit): only when T+ is over with >= M commits and the window did not close by itself
+// phase 3 (commit): only when the round's T+ (getRoundInfo's windowEnd) is over with >= M commits and the window did not
+// close by itself at M+ = K - max(1, floor((K - M) / 2)) commits (Small 6/5: the 5th commit closes it, so this call is not needed)
 await contract.closeCommits(aggId);
 // phase 4 (closing): from the close block + 2. The caller earns 1 x fee.
 await contract.promote(aggId);
@@ -76,7 +77,7 @@ await contract.settle(aggId);
 - `getRoundInfo()`: The round's phase (1 draw, 2 beacons, 3 commit, 4 closing, 5 reveal, 6 final, 7 settled, 8 failed, 9 cancelled), blocks, escrow, deadline, commit window end, commits and request time
 - `getEvaluation()`: Retrieve evaluation results, valid from phase 6
 - `getJury(aggId)`: The jury a round was requested with, `(K, M, N, P, timeout)`; the deadline is its timeout after the draw. The aggregator has no `K()`…`P()` or round timeout of its own
-- `maxJury()`, `maxTimeout()`, `tPlus()`, `maxOracleFee()`: The owner's bounds on a request's jury (largest K, longest timeout (no request may exceed one day, whatever it says), the commit window every timeout must exceed) and the fee ceiling (v2 has no `getContractConfig()`)
+- `maxJury()`, `maxTimeout()`, `tPlus()`, `maxOracleFee()`: The owner's bounds on a request's jury (largest K, longest timeout (no request may exceed one day, whatever it says), the commit window every timeout must exceed; a round's own window is `tPlus()` or its timeout / 6, whichever is longer) and the fee ceiling (v2 has no `getContractConfig()`)
 - `ethOwed()`: ETH credit an address holds in the aggregator (refunds and rewards)
 - `withdrawEth()`: Send the caller's credit back to the caller
 
@@ -88,7 +89,8 @@ There is no token approval. `requestAIEvaluationWithApproval()` keeps its histor
 ```javascript
 // Worst-case fee for this request, and the credit already held
 const required = await contract.maxTotalFee(maxFee, minFee, withBeacons, jury.K, jury.P);
-// = max(fee, minFee) x (K + B x P [+ beacon quorum]) + fee x (2 + 1); 0.0018 ETH with the defaults (Small jury)
+// = max(fee, minFee) x (K + K x bonusFactor / 10 [+ beacon quorum]) + fee x (2 + 1); 0.0015 ETH with the defaults (Small jury).
+// The testnet contracts still return max(fee, minFee) x (K + 3 x P [+ quorum]) + fee x 3 (0.0018 ETH) until the next deployment.
 const credit = await contract.ethOwed(walletAddress);
 const ethValue = required > credit ? required - credit : 0n;  // sent as the transaction's value; credit covers the rest
 
@@ -100,7 +102,7 @@ await contract.withdrawEth();
 - **Gas Fees**: Paid by user in ETH for the request and for each call that moves the round on
 - **Evaluation Fees**: Paid by the user in ETH, out of the prepayment. Each of the K drawn arbiters is credited its fee (at least the floor), and each arbiter in the winning cluster B times its fee on top; the rest of the prepayment is credited back to the user in the aggregator, except for a round that had enough commits but was not closed or promoted in time, where it is shared by the arbiters that committed, and a missed beacon quorum or a cancelled round, where it goes to the arbiter pool (paid out to randomly chosen arbiters at later draws)
 - **Rewards**: The draw reward (2 × the fee ceiling) and the promote reward (1 × the fee ceiling) are credited to whoever makes those calls; with the Run Query page that is the user
-- **Fee Calculation**: Set by the fees of the drawn arbiters and the jury size (K arbiters paid, P bonuses), not by query complexity
+- **Fee Calculation**: Set by the fees of the drawn arbiters and the jury size (K arbiters paid, and bonuses that total K fees), not by query complexity
 
 ## AI Provider APIs
 

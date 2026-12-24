@@ -9240,7 +9240,7 @@ router.post('/estimate-fee', async (req, res) => {
 
 /**
  * Estimate one round's prepay (v2): the aggregator's own quote,
- *   maxTotalFee(maxFee, minFee, withBeacons, K, P) = juror x (K + B x P [+ beacon quorum]) + eff x (draw + promote rewards),
+ *   maxTotalFee(maxFee, minFee, withBeacons, K, P) = juror x (K + K x bonusFactor / 10 [+ beacon quorum]; K + B x P on the contracts deployed before that rule) + eff x (draw + promote rewards),
  * eff = min(maxFee, ceiling), juror = max(eff, minFee), for the bounty's jury. That is exactly what
  * a start escrows (startValue adds the hunter bond); the unspent part is refunded when the round
  * resolves. The jury models (juryNodes, iterations) run inside each arbiter and do not change it.
@@ -9260,8 +9260,11 @@ async function calculateFeeEstimate(juryNodes, iterations, oracleSettings = null
   const bondWei = BigInt(String(decision?.bond ?? '0'));
 
   // The live quote for the bounty's jury, when the aggregator can be read; v2 defaults otherwise
-  // (bonus 3, rewards 2 + 1, a 2-value beacon quorum, a 0.0004 ETH ceiling).
-  let shape = { bonusMultiplier: 3, maxOracleFee: '0.0004' };
+  // (rewards 2 + 1, a 2-value beacon quorum, a 0.0004 ETH ceiling). The bonus term follows the
+  // contract's generation: K x bonusFactor / 10 fees where bonusFactor() exists (the 2026-12-24
+  // source, default 10), bonusMultiplier x P fees on the contracts deployed before it (3). With no
+  // contract to ask, the larger of the two defaults is reserved, so the figure covers either.
+  let shape = { bonusFactor: null, bonusMultiplier: null, maxOracleFee: '0.0004' };
   let quoteWei = null;
   let aggregatorConfigAvailable = false;
   if (isVerdiktaServiceAvailable()) {
@@ -9277,8 +9280,13 @@ async function calculateFeeEstimate(juryNodes, iterations, oracleSettings = null
   const ceilingWei = ethers.parseEther(String(shape.maxOracleFee || '0.0004'));
   const effWei = maxFeeWei < ceilingWei ? maxFeeWei : ceilingWei;
   const jurorWei = minFeeWei > effWei ? minFeeWei : effWei;
-  const slots = BigInt(jury.K) + BigInt(shape.bonusMultiplier) * BigInt(jury.P) + (withBeacons ? 2n : 0n);
-  if (quoteWei == null) quoteWei = jurorWei * slots + effWei * 3n;
+  const byFactor = (f) => jurorWei * BigInt(f) * BigInt(jury.K) / 10n;      // bonusFactor is in tenths
+  const byMultiplier = (m) => jurorWei * BigInt(m) * BigInt(jury.P);
+  let bonusWei;
+  if (shape.bonusFactor != null) bonusWei = byFactor(shape.bonusFactor);
+  else if (shape.bonusMultiplier != null) bonusWei = byMultiplier(shape.bonusMultiplier);
+  else bonusWei = byFactor(10) > byMultiplier(3) ? byFactor(10) : byMultiplier(3);
+  if (quoteWei == null) quoteWei = jurorWei * (BigInt(jury.K) + (withBeacons ? 2n : 0n)) + bonusWei + effWei * 3n;
   // The least a finished round spends: the K base fees (+ 2 beacon values) — bonuses and rewards
   // only go to arbiters who earn them, and the rest comes back.
   const minAttemptWei = jurorWei * (BigInt(jury.K) + (withBeacons ? 2n : 0n));
@@ -9296,7 +9304,10 @@ async function calculateFeeEstimate(juryNodes, iterations, oracleSettings = null
     breakdown: {
       jury: { K: Number(jury.K), M: Number(jury.M), N: Number(jury.N), P: Number(jury.P), timeout: Number(jury.timeout) },
       K: Number(jury.K), M: Number(jury.M), N: Number(jury.N), P: Number(jury.P),
-      bonusMultiplier: Number(shape.bonusMultiplier),
+      // one of the two is set when the aggregator was read: bonusFactor (tenths; the P bonuses of a round
+      // total K x bonusFactor / 10 fees) or, on a contract deployed before it, bonusMultiplier (x P fees)
+      bonusFactor: shape.bonusFactor == null ? null : Number(shape.bonusFactor),
+      bonusMultiplier: shape.bonusMultiplier == null ? null : Number(shape.bonusMultiplier),
       feeCeilingEth: eth(effWei),
       feeFloorEth: eth(minFeeWei),
       perJurorEth: eth(jurorWei),
@@ -9318,7 +9329,7 @@ async function calculateFeeEstimate(juryNodes, iterations, oracleSettings = null
     aggregatorConfigAvailable,
     note: aggregatorConfigAvailable
       ? 'The prepay is the aggregator\'s own quote (maxTotalFee) for this bounty\'s jury and settings; a start attaches it plus the bond (startValue). The unspent part of the prepay is refunded when the round resolves; an attempt costs at least minAttemptCostEth.'
-      : 'Estimated with v2 defaults (the aggregator could not be read).',
+      : 'Estimated with v2 defaults (the aggregator could not be read). The bonus reserved is the larger of K fees (bonusFactor 1.0) and 3 x P fees (the contracts deployed before bonusFactor), so the figure covers either.',
     warning: 'The quote moves with the aggregator\'s owner-set parameters; read requiredPrepay / startValue from the escrow (GET /api/jobs/:id/onchain-status) before starting.'
   };
 }

@@ -875,8 +875,10 @@ class SyncService {
    * Until 2026-12-01 the keeper ran only inside the sync cycle's hot poll, after the event handlers.
    * Anything slow there delayed it: IPFS reads for a new bounty (60 s measured with unresponsive
    * gateways), per-cycle work that grows with history, and above all the cycle's backoff after any
-   * error (up to 10 minutes). A round with an absent juror needs closeCommits after T+ and then
+   * error (up to 10 minutes). A round with an absent juror needed closeCommits after T+ and then
    * promote before its deadline, about 145 s on a Small jury, so those rounds ended with no result.
+   * (Since the aggregator's 2026-12-24 source M+ is K - max(1, (K - M) / 2): a Small round closes at
+   * its 5th commit by itself, and closeCommits is due only with M commits but fewer than M+.)
    * This pass reads only the escrow's lens (and the chain's round id for aggregator steps): no
    * events, no IPFS, no storage write. The sync cycle still tends too; RoundKeeper.tend sends a
    * step once whichever loop reaches it first.

@@ -25,6 +25,12 @@ import { id as keccakId } from 'ethers';
  *
  *   phase 3 commit    the arbiters commit. The window closes by itself at M+ commits;
  *                     otherwise closeCommits(aggId) closes it after T+ with >= M commits.
+ *                     M+ = K - max(1, floor((K - M) / 2)), never below M (Small 6/5: 5, so
+ *                     the 5th commit closes it and closeCommits is not needed); the round's
+ *                     T+ is tPlus() or its timeout / 6, the longer. The contracts deployed
+ *                     before that use M + ceil((K - M) / 2) (6/5: 6) and tPlus() alone. This
+ *                     driver computes neither: it reads the round's windowEnd and commits
+ *                     and dry-runs closeCommits, so it follows either contract.
  *   phase 4 closing   promote(aggId) from the close block + 2. The caller earns 1 x fee.
  *   phase 5 reveal    the N-th reveal finalizes the round.
  *   phase 6 final     getEvaluation is valid: the result.

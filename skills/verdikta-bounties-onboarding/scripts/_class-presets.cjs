@@ -12,7 +12,11 @@
  * Every class assumes the v2 aggregator's two-phase draw, M+ / T+ promotion and item 12's Q-of-N rule
  * with re-runs (up to 6 rounds). Figures are from item 15's model (300 eligible arbiters, 15%
  * colluding, ETH at $2,287): "offeredUpToUsd" is the bounty a class is sold for, and "maxBountyUsd" is
- * the model's break-even, with no safety margin.
+ * the model's break-even, with no safety margin. The model priced a round at the bonus of its day
+ * (3 fees for each of the P clustered); since the aggregator's 2026-12-24 source the P bonuses of a round
+ * total its K base fees (bonusFactor 1.0), which makes "costPerRoundUsd" about $0.69, $4.35, $10.94 and
+ * $26.14 (Small to Jumbo). The figures below are the model's, kept until it is run again: they are what
+ * the testnet contracts deployed today charge.
  *
  * jury: the bounty's own jury, sent with every request to the one v2 aggregator (item 15): K drawn,
  * M promoted, N counted, P clustered, and the round timeout in seconds (counted from the draw). The

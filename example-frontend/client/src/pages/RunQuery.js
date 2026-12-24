@@ -104,11 +104,14 @@ function clearPendingRound() {
 
 /** The worst-case prepay before the contract's own maxTotalFee() has been read. */
 export function estimateMaxTotalFee(maxFee = 0n, minFee = 0n, withBeacons = false, jury = DEFAULT_JURY) {
-  // v2 defaults: bonus multiplier B = 3, beacon quorum 2, draw reward 2 fees, promote
-  // reward 1 fee; K and P are the request's jury:
-  // max(fee, floor) x (K + B x P [+ 2]) + fee x (2 + 1).
+  // v2 defaults: bonus factor 10 (= 1.0: a round's bonuses total its K base fees, whatever
+  // P is), beacon quorum 2, draw reward 2 fees, promote reward 1 fee; K is the request's jury:
+  // max(fee, floor) x (K + K x 10 / 10 [+ 2]) + fee x (2 + 1).
+  // An aggregator deployed before the bonus factor escrows K + 3 x P instead of K + K (Small:
+  // 18 fees, not 15). The page shows and sends the contract's own maxTotalFee() once read;
+  // this figure only stands in until then, and both rules stay within prepayLooksWrong's limit.
   const juror = minFee > maxFee ? minFee : maxFee;
-  const slots = BigInt(jury.K) + 3n * BigInt(jury.P) + (withBeacons ? 2n : 0n);
+  const slots = 2n * BigInt(jury.K) + (withBeacons ? 2n : 0n);
   return juror * slots + maxFee * 3n;
 }
 
@@ -116,7 +119,7 @@ export function estimateMaxTotalFee(maxFee = 0n, minFee = 0n, withBeacons = fals
  * Is the contract asking for more than this request can legitimately cost?
  * The honest worst case is at most estimateMaxTotalFee() (the aggregator clamps
  * the fee to maxOracleFee); twice it leaves room for the owner raising the bonus
- * multiplier or rewards. Anything above that means the selected address is not
+ * factor or rewards (and for an aggregator that still escrows K + 3 x P). Anything above that means the selected address is not
  * the aggregator it claims to be (a tampered contract list, a wrong network) or
  * a misconfiguration, and the user should not be asked to sign it.
  */

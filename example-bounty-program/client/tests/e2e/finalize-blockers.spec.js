@@ -135,7 +135,7 @@ function makeChain({ subs, deadlineOffset = 86400, creator = CREATOR }) {
       case 'MAX_ROUNDS': return enc([6]);
       case 'maxOracleFee': return enc([ethers.parseEther('0.0004')]);
       case 'maxJury': return enc([50]);
-      case 'maxTimeout': return enc([3600]);
+      case 'maxTimeout': return enc([7200]);
       case 'tPlus': return enc([155]);
       case 'getOracleResult': return enc([oracleResult(state.subs[Number(args[1])])]);
       default: return exec(name, args, { write: false, value: BigInt(tx.value || 0) });

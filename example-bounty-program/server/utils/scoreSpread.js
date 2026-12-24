@@ -514,7 +514,7 @@ async function fetchRound(ctx, aggregator, aggId, hintTs = 0) {
     if (e.args.late) late.push({ slot: Number(e.args.pollIndex), qcode: Number(e.args.qcode), block: log.blockNumber });
     else order.push({ slot: Number(e.args.pollIndex), block: log.blockNumber });
   }
-  // No BonusPayment (zero fees, or bonusMultiplier 0): the cluster is unknown, not empty.
+  // No BonusPayment (zero fees, or a bonus factor of 0): the cluster is unknown, not empty.
   const cluster = bonusLogs.length ? [...new Set(bonusLogs.map(({ e }) => Number(e.args.pollIndex)))] : null;
 
   // The scores are authoritative; if the scan missed reveals, keep them without an arbiter.

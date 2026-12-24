@@ -117,7 +117,7 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       await f.escrow.connect(f.other).drawJury(bountyId, submissionId);
     }
     const [K, M] = (await agg.getJury(aggId)).map(Number);
-    const mPlus = M + Math.ceil((K - M) / 2);
+    const mPlus = K - (K > M ? Math.max(1, Math.floor((K - M) / 2)) : 0);
     await agg.scriptCommits(aggId, mPlus);
     await mine(2);
     await agg.connect(f.other).promote(aggId);
@@ -658,7 +658,7 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
       ["timeout 0", { ...SMALL, timeout: 0 }, "timeout at or below tPlus"],
       ["timeout at T+", { ...SMALL, timeout: 155 }, "timeout at or below tPlus"],
       ["timeout below 900 s", { ...SMALL, timeout: 899 }, "timeout below 900 s"],
-      ["timeout above maxTimeout", { ...SMALL, timeout: 7200 }, "timeout above maxTimeout"],
+      ["timeout above maxTimeout", { ...SMALL, timeout: 7201 }, "timeout above maxTimeout"],
       ["K above maxJury", { K: 60, M: 40, N: 27, P: 3, timeout: 900 }, "K above maxJury"],
     ]) {
       it(`${label}: named, a prepared submission is DEAD, and its start is refused`, async function () {
@@ -692,16 +692,17 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
   describe("the round's phases, as nextAction sees them", function () {
     it("DRAW, CLOSE_COMMITS after T+ with M commits, PROMOTE from C+2, then FINALIZE", async function () {
       const f = await loadFixture(fixture);
-      const { bountyId } = await createBounty(f);
+      // the Medium jury: on Small (6/5) M+ = M = 5, so the M-th commit closes the phase by itself
+      const { bountyId } = await createBounty(f, { jury: { K: 8, M: 5, N: 4, P: 3, timeout: 900 } });
       const { submissionId, aggId } = await submit(f, bountyId);
       const act = () => f.escrow.nextAction(bountyId, submissionId);
       await mine(2);
       expect(await act()).to.equal("DRAW");
       await f.escrow.drawJury(bountyId, submissionId);
       expect(await act()).to.equal("AWAIT_ORACLE");
-      await f.agg.scriptCommits(aggId, 5);                                 // M = 5 of the M+ = 6
+      await f.agg.scriptCommits(aggId, 5);                                 // M = 5 of the M+ = 7
       expect(await act()).to.equal("AWAIT_ORACLE");
-      await time.increase(156);                                              // past T+
+      await time.increase(156);                                              // past T+ (155 s: 900 / 6 is shorter)
       expect(await act()).to.equal("CLOSE_COMMITS");
       await f.agg.closeCommits(aggId);
       await mine(2);

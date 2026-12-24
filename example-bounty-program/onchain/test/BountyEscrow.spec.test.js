@@ -164,7 +164,7 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
         const [K, M, N] = (await f.agg.getJury(aggId)).map(Number);
         if (ph === 1n || ph === 4n) return mine(2);
         if (ph === 2n) return tryIt(f.agg.scriptBeacons(aggId, 2, false));
-        if (ph === 3n) return tryIt(f.agg.scriptCommits(aggId, M + Math.ceil((K - M) / 2) - Number((await f.agg.getRoundInfo(aggId))[10])));
+        if (ph === 3n) return tryIt(f.agg.scriptCommits(aggId, K - (K > M ? Math.max(1, Math.floor((K - M) / 2)) : 0) - Number((await f.agg.getRoundInfo(aggId))[10])));
         if (ph === 5n) {
           const k = r.int(N + 1);
           return tryIt(f.agg.scriptReveals(aggId, Array.from({ length: N }, (_, i) => (i < k ? [100_000n, 900_000n] : [600_000n, 400_000n])), JUST));
@@ -241,7 +241,7 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
     const aggId = (await f.escrow.getSubmission(0, 0)).verdiktaAggId;
     await mine(2);
     await f.escrow.drawJury(0, 0);
-    await f.agg.scriptCommits(aggId, 6);                       // M+ = 6: the commit phase closes
+    await f.agg.scriptCommits(aggId, 5);                       // M+ = 5: the commit phase closes
     await mine(2);
     expect(await f.escrow.nextAction(0, 0)).to.equal("PROMOTE");
     await mine(8191);                                          // blockhash(C+1) leaves the history
@@ -266,17 +266,17 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
       jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 }, quota: 3, forfeitLine: 1, bond: 0, outcomes: 2,
     }, { value: BOUNTY });
     const [h] = f.hunters;
-    for (let i = 0; i < 4; i++) {   // four rounds nobody drew: each prepay (18 fees) goes to the pool
+    for (let i = 0; i < 4; i++) {   // four rounds nobody drew: each prepay (15 fees) goes to the pool
       await f.escrow.connect(h).submitAndStart(0, EVAL_CID, mkCid(`pool-${i}`), { value: await f.escrow.startValue(0) });
     }
     await mine(8200);
     for (let i = 0; i < 4; i++) await f.escrow.closeFailedRound(0, i);
     const pool = await f.agg.ethOwed(ethers.ZeroAddress);
-    expect(pool).to.equal(4n * 18n * FEE);
+    expect(pool).to.equal(4n * 15n * FEE);
     await f.escrow.connect(h).submitAndStart(0, EVAL_CID, mkCid("pool-draw"), { value: await f.escrow.startValue(0) });
     await mine(2);
     const aggId = (await f.escrow.getSubmission(0, 4)).verdiktaAggId;
-    await expect(f.escrow.drawJury(0, 4)).to.emit(f.agg, "PoolPayment").withArgs(aggId, anyValue, 6n * FEE);   // not pool / 8 = 9 fees
+    await expect(f.escrow.drawJury(0, 4)).to.emit(f.agg, "PoolPayment").withArgs(aggId, anyValue, 6n * FEE);   // not pool / 8 = 7.5 fees
     expect(await f.agg.ethOwed(ethers.ZeroAddress)).to.equal(pool - 6n * FEE);
   });
 

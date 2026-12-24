@@ -195,9 +195,9 @@ describe("BountyEscrow x real v2 aggregator", function () {
     await keeper.setApproved(beacons.target, true);
     await beacons.setApproved(agg.target, true);
     await agg.setContracts(keeper.target, beacons.target);
-    await agg.setLimits(50, 3600, 155);                                                 // dispatcher deploy/03_config.js
+    await agg.setLimits(50, 7200, 155);                                                 // dispatcher deploy/03_config.js
     expect(await agg.maxJury()).to.equal(50n);
-    expect(await agg.maxTimeout()).to.equal(3600n);
+    expect(await agg.maxTimeout()).to.equal(7200n);
     arbs = await H.registerArbiters(core, 26, { cls: CLS });
     arbs = arbs.concat(await H.registerArbiters(core, 64, { cls: CLS + 1 }));          // the K=50 jury's own class
     history = await H.installHistory();

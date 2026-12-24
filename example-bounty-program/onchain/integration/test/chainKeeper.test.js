@@ -35,7 +35,7 @@ describe("chain-only keeper (scripts/chain-keeper.js) against the real v2 contra
     await core.keeper.setApproved(beacons.target, true);
     await beacons.setApproved(agg.target, true);
     await agg.setContracts(core.keeper.target, beacons.target);
-    await agg.setLimits(50, 3600, 155);
+    await agg.setLimits(50, 7200, 155);
     const arbs = await H.registerArbiters(core, 26, { cls: CLS });
     await H.installHistory();
     const d = await (await ethers.getContractFactory("BountyEscrow")).deploy(agg.target);

@@ -207,7 +207,7 @@ async function createBounty() {
     },
     // The bounty's own jury and decision rule (items 15, 12) — the website's size classes set these
     // (Small: K 6, M 5, N 4, P 3, a 900 s timeout; Q 3, R 1). Sent with every request to the one aggregator.
-    jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 }, // K drawn >= M promoted >= N counted >= P clustered >= 1 (P >= 2 unless N = 1); N <= 40; timeout in s from the draw (155 < timeout <= 3600 by default)
+    jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 }, // K drawn >= M promoted >= N counted >= P clustered >= 1 (P >= 2 unless N = 1); N <= 40; timeout in s from the draw (155 < timeout <= 7200 by default; 3600 on the testnet contracts deployed today)
     quota: 3,                                      // Q: arbiter scores at/above the threshold needed to pass (<= the jury's N)
     forfeitLine: 1,                                // R (<= Q): fewer than R passing scores is a hard fail (bond to the creator)
     bond: ethers.parseEther('0.002'),              // hunter bond, attached at start with the prepay (0 = bondless)
@@ -1207,7 +1207,7 @@ submission-package.zip
             <p>
               The oracle is ETH-funded. Each round's prepay (<code>requiredPrepay(bountyId)</code>) is the
               aggregator's quote <code>maxTotalFee(maxOracleFee, minOracleFee, withBeacons, K, P)</code> for the bounty's
-              own jury: K jurors at the fee (at least the bounty's fee floor), plus bonuses for the P clustered, draw/promote
+              own jury: K jurors at the fee (at least the bounty's fee floor), plus bonuses for the P clustered (together as much as the K base fees, by default), draw/promote
               rewards, plus beacons if used — it grows with the jury size. A start adds the hunter bond (<code>startValue</code>). You only pay for what the round
               actually costs — the rest comes back. The fee block is clamped to the aggregator's live ceiling at start
               (<code>effectiveOracleParams(bountyId)</code>). Use the API's <code>/estimate-fee</code> endpoint (the

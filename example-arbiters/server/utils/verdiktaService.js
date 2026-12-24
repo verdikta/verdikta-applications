@@ -113,6 +113,11 @@ const AGGREGATOR_ABI = [
   "function maxJury() view returns (uint8)",
   "function maxTimeout() view returns (uint40)",
   "function getJury(bytes32 aggId) view returns (uint8 K, uint8 M, uint8 N, uint8 P, uint40 timeout)",
+  // bonusFactor() (tenths; bonus = fee x bonusFactor / 10 x K / P) and T_PLUS_DIVISOR() are the
+  // current source's; bonusMultiplier() (bonus = fee x it) is the earlier deployments'. Both are
+  // tried, so either contract is read.
+  "function bonusFactor() view returns (uint8)",
+  "function T_PLUS_DIVISOR() view returns (uint40)",
   "function bonusMultiplier() view returns (uint8)",
   "function tPlus() view returns (uint40)",
   "function revealWindow() view returns (uint40)",
@@ -424,19 +429,24 @@ class VerdiktaService {
   async getAggregatorConfig() {
     const agg = this._agg();
     try {
-      const [maxJury, maxTimeout, bonusMultiplier, maxOracleFee] = await Promise.all([
+      const [maxJury, maxTimeout, maxOracleFee] = await Promise.all([
         withRetry(() => agg.maxJury()),
         withRetry(() => agg.maxTimeout()),
-        withRetry(() => agg.bonusMultiplier()),
         withRetry(() => agg.maxOracleFee()),
       ]);
       // The rest is read tolerantly: a missing getter yields null, not a failed page.
       const num = (fn) => withRetry(fn).then((v) => Number(v)).catch(() => null);
       const str = (fn) => withRetry(fn).then((v) => String(v)).catch(() => null);
       const [
+        bonusFactor, bonusMultiplier, tPlusDivisor,
         tPlus, revealWindow, drawRewardFees, promoteRewardFees, requesterDrawPriority,
         settlePerRequest, dispatchGas, spreadFloor, roundCount, poolWei, beacons, paused,
       ] = await Promise.all([
+        // the current source has bonusFactor() and T_PLUS_DIVISOR(); an earlier deployment has
+        // bonusMultiplier() instead, and its rounds' T+ is tPlus() alone
+        num(() => agg.bonusFactor()),
+        num(() => agg.bonusMultiplier()),
+        num(() => agg.T_PLUS_DIVISOR()),
         num(() => agg.tPlus()),
         num(() => agg.revealWindow()),
         num(() => agg.drawRewardFees()),
@@ -454,7 +464,9 @@ class VerdiktaService {
       return {
         maxJury: Number(maxJury),
         maxTimeout: Number(maxTimeout),
-        bonusMultiplier: Number(bonusMultiplier),
+        bonusFactor,        // tenths (10 = 1.0): bonus = fee x bonusFactor / 10 x K / P; null on an earlier deployment
+        bonusMultiplier,    // earlier deployments only: bonus = fee x bonusMultiplier
+        tPlusDivisor,       // a round's T+ = max(tPlus, timeout / tPlusDivisor); null: tPlus alone
         tPlus,
         revealWindow,
         maxOracleFee: ethers.formatEther(maxOracleFee),
@@ -1270,9 +1282,32 @@ class VerdiktaService {
   // --- Round jury and slots ------------------------------------------------
 
   /**
+   * Whether the aggregator is a deployment from before M+ = K - max(1, floor((K - M) / 2)),
+   * the bonus factor and timeout / 6 as T+: it has no T_PLUS_DIVISOR() and still answers
+   * bonusMultiplier(). Cached once known; if neither getter answers (an RPC failure) the
+   * current rules are assumed for this call and nothing is cached.
+   */
+  async _legacyRules() {
+    if (this._legacy != null) return this._legacy;
+    const agg = this._agg();
+    try {
+      await agg.T_PLUS_DIVISOR();
+      this._legacy = false;
+    } catch {
+      try {
+        await agg.bonusMultiplier();
+        this._legacy = true;
+      } catch {
+        return false;
+      }
+    }
+    return this._legacy;
+  }
+
+  /**
    * The jury a round was requested with: getJury(aggId) → { K, M, N, P,
    * timeout, mPlus }, or null for an unknown round (K = 0). It is fixed at
-   * request, so it is cached.
+   * request, so it is cached. mPlus follows the aggregator's own rule (_legacyRules).
    */
   async _getJury(aggId) {
     const ck = String(aggId).toLowerCase();
@@ -1280,7 +1315,8 @@ class VerdiktaService {
     const j = await withRetry(() => this._agg().getJury(aggId));
     const K = Number(j.K);
     const jury = K === 0 ? null : {
-      K, M: Number(j.M), N: Number(j.N), P: Number(j.P), timeout: Number(j.timeout), mPlus: mPlus(K, Number(j.M)),
+      K, M: Number(j.M), N: Number(j.N), P: Number(j.P), timeout: Number(j.timeout),
+      mPlus: mPlus(K, Number(j.M), await this._legacyRules()),
     };
     if (jury) this._juryCache.set(ck, jury);
     return jury;

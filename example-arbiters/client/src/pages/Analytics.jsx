@@ -1647,11 +1647,18 @@ function Analytics() {
                     <span className="config-label">Max round timeout</span>
                     <span className="config-value">{data.system.aggregatorConfig.maxTimeout ?? '—'}s</span>
                   </div>
-                  <div className="config-item">
-                    <span className="config-label">Bonus Multiplier</span>
-                    <span className="config-value">{data.system.aggregatorConfig.bonusMultiplier}x</span>
-                  </div>
-                  <div className="config-item">
+                  {data.system.aggregatorConfig.bonusFactor != null ? (
+                    <div className="config-item" title="bonusFactor() / 10: each clustered reveal earns its fee × this × K / P, so a round's bonuses total this × its K base fees">
+                      <span className="config-label">Bonus Factor</span>
+                      <span className="config-value">{data.system.aggregatorConfig.bonusFactor / 10}× K/P</span>
+                    </div>
+                  ) : (
+                    <div className="config-item" title="bonusMultiplier(): each clustered reveal earns its fee × this (an aggregator deployed before the bonus factor)">
+                      <span className="config-label">Bonus Multiplier</span>
+                      <span className="config-value">{data.system.aggregatorConfig.bonusMultiplier ?? '—'}x</span>
+                    </div>
+                  )}
+                  <div className="config-item" title={data.system.aggregatorConfig.tPlusDivisor ? `tPlus(): a round's own commit window is this or its timeout / ${data.system.aggregatorConfig.tPlusDivisor}, whichever is longer` : 'tPlus()'}>
                     <span className="config-label">Commit window (T+)</span>
                     <span className="config-value">{data.system.aggregatorConfig.tPlus ?? '—'}s</span>
                   </div>

@@ -21,12 +21,12 @@ test('the presets the skill defaults to: Bondless Small needs no ETH price, the 
   assert.deepEqual([b.jury, b.quota, b.forfeitLine, b.bondUsd, b.feeFloorUsd, b.withBeacons], [{ K: 6, M: 5, N: 4, P: 3, timeout: 900 }, 3, 1, 0, 0, false]);
   assert.equal(presets.JURIES, undefined);
   // Every preset's jury passes the escrow's createBounty rule (K >= M >= N >= P >= 1, 2M > K, N <= 40, P >= 2 unless N = 1;
-  // R <= Q <= N), and its timeout is within the aggregator's defaults (T+ 155 < timeout <= maxTimeout 3600, K <= maxJury 50).
+  // R <= Q <= N), and its timeout is within the aggregator's defaults (T+ 155 < timeout <= maxTimeout 7200, K <= maxJury 50).
   for (const c of presets.CLASS_PRESETS) {
     const { K, M, N, P, timeout } = c.jury;
     assert.ok(P >= 1 && P <= N && N <= M && M <= K && N <= 40 && (P !== 1 || N === 1), c.key);
     assert.ok(c.forfeitLine <= c.quota && c.quota >= 1 && c.quota <= N, c.key);
-    assert.ok(K <= 50 && timeout > 155 && timeout <= 3600, c.key);
+    assert.ok(K <= 50 && timeout > 155 && timeout <= 7200, c.key);
   }
   // toBountyParams hands back a copy of the preset's jury, and takes the creator's own over it.
   const p = presets.toBountyParams('jumbo', 2500);

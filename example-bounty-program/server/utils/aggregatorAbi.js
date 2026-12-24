@@ -39,7 +39,12 @@ const AGGREGATOR_ABI = [
   'function maxTimeout() view returns (uint40)',
   'function tPlus() view returns (uint40)',
   'function revealWindow() view returns (uint40)',
+  // the bonus: bonusFactor (tenths; a clustered reveal earns its fee x bonusFactor / 10 x K / P) on contracts built
+  // from the 2026-12-24 source; bonusMultiplier (fee x it per clustered reveal) on the ones deployed before it
+  'function bonusFactor() view returns (uint8)',
   'function bonusMultiplier() view returns (uint8)',
+  // a round's own T+ is tPlus or its timeout / T_PLUS_DIVISOR, the longer (2026-12-24 source; absent before it)
+  'function T_PLUS_DIVISOR() view returns (uint40)',
   'function drawRewardFees() view returns (uint8)',
   'function promoteRewardFees() view returns (uint8)',
   'function spreadFloor() view returns (uint256)',

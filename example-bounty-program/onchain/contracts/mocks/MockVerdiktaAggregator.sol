@@ -10,7 +10,7 @@ import {IVerdiktaAggregator} from "../interfaces/IVerdiktaAggregator.sol";
 ///         reproduces what a requester can observe, with the real numbers, and nothing more:
 ///         - Poll-only: the aggregator never calls the requester. There is no receive().
 ///         - The request escrows maxTotalFee(maxFee, minFee, withBeacons, K, P) by the real formula,
-///           max(eff, minFee) x (K + B x P [+ quorum]) + eff x (drawRewardFees + promoteRewardFees):
+///           max(eff, minFee) x (K + K x bonusFactor / 10 [+ quorum]) + eff x (drawRewardFees + promoteRewardFees):
 ///           msg.value first, then credit for any shortfall, any excess value to credit.
 ///         - The jury (K, M, N, P, timeout) is the request's, stored per round (getJury), and checked
 ///           by the real rules (BadJury): K >= M >= N >= P >= 1, 2M > K, N <= 40, P >= 2 unless N = 1,
@@ -32,7 +32,7 @@ import {IVerdiktaAggregator} from "../interfaces/IVerdiktaAggregator.sol";
 /// @dev Test hooks stand in for the arbiters and the owner:
 ///         arbiters: scriptCommits, scriptReveals, scriptResult (a shortcut from any drawn phase),
 ///                   scriptBeacons, setPoolShortage;
-///         owner:    setLimits, setTimeouts, setRewards, setBonusMultiplier, setMaxOracleFee,
+///         owner:    setLimits, setTimeouts, setRewards, setBonusFactor, setMaxOracleFee,
 ///                   setArbiterFee (the jurors' posted fee; 0 = the ceiling),
 ///                   setBeacons, setPaused;
 ///         faults:   setRequestGasCost, setWithdrawBroken, setWithdrawBurnsGas.
@@ -86,8 +86,12 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
 
     // ---- configuration (owner-set on the real contract) ----
     uint8 public override maxJury = 50;
-    uint40 public override maxTimeout = 3600;
-    uint8 public bonusMultiplier = 3;
+    uint40 public override maxTimeout = 7200;
+    /// @notice The real bonusFactor, in tenths (10 = 1.0): a clustered reveal's bonus is its paid fee x
+    ///         bonusFactor / 10 x K / P, so a round's P bonuses total bonusFactor / 10 x its K base fees.
+    uint8 public bonusFactor = 10;
+    /// @notice The real T_PLUS_DIVISOR: a round's T+ is tPlus or timeout / 6, whichever is longer.
+    uint40 public constant T_PLUS_DIVISOR = 6;
     uint8 public drawRewardFees = 2;
     uint8 public promoteRewardFees = 1;
     uint40 public requesterDrawPriority = 30;
@@ -115,7 +119,7 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
         uint8 m;
         uint8 n;
         uint8 p;
-        uint8 bonusMult;
+        uint8 bonusFactor;
         uint8 drawFees;
         uint8 promoteFees;
         uint8 beaconFees;          // the quorum, fixed at request; 0 = no beacons
@@ -172,7 +176,7 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
     function setRewards(uint8 drawFees_, uint8 promoteFees_) external {
         (drawRewardFees, promoteRewardFees) = (drawFees_, promoteFees_);
     }
-    function setBonusMultiplier(uint8 b) external { bonusMultiplier = b; }
+    function setBonusFactor(uint8 b) external { if (b > 200) revert BadInput(); bonusFactor = b; }
     function setMaxOracleFee(uint256 fee) external { maxOracleFee = fee; }
     function setArbiterFee(uint256 fee) external { arbiterFee = fee; }
     function setBeacons(bool enabled, uint8 quorum) external { (beaconsEnabled, beaconQuorum) = (enabled, quorum); }
@@ -217,7 +221,10 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
         if (c > r.k) revert Unreachable();
         r.commits = uint8(c);
         for (uint256 i = 0; i < count; i++) emit CommitReceived(aggId, c - count + i, bytes32(c - count + i + 1));
-        uint256 mPlus = uint256(r.m) + (uint256(r.k) - r.m + 1) / 2;
+        // the real M+: K - max(1, (K - M) / 2), never below M
+        uint256 slack = (uint256(r.k) - r.m) / 2;
+        if (slack == 0 && r.k > r.m) slack = 1;
+        uint256 mPlus = uint256(r.k) - slack;
         if (c >= mPlus || (block.timestamp > r.windowEnd && c >= r.m)) _closeWindow(r, aggId);
     }
 
@@ -300,7 +307,7 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
         r.requester = msg.sender;
         r.phase = PH_DRAW;
         (r.k, r.m, r.n, r.p, r.timeout) = (j.K, j.M, j.N, j.P, j.timeout);
-        r.bonusMult = bonusMultiplier;
+        r.bonusFactor = bonusFactor;
         r.drawFees = drawRewardFees;
         r.promoteFees = promoteRewardFees;
         if (withBeacons) r.beaconFees = beaconQuorum;
@@ -318,17 +325,17 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
         emit RequestAIEvaluation(aggId, cids);
     }
 
-    function maxTotalFee(uint256 maxFee, uint256 minFee, bool withBeacons, uint8 K, uint8 P)
+    function maxTotalFee(uint256 maxFee, uint256 minFee, bool withBeacons, uint8 K, uint8 /* P: unused since the bonus term became bonusFactor / 10 x K fees */)
         public view override returns (uint256)
     {
         uint256 eff = maxFee < maxOracleFee ? maxFee : maxOracleFee;
         uint256 juror = minFee > eff ? minFee : eff;
-        uint256 n = uint256(K) + uint256(bonusMultiplier) * P;
+        uint256 n = uint256(K);
         if (withBeacons) {
             if (!beaconsEnabled) revert();   // the real call to beacons.quorum() on address(0)
             n += beaconQuorum;
         }
-        return juror * n + eff * (uint256(drawRewardFees) + promoteRewardFees);
+        return juror * n + juror * bonusFactor * K / 10 + eff * (uint256(drawRewardFees) + promoteRewardFees);
     }
 
     function sealSeed(bytes32 aggId) external override {
@@ -378,7 +385,8 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
         uint256 posted = arbiterFee != 0 && arbiterFee < r.eff ? arbiterFee : r.eff;
         uint256 juror = posted < r.minFee ? r.minFee : posted;
         r.phase = PH_COMMIT;
-        r.windowEnd = uint40(block.timestamp) + tPlus;
+        uint40 own = r.timeout / T_PLUS_DIVISOR;
+        r.windowEnd = uint40(block.timestamp) + (own > tPlus ? own : tPlus);
         r.deadline = uint40(block.timestamp) + r.timeout;
         for (uint256 i = 0; i < r.k; i++) emit BasePayment(aggId, i, ARBITERS, juror);
         ethOwed[ARBITERS] += juror * r.k;
@@ -595,7 +603,7 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
         r.justifications = justifications;
         uint256 posted = arbiterFee != 0 && arbiterFee < r.eff ? arbiterFee : r.eff;
         uint256 juror = posted < r.minFee ? r.minFee : posted;
-        uint256 bonus = juror * r.bonusMult;
+        uint256 bonus = juror * r.bonusFactor * r.k / (10 * uint256(r.p));
         for (uint256 i = 0; i < r.p; i++) emit BonusPayment(aggId, i, ARBITERS, bonus);
         ethOwed[ARBITERS] += bonus * r.p;
         r.bonuses = bonus * r.p;

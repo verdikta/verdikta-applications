@@ -1040,12 +1040,21 @@ function Analytics() {
                       <span className="config-value">{c.maxTimeout}s</span>
                     </div>
                   )}
-                  <div className="config-item">
-                    <span className="config-label">Bonus Multiplier</span>
-                    <span className="config-value">{c.bonusMultiplier}x</span>
-                  </div>
+                  {c.bonusFactor != null ? (
+                    <div className="config-item" title="A clustered reveal's bonus is its fee x the bonus factor x K / P: a round's P bonuses total the factor x its K base fees">
+                      <span className="config-label">Bonus Factor</span>
+                      <span className="config-value">{c.bonusFactor / 10}x</span>
+                    </div>
+                  ) : c.bonusMultiplier != null && (
+                    <div className="config-item" title="A clustered reveal's bonus is its fee x the multiplier">
+                      <span className="config-label">Bonus Multiplier</span>
+                      <span className="config-value">{c.bonusMultiplier}x</span>
+                    </div>
+                  )}
                   {c.tPlus != null && (
-                    <div className="config-item" title="After T+ from the draw the window closes once M commits are in">
+                    <div className="config-item" title={c.tPlusDivisor
+                      ? `After T+ from the draw the window closes once M commits are in. A round's own T+ is this or its timeout / ${c.tPlusDivisor}, whichever is longer`
+                      : 'After T+ from the draw the window closes once M commits are in'}>
                       <span className="config-label">Commit Window (T+)</span>
                       <span className="config-value">{c.tPlus}s</span>
                     </div>

@@ -64,7 +64,7 @@ test('buckets submissions by the Q-of-N outcome, not acceptance against the thre
 });
 
 test('/system sends the escrow\'s one aggregator and its config (jury limits, not a jury)', async () => {
-  const cfg = { aggregator: '0xa0', maxJury: 50, maxTimeout: 3600, tPlus: 155, revealWindow: 120 };
+  const cfg = { aggregator: '0xa0', maxJury: 50, maxTimeout: 7200, tPlus: 155, revealWindow: 120 };
   mockVerdikta = {
     healthCheck: async () => ({ healthy: true, aggregatorAddress: '0xa0', keeperAddress: '0xk', config: cfg }),
   };
@@ -73,5 +73,5 @@ test('/system sends the escrow\'s one aggregator and its config (jury limits, no
   expect(res.body.data.verdikta.aggregatorAddress).toBe('0xa0');
   expect(res.body.data.verdikta.aggregators).toBeUndefined();
   expect(res.body.data.aggregatorConfigs).toBeUndefined();
-  expect(res.body.data.aggregatorConfig).toMatchObject({ maxJury: 50, maxTimeout: 3600, tPlus: 155 });
+  expect(res.body.data.aggregatorConfig).toMatchObject({ maxJury: 50, maxTimeout: 7200, tPlus: 155 });
 });

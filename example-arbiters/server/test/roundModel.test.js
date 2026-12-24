@@ -12,8 +12,18 @@ test('decodeSlotFlags and mPlus', () => {
   assert.equal(decodeSlotFlags(D | C | P | R | CT | 32).inCluster, true);   // in the result's cluster
   assert.equal(decodeSlotFlags(D | 64).declined, true);                     // answered with a decline
   assert.equal(decodeSlotFlags(D).committed, false);
-  assert.equal(mPlus(6, 5), 6);
+  // M+ = K - max(1, floor((K - M) / 2)), never below M
+  assert.equal(mPlus(6, 5), 5);
   assert.equal(mPlus(8, 5), 7);
+  assert.equal(mPlus(21, 16), 19);
+  assert.equal(mPlus(50, 38), 44);
+  assert.equal(mPlus(12, 9), 11);
+  assert.equal(mPlus(9, 8), 8);
+  assert.equal(mPlus(5, 5), 5);
+  // an aggregator deployed before that rule (no T_PLUS_DIVISOR()): M + ceil((K - M) / 2)
+  assert.equal(mPlus(6, 5, true), 6);
+  assert.equal(mPlus(9, 8, true), 9);
+  assert.equal(mPlus(21, 16, true), 19);
 });
 
 test('a settled round is completed, a finalized one awaits settlement', () => {
@@ -131,7 +141,7 @@ test('slotOutcome: finished round', () => {
   const idle = so({ settlePhase: PHASE.FINAL, flags: D });
   assert.equal(idle.code, CODE.NOCOMMIT_FINISHED);
   assert.equal(idle.tDelta, -pts.idle);
-  assert.equal(pts.idle, 50);
+  assert.equal(pts.idle, 20);
   assert.equal(idle.frozenSkip, true);
   // never dispatched: nothing; and nothing in a round that failed at reveal
   assert.equal(so({ settlePhase: PHASE.FINAL, flags: 0 }).scored, false);

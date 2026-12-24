@@ -980,7 +980,7 @@ contract BountyEscrow {
     }
 
     /// @notice The oracle settings that startPreparedSubmission will actually forward RIGHT NOW.
-    /// @dev Upstream configuration policy: the aggregator's fee ceiling, bonus multiplier and
+    /// @dev Upstream configuration policy: the aggregator's fee ceiling, bonus factor and
     ///      rewards are owner-settable and may change after a bounty is created (the jury and its
     ///      timeout are the bounty's, fixed with it). Creation validates the creator's settings against the
     ///      ceiling of that moment only. At start the escrow reads the live ceiling and CLAMPS:
@@ -1041,7 +1041,7 @@ contract BountyEscrow {
         // Q <= N was checked at create against the bounty's own jury, which never changes.
 
         // The requirement is recomputed HERE from the bounty's fee policy: the aggregator's
-        // maxTotalFee depends on owner-settable parameters (fee ceiling, bonus multiplier,
+        // maxTotalFee depends on owner-settable parameters (fee ceiling, bonus factor,
         // rewards), so any earlier figure is only an estimate. Checking against the live value
         // means a parameter change can never strand a prepared submission.
         OracleParams memory o = _effectiveOracle(b);   // clamped to the aggregator's live ceiling

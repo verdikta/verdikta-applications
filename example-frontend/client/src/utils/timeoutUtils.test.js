@@ -90,12 +90,13 @@ function makeChain({
   };
   const ts = () => T0 + Math.floor(c.t / 1000);
   const num = () => B0 + Math.floor(c.t / 2000);
-  const mPlus = M + Math.ceil((K - M) / 2);
+  const mPlus = Math.max(M, K - Math.max(1, Math.floor((K - M) / 2)));
+  const tPlus = Math.max(155, Math.floor(timeout / 6)); // the round's own T+
 
   const draw = () => {
     c.phase = PHASE.COMMIT;
     c.drawnAt = ts();
-    c.windowEnd = ts() + 155;
+    c.windowEnd = ts() + tPlus;
     c.deadline = ts() + timeout;
   };
 
@@ -331,7 +332,7 @@ describe('driving a round with the user wallet', () => {
   });
 
   test('closes the commit window after T+ when M but not M+ arbiters committed', async () => {
-    const c = makeChain({ commits: 5 }); // M = 5, M+ = 6
+    const c = makeChain({ K: 8, commits: 5 }); // Medium: M = 5, M+ = 7
     const result = await drive(c).promise;
 
     expect(result.status).toBe('fulfilled');
@@ -449,7 +450,8 @@ describe('rounds that end without a refund to the user', () => {
   });
 
   test('M commits but the window never closed by the deadline: no settle is sent', async () => {
-    const c = makeChain({ startPhase: PHASE.COMMIT, startTime: 400_000 });
+    // Medium (M = 5, M+ = 7): 5 commits do not close the window by themselves
+    const c = makeChain({ K: 8, startPhase: PHASE.COMMIT, startTime: 400_000 });
     c.drawnAt = T0 + 10;
     c.commits = 5;
     c.windowEnd = T0 + 165;

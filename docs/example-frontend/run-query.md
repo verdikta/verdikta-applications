@@ -97,7 +97,7 @@ The aggregator is Verdikta's v2 `ReputationAggregator`. In v2 the query transact
 - **Wallet Connected**: MetaMask must be connected
 - **Network**: The wallet is switched to the network selected in the header, Base or Base Sepolia
 - **Aggregator**: A v2 aggregator address must be selected. The v1 aggregators do not work with this page (see [Contract Management](contract-management.md))
-- **ETH**: Your wallet needs ETH for the evaluation prepayment (0.0018 ETH with the application's settings and the Small jury, see [Cost Considerations](#cost-considerations)) and for the gas of each transaction. No LINK is needed
+- **ETH**: Your wallet needs ETH for the evaluation prepayment (0.0015 ETH with the application's settings and the Small jury; 0.0018 ETH on the testnet contracts until the next deployment, see [Cost Considerations](#cost-considerations)) and for the gas of each transaction. No LINK is needed
 
 ### Transaction Steps
 
@@ -125,7 +125,7 @@ Before each transaction the page checks, without a transaction (a dry run from y
 |---|---|---|---|
 | 1 Draw | The jury has not been drawn yet | `drawJury(aggId)`, from two blocks after the request (a few seconds) | Within 30 seconds of the request only the requester earns the **draw reward**, 2 × the per-arbiter fee ceiling; after that anyone who draws earns it |
 | 2 Beacons (only with beacons) | The first `drawJury` started a beacon stage | A second `drawJury` once the beacon values are in | The draw reward, within 30 seconds of the last needed beacon value |
-| 3 Commit | The drawn arbiters commit their answers. The window closes by itself when enough have committed | `closeCommits(aggId)`, only if the commit window (`tPlus()`, 155 s by default) is over with at least M commits but not enough to close it | No reward |
+| 3 Commit | The drawn arbiters commit their answers. The window closes by itself when enough have committed | `closeCommits(aggId)`, only if the round's commit window (`tPlus()`, 155 s by default, or a sixth of the round's timeout if that is longer) is over with at least M commits but not enough to close it (with the Small jury the fifth commit closes it, so this call is not needed) | No reward |
 | 4 Closing | The commit window is closed | `promote(aggId)`, from two blocks after the close | The caller earns the **promote reward**, 1 × the fee ceiling |
 | 5 Reveal | The promoted arbiters reveal; the last needed reveal finalizes the round | Nothing | |
 | 6 Final | The result is ready: the page opens the Results page | Nothing | |
@@ -208,8 +208,8 @@ Common errors and solutions:
 
 ### How the Prepayment Works
 - The application sets a fee ceiling of 0.0001 ETH per arbiter (`MAX_FEE` in `client/src/App.js`), clamped by the aggregator to its `maxOracleFee()`, and no fee floor (`MIN_FEE = 0`)
-- The aggregator's worst case is `maxTotalFee(maxFee, minFee, withBeacons, K, P)` = max(fee, floor) × (K + B × P [+ beacon quorum]) + fee × (2 + 1), where K arbiters are drawn and P are paid a bonus of B times their fee (the request's jury), and 2 and 1 are the draw and promote rewards. With the Small jury (K = 6, P = 3) and B = 3 that is 0.0001 × 15 + 0.0001 × 3 = 0.0018 ETH; with Jumbo (K = 50, P = 17, beacons) 0.0001 × 103 + 0.0001 × 3 = 0.0106 ETH. The banner at the top of the page shows the amount the contract returns
-- The round then costs what the drawn arbiters charge: each of the K arbiters drawn is credited its own fee (at least the floor), and each arbiter whose revealed answer is in the winning cluster gets B times its fee on top
+- The aggregator's worst case is `maxTotalFee(maxFee, minFee, withBeacons, K, P)` = max(fee, floor) × (K + K × F [+ beacon quorum]) + fee × (2 + 1), where K arbiters are drawn (the request's jury), F is the bonus factor (`bonusFactor()` / 10, 1.0 by default: a round's bonuses total F × its K base fees, whatever P is), and 2 and 1 are the draw and promote rewards. With the Small jury (K = 6) that is 0.0001 × 12 + 0.0001 × 3 = 0.0015 ETH; with Jumbo (K = 50, beacons) 0.0001 × 102 + 0.0001 × 3 = 0.0105 ETH. The testnet contracts still escrow K + 3 × P in place of K + K (0.0018 ETH for Small, 0.0106 ETH for Jumbo) until the next deployment. The banner at the top of the page shows the amount the contract returns
+- The round then costs what the drawn arbiters charge: each of the K arbiters drawn is credited its own fee (at least the floor), and each arbiter whose revealed answer is in the winning cluster gets its fee × F × K / P on top (2 fees in a Small jury)
 - The rest of the prepayment is returned as **prepay credit** held in the aggregator, when the round finalizes or is settled, except in the cases listed in [If the Round Misses Its Deadline](#5-if-the-round-misses-its-deadline) and [If You Decline a Transaction or Leave the Page](#6-if-you-decline-a-transaction-or-leave-the-page), where it goes to the arbiters that committed or to the arbiter pool. Credit is applied automatically to your next query, and the **"Withdraw credit"** button on this page sends it back to your wallet
 
 ### Cost Factors

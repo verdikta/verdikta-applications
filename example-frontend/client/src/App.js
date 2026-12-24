@@ -219,10 +219,11 @@ function App() {
   // fee is ~0.0001 ETH; the aggregator's maxOracleFee ceiling (0.0004 ETH) clamps anything
   // higher, so this sits safely under it. The v2 aggregator's worst-case prepay is
   //   maxTotalFee(maxFee, minFee, withBeacons, K, P)
-  //     = max(eff, minFee) * (K + B*P [+ beacon quorum]) + eff * (draw 2 + promote 1)
-  // with eff = min(maxFee, maxOracleFee) and K, P the request's jury. With the Small jury
-  // (K = 6, P = 3), B = 3 and no floor or beacons:
-  // 0.0001 * 15 + 0.0001 * 3 = 0.0018 ETH. The draw and promote rewards (3 fees) come back
+  //     = max(eff, minFee) * (K + K * bonusFactor / 10 [+ beacon quorum]) + eff * (draw 2 + promote 1)
+  // with eff = min(maxFee, maxOracleFee) and K the request's jury (P is ignored). With the
+  // Small jury (K = 6), bonusFactor = 10 and no floor or beacons:
+  // 0.0001 * 12 + 0.0001 * 3 = 0.0015 ETH (the contracts deployed before the bonus factor
+  // escrow K + 3 * P: 0.0001 * 15 + 0.0001 * 3 = 0.0018 ETH). The draw and promote rewards (3 fees) come back
   // to the user's prepay credit when the page's wallet makes those calls (the draw reward
   // only within 30 s of the request).
   const MAX_FEE = parseEther("0.0001"); // returns a bigint

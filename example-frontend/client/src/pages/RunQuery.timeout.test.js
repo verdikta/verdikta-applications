@@ -29,7 +29,7 @@ function resetChain() {
     deadline: 0,
     windowEnd: 0,
     commits: 0,
-    maxCommits: 6, // M+ = 6 for K = 6, M = 5: the window closes by itself
+    maxCommits: 6, // M+ = 5 for K = 6, M = 5: the fifth commit closes the window by itself
     revealAfter: 20, // seconds from promotion to the result (null: never)
     evaluation: [[], '', false],
     wallet: () => undefined, // (fn) => an Error to throw instead of sending
@@ -54,7 +54,7 @@ function mockTick() {
   const c = mockChain;
   if (c.phase === 3) {
     c.commits = Math.min(c.maxCommits, Math.floor((timestamp - c.drawnAt) / 10));
-    if (c.commits >= 6) {
+    if (c.commits >= 5) {
       c.phase = 4;
       c.closeBlock = number;
     }
@@ -105,7 +105,7 @@ jest.mock('ethers', () => {
 
       this.maxTotalFee = async (maxFee, minFee, withBeacons, K, P) => {
         c.maxTotalFeeArgs = [maxFee, minFee, withBeacons, K, P];
-        return maxFee * 18n;
+        return maxFee * 15n; // Small: K + K + 3 fees
       };
       this.ethOwed = async () => c.ethOwed;
       // the round's own jury; zero for an unknown round, like the contract
@@ -342,7 +342,7 @@ test('the request has the 10 v2 arguments, the default Small jury, and attaches 
   expect([alpha, maxFee, minFee, baseCost, scaling, cls, withBeacons]).toEqual([500, MOCK_MAX_FEE, 0n, 1000000000000n, 10, 128, false]);
   expect(jury).toEqual({ K: 6, M: 5, N: 4, P: 3, timeout: 900 });
   expect(mockChain.maxTotalFeeArgs).toEqual([MOCK_MAX_FEE, 0n, false, 6, 3]);
-  expect(request.overrides.value).toBe(MOCK_MAX_FEE * 18n);
+  expect(request.overrides.value).toBe(MOCK_MAX_FEE * 15n);
   expect(request.signer.isSigner).toBe(true);
   // the ABI encodes the jury as the tuple (uint8, uint8, uint8, uint8, uint40)
   const { Interface } = jest.requireActual('ethers');
@@ -356,7 +356,7 @@ test('the jury setting goes with the request and its quote (Jumbo, with beacons)
   const jumbo = { K: 50, M: 38, N: 27, P: 17, timeout: 900 };
   render(<Harness jury={jumbo} withBeacons />);
   await act(flush);
-  // the banner's quote before the contract is read uses the jury: 0.0001 x (50 + 3 x 17 + 2) + 0.0001 x 3
+  // the banner's quote before the contract is read uses the jury: 0.0001 x (50 + 50 + 2) + 0.0001 x 3
   expect(screen.getByTestId('request-jury')).toHaveTextContent('50/38/27/17, 900 s');
   fireEvent.click(screen.getByRole('button', { name: 'Run Query' }));
   await advance(2);
@@ -376,8 +376,8 @@ test('the page tells the user which wallet transactions follow and who earns wha
   expect(steps).toHaveTextContent('promote');
   expect(steps).toHaveTextContent('1 × the per-arbiter fee');
   expect(steps).toHaveTextContent('closeCommits');
-  // the banner's default quote is the v2 formula for the Small jury: 0.0001 x (6 + 3 x 3) + 0.0001 x 3
-  expect(screen.getByText(/Queries are paid in/)).toHaveTextContent('0.0018 ETH');
+  // the banner's default quote is the v2 formula for the Small jury: 0.0001 x (6 + 6) + 0.0001 x 3
+  expect(screen.getByText(/Queries are paid in/)).toHaveTextContent('0.0015 ETH');
   expect(screen.getByTestId('request-jury')).toHaveTextContent('6/5/4/3, 900 s');
 });
 

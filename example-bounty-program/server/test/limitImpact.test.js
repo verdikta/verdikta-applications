@@ -3,7 +3,7 @@
 // committed ABIs.
 const { juryProblemUnder, impactOf, parseArgs } = require('../scripts/limitImpact');
 
-const CURRENT = { maxJury: 50, maxTimeout: 3600, tPlus: 155, shortlist: 60 };
+const CURRENT = { maxJury: 50, maxTimeout: 7200, tPlus: 155, shortlist: 60 };
 const SMALL = { K: 6, timeout: 900 };
 const JUMBO = { K: 50, timeout: 900 };
 
@@ -15,7 +15,7 @@ describe('limitImpact', () => {
     expect(juryProblemUnder(CURRENT, { K: 6, timeout: 156 })).toBe('timeout below 900 s');
     expect(juryProblemUnder(CURRENT, { K: 6, timeout: 899 })).toBe('timeout below 900 s');
     expect(juryProblemUnder(CURRENT, { K: 6, timeout: 900 })).toBe('');
-    expect(juryProblemUnder(CURRENT, { K: 6, timeout: 3601 })).toBe('timeout above maxTimeout');
+    expect(juryProblemUnder(CURRENT, { K: 6, timeout: 7201 })).toBe('timeout above maxTimeout');
     expect(juryProblemUnder({ ...CURRENT, maxTimeout: 200000 }, { K: 6, timeout: 90000 })).toBe('timeout above one day');
     expect(juryProblemUnder(CURRENT, { K: 51, timeout: 900 })).toBe('K above maxJury');
     expect(juryProblemUnder({ ...CURRENT, maxJury: 100 }, { K: 61, timeout: 900 })).toBe("K above the keeper's shortlist");

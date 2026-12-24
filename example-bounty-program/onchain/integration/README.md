@@ -3,7 +3,7 @@
 The unit tests in `../test` run BountyEscrow against `MockVerdiktaAggregator`. This opt-in suite
 runs it against the real v2 `ReputationAggregator`, `ReputationKeeper` and `JuryBeacons` from
 verdikta-dispatcher, with arbiters driven through the dispatcher's `TestOperator`. One aggregator
-(limits set with `setLimits(50, 3600, 155)`) serves every bounty: Small (6/5/4/3), a 12-arbiter jury
+(limits set with `setLimits(50, 7200, 155)`) serves every bounty: Small (6/5/4/3), a 12-arbiter jury
 and Jumbo (50/38/27/17) bounties each send their own jury with every request. It covers what the mock
 does not model:
 

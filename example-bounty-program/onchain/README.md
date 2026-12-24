@@ -37,6 +37,22 @@ npm test
 
 Convenience deployment wrappers: `deploy_testnet.sh`, `deploy_mainnet.sh`.
 
+### A keeper without the website
+
+`scripts/chain-keeper.js` moves bounty rounds along (draw, close commits, promote, close a failed
+round, expire a re-run, finalize a result that does not pass) from any funded account, reading
+only the chain. It follows the rules of the site's keeper (`server/utils/roundKeeper.js`) and
+needs no website, database or index, so rounds keep moving when the site is down.
+
+```
+node scripts/chain-keeper.js --rpc <url> --escrow <address> --dry-run      # prints what is due
+KEEPER_PRIVATE_KEY=0x... node scripts/chain-keeper.js --rpc <url> --escrow <address>
+node scripts/chain-keeper.js --help
+```
+
+`npm run test:integration` runs it against the real v2 contracts
+(`integration/test/chainKeeper.test.js`). It has not been run on a live network.
+
 ## Environment
 
 See `.env.example`. Required:

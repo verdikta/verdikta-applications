@@ -81,6 +81,7 @@ Financial scripts load exported configuration and the stable `~/.config/verdikta
 - `VERDIKTA_WALLET_PASSWORD_FILE`: optional path to a mode-600 password file outside the skill, used when the variable is unset. Needed for OpenClaw agents on the Codex harness, whose shells do not receive injected skill secrets.
 - `VERDIKTA_BOT_FILE`: existing API identity file (stable secrets directory default).
 - `VERDIKTA_SPEND_POLICY`: path to an owner-reviewed limits JSON. See `references/commission.md`.
+- `VERDIKTA_DIRECT`: optional. Set to `1` when the website is unreachable. The escrow scripts then make no call to the site: they accept the escrow on the reviewed address and code hash in `scripts/deployments.json`, both checked on chain, and every transaction check and spend limit still applies. `claim_bounty.js` (draw, close commits, promote, finalize, close a failed round, re-run, expire, recover a refund) and `recover_funds.js` then work with the site down. `create_bounty.js`, `submit_to_bounty.js`, `preflight.js` and `bounty_worker_min.js` still need the site, which builds and pins the archives and lists the jobs. Leave it unset in normal use: the site's answer is how the scripts learn that Verdikta has moved to a new escrow.
 
 Use Base Sepolia for separately authorized funded QA. This implementation task does not authorize funded QA. Optional RPC overrides remain subject to chain and bytecode validation.
 

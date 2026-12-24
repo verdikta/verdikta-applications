@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { Contract, getAddress } from 'ethers';
-import { abi, deployments, escrowDeployment, verifyDeployment, verifyTransaction, verifySignedTransaction, uint, AGGREGATOR_METHODS } from './_transaction-guards.js';
+import { abi, deployments, escrowDeployment, verifyDeployment, verifyDeploymentOnChain, verifyTransaction, verifySignedTransaction, uint, AGGREGATOR_METHODS } from './_transaction-guards.js';
 const approvedProviders = new WeakMap();
 let reservedWei = 0n;
 // closeFailedRound settles (or cancels) the round on the aggregator inside a try/catch: one outcome per juror plus the
@@ -10,8 +10,18 @@ let reservedWei = 0n;
 export const MIN_GAS_LIMIT = Object.freeze({ closeFailedRound: 2_500_000n });
 // The live value each payable call must attach: a first start takes the prepay plus the hunter bond, a re-run the prepay.
 const LIVE_VALUE = Object.freeze({ submitAndStart: 'startValue', startPreparedSubmission: 'startValue', rerunSubmission: 'requiredPrepay' });
-export async function preflightDeployment(network, provider, baseUrl) {
+// Direct mode: with VERDIKTA_DIRECT=1 (or { direct: true }) the website is not contacted at all. The escrow is accepted
+// on the reviewed address and runtime code hash in deployments.json, both checked on chain, so claim, finalize, recover
+// and withdraw work with the site unreachable. What is given up is the site's own statement that it still serves this
+// escrow: if Verdikta has moved to a new escrow, direct mode keeps acting on the reviewed one until deployments.json
+// is updated. Scripts that need the site for something else (building and pinning archives, listing jobs) still need it.
+export async function preflightDeployment(network, provider, baseUrl, { direct = process.env.VERDIKTA_DIRECT === '1' } = {}) {
   const d = escrowDeployment(network);
+  if (direct) {
+    const address = await verifyDeploymentOnChain(network, provider);
+    approvedProviders.set(provider, { network });
+    return address;
+  }
   if (`${baseUrl.replace(/\/+$/, '')}/api/docs` !== d.docsUrl) throw new Error('Use the reviewed network API origin');
   const res = await fetch(d.docsUrl, { redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(15000) });
   if (!res.ok || !res.headers.get('content-type')?.includes('application/json')) throw new Error('Live docs unavailable');

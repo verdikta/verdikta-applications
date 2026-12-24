@@ -153,13 +153,16 @@ describe("BountyEscrow x real v2 aggregator", function () {
   async function runRound(scn, b, s, round, { pw, viaCloseCommits = false, oneNumber = false, mixLen = false }) {
     const agg = round.drv.agg;
     const [K, M, N] = (await agg.getJury(round.aggId)).map(Number);
-    const mPlus = M + Math.ceil((K - M) / 2);
+    // the aggregator's M+ (dispatcher, 2026-12-24): K - max(1, (K - M) / 2), never below M
+    const mPlus = Math.max(M, K - Math.max(1, Math.floor((K - M) / 2)));
     const nCommit = viaCloseCommits ? M : mPlus;
     const plan = vectorsFor(nCommit, M, N, pw, oneNumber);
     if (mixLen) plan[0].vec = [plan[0].vec[plan[0].vec.length - 1]];   // one juror answers with one number
     const slots = Object.keys(round.slots).map(Number).sort((a, b2) => a - b2).slice(0, nCommit);
     for (let i = 0; i < nCommit; i++) { round.slots[slots[i]].pass = plan[i].pass; await round.drv.commit(round, slots[i], plan[i].vec); }
-    if (viaCloseCommits) {
+    // with one spare seat (6/5) M+ = M: the M-th commit closes the phase itself and no closeCommits is due
+    // (chainKeeper.test.js runs CLOSE_COMMITS on an 8/5 jury)
+    if (viaCloseCommits && !round.closing) {
       await lens(scn, "M commits, before T+", b, s, "AWAIT_ORACLE");
       await time.increase(Number(await agg.tPlus()) + 1);
       await lens(scn, "M commits, after T+", b, s, "CLOSE_COMMITS");

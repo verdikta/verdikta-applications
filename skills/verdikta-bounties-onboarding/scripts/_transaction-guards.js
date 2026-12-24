@@ -184,6 +184,14 @@ export function verifyTransaction(tx, { network, method, args, value = 0n, maxVa
   if (!method || !Array.isArray(args) || tx.data?.toLowerCase() !== (onAggregator ? aggregatorIface : iface).encodeFunctionData(method, args).toLowerCase()) throw new Error('Transaction calldata/ABI drift');
   return { to, data: tx.data, value: BigInt(value), chainId: deployment.chainId };
 }
+/** The on-chain half of verifyDeployment, with no docs from the site: the chain id, then the pinned runtime code hash. */
+export async function verifyDeploymentOnChain(network, provider) {
+  const d = escrowDeployment(network);
+  if (Number((await provider.getNetwork()).chainId) !== d.chainId) throw new Error('Deployment chain mismatch');
+  const code = await provider.getCode(d.address);
+  if (code === '0x' || keccak256(code) !== d.codeHash) throw new Error('Live contract bytecode drift');
+  return d.address;
+}
 export async function verifyDeployment(network, provider, docs) {
   const d = escrowDeployment(network);
   if (Number((await provider.getNetwork()).chainId) !== d.chainId || Number(docs?.contract?.chainId) !== d.chainId) throw new Error('Deployment chain mismatch');

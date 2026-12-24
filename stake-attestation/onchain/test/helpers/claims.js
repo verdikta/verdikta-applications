@@ -70,15 +70,16 @@ const ORACLE = {
   // the jury every round of the listing asks for: the Small class preset (K, M, N, P, timeout)
   jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 },
 };
-// The v2 mock's maxTotalFee at its defaults, no floor, no beacons: eff x (K + B x P) + eff x (draw
-// + promote rewards) = eff x (6 + 3 x 3 + 2 + 1) = 18 eff, eff = min(fee, ceiling). quote() is
+// The v2 mock's maxTotalFee at its defaults, no floor, no beacons: eff x (K + K x bonusFactor / 10)
+// + eff x (draw + promote rewards) = eff x (6 + 6 + 2 + 1) = 15 eff, eff = min(fee, ceiling). F is
+// the bonusFactor, in tenths; P is not in the formula (a round's P bonuses total K x F / 10 fees). quote() is
 // the formula; a test that moves the aggregator's settings reads the live quote (commitPrice,
 // disputeFee) instead, and "FEE is the live quote" holds the two equal.
-const QUOTE = { K: 6n, B: 3n, P: 3n, DRAW: 2n, PROMOTE: 1n };
+const QUOTE = { K: 6n, F: 10n, DRAW: 2n, PROMOTE: 1n };
 function quote(fee, { ceiling = parseEther("0.0004"), minFee = 0n, beacons = 0n, q = QUOTE } = {}) {
   const eff = fee < ceiling ? fee : ceiling;
   const juror = minFee > eff ? minFee : eff;
-  return juror * (q.K + q.B * q.P + beacons) + eff * (q.DRAW + q.PROMOTE);
+  return juror * (q.K + beacons) + (juror * q.F * q.K) / 10n + eff * (q.DRAW + q.PROMOTE);
 }
 const FEE = quote(ORACLE.maxOracleFee);
 const DISPUTE_FEE = quote(ORACLE.disputeMaxOracleFee); // the same for the dispute panel's fee

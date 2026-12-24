@@ -541,26 +541,26 @@ test('P32: status reads the reveal deadline from the chain and says when a relea
 test('P32: a failed round\'s cost is its own numbers in ETH (getRoundInfo), with where the rest went and no dollar figure', async () => {
   const { ABSTAIN_COSTS, ABSTAIN_BY_CLAIM, ABSTAIN_BY_HOST, retriggerNotice } = await import('../src/index.js');
   for (const text of [ABSTAIN_COSTS, ABSTAIN_BY_CLAIM, ABSTAIN_BY_HOST, retriggerNotice({ claimId: 1n, valueWei: 1n, deadline: 2n })]) assert.doesNotMatch(text, /\$/, text);
-  // the listing's oracle fee is 0.00012 ETH; the v2 mock escrows 18 of it (K + B x P + the draw and promote rewards).
+  // the listing's oracle fee is 0.00012 ETH; the v2 mock escrows 15 of it (K + K x bonusFactor / 10 + the draw and promote rewards).
   // Drawn by a stranger within 30 s (no reward), the six jurors' base fees take 0.00072 ETH, and with too few commits
-  // the other 0.00144 ETH comes back to the hunter.
+  // the other 0.00108 ETH comes back to the hunter.
   const { dir, claimId } = await revealed();
-  assert.equal((await w.sa.getClaim(claimId)).prepayWei, 2160000000000000n);
+  assert.equal((await w.sa.getClaim(claimId)).prepayWei, 1800000000000000n);
   await timeOut(claimId);
   for (const finalized of [false, true]) {
     if (finalized) await (await w.sa.finalize(claimId)).wait();
     const s = await w.hunter({ signer: undefined }).status({ claimDir: dir });
     assert.equal(s.state, finalized ? 'RoundFailed' : 'Revealed');
-    assert.equal(s.failedRound.prepayWei, 2160000000000000n);
+    assert.equal(s.failedRound.prepayWei, 1800000000000000n);
     assert.equal(s.failedRound.spentWei, 720000000000000n);
-    assert.equal(s.failedRound.refundWei, 1440000000000000n);
+    assert.equal(s.failedRound.refundWei, 1080000000000000n);
     assert.equal(s.failedRound.refundTo, 'hunter');
-    for (const amount of ['0.00072 ETH', '0.00216 ETH', '0.00144 ETH']) assert.ok(s.next.includes(amount), `${amount}: ${s.next}`);
+    for (const amount of ['0.00072 ETH', '0.0018 ETH', '0.00108 ETH']) assert.ok(s.next.includes(amount), `${amount}: ${s.next}`);
     assert.doesNotMatch(s.next, /not back to you/);
     assert.match(s.next, /bond comes back to you at expiry/);
     assert.doesNotMatch(s.next, /\$/);
   }
-  // M commits that nobody promoted: the jurors that committed share the rest (the aggregator's settle pays them,
+  // M commits (on Small the M-th closes the window: M+ = M) that nobody promoted: the jurors that committed share the rest (the aggregator's settle pays them,
   // CommitPayment, counted in its rewards), before finalize and after, with the same split either way
   const t = await revealed();
   await w.draw(t.requestId);
@@ -571,7 +571,7 @@ test('P32: a failed round\'s cost is its own numbers in ETH (getRoundInfo), with
     const s = await w.hunter({ signer: undefined }).status({ claimId: t.claimId });
     assert.equal(s.failedRound.refundTo, 'committers');
     assert.equal(s.failedRound.spentWei, 720000000000000n, 'the base fees only: the committers\' shares are the rest');
-    assert.equal(s.failedRound.refundWei, 1440000000000000n);
+    assert.equal(s.failedRound.refundWei, 1080000000000000n);
     assert.match(s.next, /equally among the jurors that committed, not back to you/);
     assert.doesNotMatch(s.next, /treasury/);
   }

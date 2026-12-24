@@ -193,14 +193,14 @@ test('an ordinary commit signs the live price as it always did, whatever moved s
     const l = await w.listing();
     const quoted = await w.sa.commitPrice(l.listingId);
     const onStep = async (step) => {
-      if (step === 'prepare:saved') await (await w.aggregator.setBonusMultiplier(5n)).wait();
+      if (step === 'prepare:saved') await (await w.aggregator.setBonusFactor(20n)).wait();
     };
     const r = await w.hunter({ onStep }).commit({ claimDir: makeClaimDir(), listingId: l.listingId, acknowledge: true });
     const price = await w.sa.commitPrice(l.listingId);
     assert.ok(price > quoted);
     assert.equal((await w.provider.getTransaction(r.commitTx)).value, price, 'the price read as it signed');
   } finally {
-    await (await w.aggregator.setBonusMultiplier(3n)).wait();
+    await (await w.aggregator.setBonusFactor(10n)).wait();
   }
 });
 
@@ -597,7 +597,7 @@ test('a commit\'s prepared folder that a late run takes over is a late claim\'s 
         if (prop === 'getLogs') {
           return async (filter) => {
             searches += 1;
-            if (searches === 2) await (await w.aggregator.setBonusMultiplier(5n)).wait();
+            if (searches === 2) await (await w.aggregator.setBonusFactor(20n)).wait();
             return target.getLogs(filter);
           };
         }
@@ -621,7 +621,7 @@ test('a commit\'s prepared folder that a late run takes over is a late claim\'s 
     assert.equal(fs.readFileSync(statePath(dir, 'keys.json')).toString('base64'), kept['keys.json']);
     assert.equal(await w.claimCount(), m.claims + 1n);
   } finally {
-    await (await w.aggregator.setBonusMultiplier(3n)).wait();
+    await (await w.aggregator.setBonusFactor(10n)).wait();
   }
 });
 
@@ -698,7 +698,7 @@ test('the price a late claim signs is the price its notice quoted: a price that 
     const steps = [];
     const onStep = async (step) => {
       steps.push(step);
-      if (step === 'prepare:saved') await (await w.aggregator.setBonusMultiplier(5n)).wait();
+      if (step === 'prepare:saved') await (await w.aggregator.setBonusFactor(20n)).wait();
     };
     const err = await w.hunter({ onStep, onNotice: (t) => said.push(t) }).commit({ claimDir: dir, listingId: l.listingId, late: true, acknowledge: true }).catch((e) => e);
     const price = await w.sa.commitPrice(l.listingId);
@@ -728,11 +728,11 @@ test('the price a late claim signs is the price its notice quoted: a price that 
     // a price that fell stops it the same way: the amount printed is the amount sent, or nothing is
     const l2 = await rolled();
     const down = async (step) => {
-      if (step === 'prepare:saved') await (await w.aggregator.setBonusMultiplier(4n)).wait();
+      if (step === 'prepare:saved') await (await w.aggregator.setBonusFactor(15n)).wait();
     };
     await assert.rejects(w.hunter({ onStep: down }).commit({ claimDir: makeClaimDir(), listingId: l2.listingId, late: true, acknowledge: true }), (e) => e.code === 'LATE_PRICE_CHANGED');
   } finally {
-    await (await w.aggregator.setBonusMultiplier(3n)).wait();
+    await (await w.aggregator.setBonusFactor(10n)).wait();
   }
 });
 
@@ -752,7 +752,7 @@ test('a price that rises after it was read again, and is met at the gas estimate
           return async (tx, ...rest) => {
             if (!raised && String(tx?.data ?? '').startsWith(selector)) {
               raised = true;
-              await (await w.aggregator.setBonusMultiplier(5n)).wait();
+              await (await w.aggregator.setBonusFactor(20n)).wait();
             }
             return target.estimateGas(tx, ...rest);
           };
@@ -789,7 +789,7 @@ test('a price that rises after it was read again, and is met at the gas estimate
     assert.equal(refused.code, 'CONTRACT_REFUSED');
     assert.match(refused.message, /bad budget/);
   } finally {
-    await (await w.aggregator.setBonusMultiplier(3n)).wait();
+    await (await w.aggregator.setBonusFactor(10n)).wait();
   }
 });
 
@@ -803,7 +803,7 @@ test('a price that rose beyond what the wallet holds is still said as the new pr
     const { maxFeePerGas } = await w.provider.getFeeData();
     await (await w.signers[8].sendTransaction({ to: poor.address, value: quoted + 600_000n * maxFeePerGas + 10n ** 14n })).wait();
     const onStep = async (step) => {
-      if (step === 'prepare:saved') await (await w.aggregator.setBonusMultiplier(5n)).wait();
+      if (step === 'prepare:saved') await (await w.aggregator.setBonusFactor(20n)).wait();
     };
     const err = await w.hunter({ signer: poor, onStep }).commit({ claimDir: dir, listingId: l.listingId, late: true, acknowledge: true }).catch((e) => e);
     const price = await w.sa.commitPrice(l.listingId);
@@ -815,7 +815,7 @@ test('a price that rose beyond what the wallet holds is still said as the new pr
     // the next run, on the new terms, says what it lacks
     await assert.rejects(w.hunter({ signer: poor }).commit({ claimDir: dir, listingId: l.listingId, late: true, acknowledge: true }), (e) => e.code === 'INSUFFICIENT_FUNDS');
   } finally {
-    await (await w.aggregator.setBonusMultiplier(3n)).wait();
+    await (await w.aggregator.setBonusFactor(10n)).wait();
   }
 });
 

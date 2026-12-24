@@ -76,11 +76,11 @@ async function windowOf(sa, claimId) {
 }
 
 // ---- the v2 aggregator's rounds (MIGRATION.md), driven through the mock ----
-// A dispute-panel round's clamped fee on the default listing: DF = 18 x PANEL_EFF.
+// A dispute-panel round's clamped fee on the default listing: DF = 15 x PANEL_EFF.
 const PANEL_EFF = ORACLE.disputeMaxOracleFee;
 // A round's leftover when its jurors post 1 wei: the most a drawn round can leave unspent
-// (base fees are paid at the draw), 15 x (PANEL_EFF - 1).
-const MOST_LEFT = 15n * (PANEL_EFF - 1n);
+// (base fees are paid at the draw), 12 x (PANEL_EFF - 1).
+const MOST_LEFT = 12n * (PANEL_EFF - 1n);
 
 // Mine to the round's block B+2 and draw it as the test's default account (the aggregator's
 // deployer), not the requester: inside the requester's 30 s it earns no reward.
@@ -93,15 +93,15 @@ async function drawDirect(aggregator, requestId) {
 
 // A round run as the network runs it, at the mock: drawn once the requester's 30 s are over by the
 // default account (which takes the draw reward), M+ commits, promoted by it (the promote reward),
-// and the N reveals of `vector`. Its jurors post the fee that leaves `leftover` unspent: 15 x
-// (eff - posted), the base fees and bonuses they do not take. At the default, nothing: the whole
+// and the N reveals of `vector`. Its jurors post the fee that leaves `leftover` unspent: 12 x
+// (eff - posted), the 6 base fees and the 6 fees of bonuses they do not take. At the default, nothing: the whole
 // prepay is spent, as the tests written for the v1 mock (no refund unless one was set) expect.
 async function runRound(aggregator, requestId, vector, justification = JUSTIFICATION, { leftover = 0n } = {}) {
   const q = await aggregator.requestParams(requestId);
   const ceiling = await aggregator.maxOracleFee();
   const eff = q.maxFee < ceiling ? q.maxFee : ceiling;
-  if (leftover % 15n !== 0n || leftover >= 15n * eff) throw new Error(`no posted fee leaves ${leftover}`);
-  await aggregator.setArbiterFee(eff - leftover / 15n);
+  if (leftover % 12n !== 0n || leftover >= 12n * eff) throw new Error(`no posted fee leaves ${leftover}`);
+  await aggregator.setArbiterFee(eff - leftover / 12n);
   await time.increase(31);
   const r = await roundInfo(aggregator, requestId);
   const now = BigInt(await ethers.provider.getBlockNumber());
@@ -116,8 +116,8 @@ async function runRound(aggregator, requestId, vector, justification = JUSTIFICA
   expect(await H.leftover(aggregator, requestId)).to.equal(leftover);
 }
 
-// A round that ends with no result and returns nothing: drawn without a reward, M commits that
-// nobody closes, past its deadline. finalize settles it there, its unspent prepay shared by the
+// A round that ends with no result and returns nothing: drawn without a reward, M commits (which
+// close the window where M+ = M, as on Small) that nobody promotes, past its deadline. finalize settles it there, its unspent prepay shared by the
 // committers (M commits never promoted, the rest to the arbiter pool), so its wallet gets nothing back.
 async function deadRound(aggregator, requestId) {
   await drawDirect(aggregator, requestId);
@@ -309,7 +309,7 @@ describe("StakeAttestation: settlement safeguards, errata E8 and E9 (P17)", func
       await disputeAs(sa, maker, claimId); // the maker pays DF for the round
       expect((await sa.getClaim(claimId)).disputeKind).to.equal(DisputeKind.Maker);
       // The second finalize: the maker gets back only what the round did not spend (judgeDisputeAs
-      // draws it through drawJury, the mock's shortcut skips promotion): 18 - 6 base - 9 bonus - 2
+      // draws it through drawJury, the mock's shortcut skips promotion): 15 - 6 base - 6 bonus - 2
       // draw = 1 x PANEL_EFF, and the draw reward its wallet earned, 2 x PANEL_EFF.
       const leftover = 3n * PANEL_EFF;
       const { rc } = await judgeDisputeAs(sa, aggregator, other, claimId, invalidWith(400_000));
@@ -876,12 +876,12 @@ describe("StakeAttestation: settlement safeguards, errata E8 and E9 (P17)", func
       await expect(sa.connect(other).confirm(claimId)).to.be.revertedWith("bad budget");
       await restore(snap);
       // A larger bonus, and a ceiling below the listing's dispute fee.
-      await aggregator.setBonusMultiplier(5);
+      await aggregator.setBonusFactor(20);
       const ceiling = PANEL_EFF / 2n;
       await aggregator.setMaxOracleFee(ceiling);
       const quoted = await sa.disputeFee(id);
-      expect(quoted).to.equal(ceiling * (8n + 5n * 4n) + ceiling * 3n);
-      expect(quoted).to.equal(H.quote(ORACLE.disputeMaxOracleFee, { ceiling, q: { ...H.QUOTE, K: 8n, B: 5n, P: 4n } }));
+      expect(quoted).to.equal(ceiling * (8n + 2n * 8n) + ceiling * 3n);   // bonusFactor 20 (2.0): K + 2 x K
+      expect(quoted).to.equal(H.quote(ORACLE.disputeMaxOracleFee, { ceiling, q: { ...H.QUOTE, K: 8n, F: 20n } }));
       const { prepayWei } = await confirmAs(sa, other, claimId);
       expect(prepayWei).to.equal(quoted);
       expect((await sa.getListing(id)).escrowWei).to.equal(2n * TOP - quoted);

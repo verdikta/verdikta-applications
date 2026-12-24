@@ -230,7 +230,7 @@ describe("MockVerdiktaAggregator (v2)", function () {
       ["K above maxJury (50)", { K: 51, M: 38, N: 27, P: 17, timeout: 900 }],
       ["a timeout at T+ (155)", { ...SMALL, timeout: 155 }],
       ["a timeout below 900 s", { ...SMALL, timeout: 899 }],
-      ["a timeout above maxTimeout (3600)", { ...SMALL, timeout: 3601 }],
+      ["a timeout above maxTimeout (7200)", { ...SMALL, timeout: 7201 }],
     ]) {
       it(`refuses ${label}`, async function () {
         const { aggregator, hunter } = await deploy();
@@ -240,7 +240,7 @@ describe("MockVerdiktaAggregator (v2)", function () {
 
     it("accepts N = P = 1, and the limits are settable (setLimits; BadInput for 0 or a timeout bound at T+)", async function () {
       const { aggregator, hunter } = await deploy();
-      expect([await aggregator.maxJury(), await aggregator.maxTimeout()]).to.deep.equal([50n, 3600n]);
+      expect([await aggregator.maxJury(), await aggregator.maxTimeout()]).to.deep.equal([50n, 7200n]);
       const id = await request(aggregator, hunter, args({ jury: { K: 1, M: 1, N: 1, P: 1, timeout: 900 } }));
       expect(await aggregator.getJury(id)).to.deep.equal([1n, 1n, 1n, 1n, 900n]);
       await aggregator.setLimits(8, 1000);
@@ -264,7 +264,7 @@ describe("MockVerdiktaAggregator (v2)", function () {
       const at = BigInt(await time.latest());
       const r = await info(aggregator, jumbo);
       expect([r.baseFees, r.deadline]).to.deep.equal([50n * CEILING, at + 900n]);
-      await aggregator.scriptCommits(jumbo, 44);                         // M+ = 38 + ceil(12 / 2)
+      await aggregator.scriptCommits(jumbo, 44);                         // M+ = 50 - floor(12 / 2)
       expect((await info(aggregator, jumbo)).phase).to.equal(PH.CLOSING);
       await mine(2);
       await aggregator.promote(jumbo);
@@ -279,19 +279,22 @@ describe("MockVerdiktaAggregator (v2)", function () {
   });
 
   describe("the escrow and fund-from-credit", function () {
-    it("prices maxTotalFee as max(eff, minFee) x (K + B x P [+ quorum]) + eff x (draw + promote)", async function () {
+    it("prices maxTotalFee as max(eff, minFee) x (K + K x bonusFactor / 10 [+ quorum]) + eff x (draw + promote), whatever P is", async function () {
       const { aggregator } = await deploy();
       const fee = CEILING / 4n;
-      expect(await aggregator.maxTotalFee(fee, 0, false, 6, 3)).to.equal(fee * 15n + fee * 3n);
-      expect(await aggregator.maxTotalFee(CEILING * 2n, 0, false, 6, 3)).to.equal(CEILING * 18n); // clamped
-      expect(await aggregator.maxTotalFee(fee, fee * 2n, false, 6, 3)).to.equal(fee * 2n * 15n + fee * 3n); // the floor
-      expect(await aggregator.maxTotalFee(fee, CEILING * 2n, false, 6, 3)).to.equal(CEILING * 2n * 15n + fee * 3n); // above the ceiling
-      expect(await aggregator.maxTotalFee(fee, 0, true, 6, 3)).to.equal(fee * 17n + fee * 3n); // a quorum of 2
+      expect([await aggregator.bonusFactor(), await aggregator.T_PLUS_DIVISOR()]).to.deep.equal([10n, 6n]);
+      expect(await aggregator.maxTotalFee(fee, 0, false, 6, 3)).to.equal(fee * 12n + fee * 3n);   // 6 base + 6 bonus
+      expect(await aggregator.maxTotalFee(fee, 0, false, 6, 1)).to.equal(fee * 12n + fee * 3n);   // P is ignored
+      expect(await aggregator.maxTotalFee(CEILING * 2n, 0, false, 6, 3)).to.equal(CEILING * 15n); // clamped
+      expect(await aggregator.maxTotalFee(fee, fee * 2n, false, 6, 3)).to.equal(fee * 2n * 12n + fee * 3n); // the floor
+      expect(await aggregator.maxTotalFee(fee, CEILING * 2n, false, 6, 3)).to.equal(CEILING * 2n * 12n + fee * 3n); // above the ceiling
+      expect(await aggregator.maxTotalFee(fee, 0, true, 6, 3)).to.equal(fee * 14n + fee * 3n); // a quorum of 2
       // the jury is the request's: K = 10, P = 4
-      expect(await aggregator.maxTotalFee(fee, 0, false, 10, 4)).to.equal(fee * 22n + fee * 3n);
-      await aggregator.setBonusMultiplier(2);
+      expect(await aggregator.maxTotalFee(fee, 0, false, 10, 4)).to.equal(fee * 20n + fee * 3n);
+      await aggregator.setBonusFactor(8);   // 0.8: 10 base + 8 bonus
       await aggregator.setRewards(3, 2);
       expect(await aggregator.maxTotalFee(fee, 0, false, 10, 4)).to.equal(fee * 18n + fee * 5n);
+      await expect(aggregator.setBonusFactor(201)).to.be.revertedWithCustomError(aggregator, "BadInput");   // at most 20.0
       await aggregator.setBeacons(false, 2);
       await expect(aggregator.maxTotalFee(fee, 0, true, 6, 3)).to.be.reverted;
     });
@@ -332,8 +335,14 @@ describe("MockVerdiktaAggregator (v2)", function () {
       expect(r.phase).to.equal(PH.COMMIT);
       expect(r.baseFees).to.equal(6n * CEILING);
       expect(r.deadline).to.equal(at + 900n);   // the request's jury timeout (Small)
-      expect(r.windowEnd).to.equal(at + (await aggregator.tPlus()));
+      expect(r.windowEnd).to.equal(at + (await aggregator.tPlus()));   // T+ = max(tPlus, timeout / 6): 155 for 900 s
       await expect(aggregator.drawJury(id)).to.be.revertedWithCustomError(aggregator, "WrongPhase");
+      // a longer round has a longer T+ of its own: timeout / T_PLUS_DIVISOR
+      for (const [timeout, own] of [[1800, 300n], [3600, 600n], [7200, 1200n]]) {
+        const long = await request(aggregator, hunter, args({ jury: { ...SMALL, timeout } }));
+        await draw(aggregator, long, hunter);
+        expect((await info(aggregator, long)).windowEnd).to.equal(BigInt(await time.latest()) + own);
+      }
     });
 
     it("the reward: the requester's alone within 30 s (another drawer earns nothing), anyone's after", async function () {
@@ -425,7 +434,7 @@ describe("MockVerdiktaAggregator (v2)", function () {
       const { aggregator, hunter, other } = await deploy();
       const id = await request(aggregator, hunter);
       await draw(aggregator, id, hunter);
-      await aggregator.scriptCommits(id, 5); // M+ = 5 + (6 - 5 + 1) / 2 = 6
+      await aggregator.scriptCommits(id, 4); // M+ = 6 - max(1, (6 - 5) / 2) = 5
       expect((await info(aggregator, id)).phase).to.equal(PH.COMMIT);
       await aggregator.scriptCommits(id, 1);
       expect((await info(aggregator, id)).phase).to.equal(PH.CLOSING);
@@ -433,13 +442,14 @@ describe("MockVerdiktaAggregator (v2)", function () {
       await mine(1);
       await expect(aggregator.connect(other).promote(id)).to.emit(aggregator, "CommitPhaseComplete").withArgs(id, 5n);
       expect(await aggregator.ethOwed(other.address)).to.equal(CEILING);
+      await expect(aggregator.scriptCommits(id, 1)).to.be.revertedWithCustomError(aggregator, "WrongPhase");   // the sixth seat's commit comes too late
       const reveals = [RESULT, RESULT, [0, 0, 0, 0, 0, 1_000_000], [0, 0, 0, 0, 0, 1_000_000]];
       await expect(aggregator.scriptReveals(id, reveals, "QmA,QmB"))
         .to.emit(aggregator, "FulfillAIEvaluation").withArgs(id, [0, 0, 0, 0, 500_000, 500_000], "QmA,QmB");
       const r = await info(aggregator, id);
       expect(r.phase).to.equal(PH.FINAL);
-      expect(r.bonuses).to.equal(9n * CEILING);
-      expect(r.leftover).to.equal(0n); // 6 base + 9 bonus + 2 draw + 1 promote = 18
+      expect(r.bonuses).to.equal(6n * CEILING);   // 3 clustered x K / P = 2 fees each
+      expect(r.leftover).to.equal(0n); // 6 base + 6 bonus + 2 draw + 1 promote = 15
       const [scores, valid] = await aggregator.getOutcomeScores(id, 5);
       expect(valid).to.equal(true);
       expect(scores).to.deep.equal([0n, 0n, 1_000_000n, 1_000_000n]);
@@ -471,7 +481,8 @@ describe("MockVerdiktaAggregator (v2)", function () {
 
     it("closeCommits after T+ with at least M commits (WrongPhase before T+ or below M)", async function () {
       const { aggregator, hunter } = await deploy();
-      const id = await request(aggregator, hunter);
+      // Medium's K and M (M+ = 7): on Small M+ is M, so the fifth commit closes the window by itself
+      const id = await request(aggregator, hunter, args({ jury: { K: 8, M: 5, N: 4, P: 3, timeout: 900 } }));
       await draw(aggregator, id, hunter);
       await aggregator.scriptCommits(id, 4);
       await expect(aggregator.closeCommits(id)).to.be.revertedWithCustomError(aggregator, "WrongPhase");
@@ -553,7 +564,7 @@ describe("MockVerdiktaAggregator (v2)", function () {
       const id = await request(aggregator, hunter);
       await draw(aggregator, id, hunter);
       await aggregator.scriptResult(id, RESULT, "QmJ");
-      expect(await aggregator.ethOwed(ARBITERS)).to.equal(15n * CEILING);
+      expect(await aggregator.ethOwed(ARBITERS)).to.equal(12n * CEILING);   // 6 base + 6 bonus
     });
   });
 

@@ -53,7 +53,7 @@ async function judgedClaim(sa, aggregator, hunter, listingId, vector, opts = {})
 const EFF = H.ORACLE.maxOracleFee; // the listing's fee, below the mock's ceiling: the clamped fee
 // A claim round drawn through StakeAttestation.drawJury and given the jury's vector by the mock's
 // shortcut (N identical reveals, no promotion) leaves its wallet the round's leftover, 1 x EFF
-// (18 received - 6 base - 9 bonus - 2 draw reward), plus that draw reward: 3 x EFF come back.
+// (15 received - 6 base - 6 bonus - 2 draw reward), plus that draw reward: 3 x EFF come back.
 const REFUND = 3n * EFF;
 async function scriptAs(sa, aggregator, claimId, vector, justification = JUSTIFICATION) {
   const requestId = await drawAs(sa, aggregator, claimId);
@@ -63,7 +63,7 @@ async function scriptAs(sa, aggregator, claimId, vector, justification = JUSTIFI
 
 // A round run as the network runs it, its rewards someone else's: drawn by `drawer` once the
 // requester's 30 s are over, M+ commits (the window closes), promoted by `drawer` from C+2, and the
-// N reveals. It spends the whole prepay: 6 base + 9 bonus + 2 draw + 1 promote = 18 x EFF.
+// N reveals. It spends the whole prepay: 6 base + 6 bonus + 2 draw + 1 promote = 15 x EFF.
 async function fullRound(aggregator, requestId, vector, drawer, justification = JUSTIFICATION) {
   await time.increase(31);
   await aggregator.connect(drawer).drawJury(requestId);
@@ -275,9 +275,9 @@ describe("StakeAttestation: judgement and settlement (P2c)", function () {
 
     it("returns the unspent prepay and the draw reward to the hunter through the wallet's ethOwed, on a verdict and on a failed round", async function () {
       const { sa, aggregator, maker, hunters } = await loadFixture(deploy);
-      // Jurors who post a third of the ceiling: base 6 x EFF/3, bonuses 3 x 3 x EFF/3, draw reward
-      // 2 x EFF (the wallet's own). A verdict leaves 18 - 2 - 3 - 2 = 11 x EFF unspent; a failed
-      // round (too few commits) pays no bonus, 14 x EFF. The reward comes back with either.
+      // Jurors who post a third of the ceiling: base 6 x EFF/3, bonuses 3 x 2 x EFF/3, draw reward
+      // 2 x EFF (the wallet's own). A verdict leaves 15 - 2 - 2 - 2 = 9 x EFF unspent; a failed
+      // round (too few commits) pays no bonus, 11 x EFF. The reward comes back with either.
       await aggregator.setArbiterFee(EFF / 3n);
       const id = await openListing(sa, maker);
       for (const timedOut of [false, true]) {
@@ -287,7 +287,7 @@ describe("StakeAttestation: judgement and settlement (P2c)", function () {
         const { evalWallet } = await sa.getClaim(claimId);
         if (timedOut) await expireRound(sa, aggregator, claimId);
         else await scriptAs(sa, aggregator, claimId, V.HIGH);
-        const unspent = (timedOut ? 14n : 11n) * EFF + 2n * EFF;
+        const unspent = (timedOut ? 11n : 9n) * EFF + 2n * EFF;
         expect(await leftover(aggregator, requestId)).to.equal(unspent - 2n * EFF);
         const tx = sa.finalize(claimId);
         await expect(tx).to.changeEtherBalances([hunter, sa], [unspent, 0n]);

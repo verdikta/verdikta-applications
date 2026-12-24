@@ -9,8 +9,8 @@
 // A round on v2, as a requester sees it: the request escrows and names its own jury (K, M, N, P and the timeout,
 // since aa3897a; getJury(aggId)), so K, M, N and P below are the round's; drawJury (from block B+2) draws K
 // jurors and sends each the commit request ("1:<cids>[:<addendum>]"); a commit is one number, the
-// keccak256 commitment, with no CID; the window closes at the M+-th commit (M+ = M + ceil((K - M) / 2)),
-// or by closeCommits once T+ has passed with at least M; promote (from the close block + 2) draws M of
+// keccak256 commitment, with no CID; the window closes at the M+-th commit (M+ = K - max(1, floor((K - M) / 2)), never below M),
+// or by closeCommits once the round's T+ (tPlus or timeout / 6, the longer) has passed with at least M; promote (from the close block + 2) draws M of
 // the commits with the seed keccak256(aggId, "promote", blockhash(C + 1)) and sends each the reveal
 // request "2:<64 hex commitment>"; a reveal always has a CID ("<cid>:<32 hex salt>"), so a one-number
 // reveal is never taken for a commit; the N-th counted reveal finalizes. Nothing here reverts: the
@@ -18,19 +18,20 @@
 import { AbiCoder, keccak256, solidityPacked } from 'ethers';
 
 /**
- * The real contract's aggregator-wide settings (its declarations: B = 3, the rewards, T+, the reveal window) and
- * setLimits's defaults (maxJury 50, maxTimeout 3600). The jury is not among them: since aa3897a every request carries
+ * The real contract's aggregator-wide settings (its declarations: bonusFactor 10, the rewards, T+, the reveal window) and
+ * setLimits's defaults (maxJury 50, maxTimeout 7200). The jury is not among them: since aa3897a every request carries
  * its own (K, M, N, P, timeout), which getJury(aggId) returns, so a round is built with its own jury (below).
  */
 export const REAL_CONFIG = Object.freeze({
-  bonus: 3, // bonusMultiplier
+  bonusFactor: 10, // bonusFactor, in tenths (10 = 1.0): a clustered reveal's bonus is its paid fee x bonusFactor / 10 x K / P
   drawFees: 2, // drawRewardFees: the drawer's reward, in fees of the clamped ceiling
   promoteFees: 1, // promoteRewardFees: promote()'s caller's reward
-  tPlus: 155, // the commit window's T+, from the draw
+  tPlus: 155, // the commit window's T+, from the draw: a round's own is this or timeout / tPlusDivisor, the longer
+  tPlusDivisor: 6, // T_PLUS_DIVISOR
   revealWindow: 120, // reveal time guaranteed after promote()
   requesterDrawPriority: 30, // seconds in which only the requester earns the draw reward
   maxJury: 50, // setLimits: the largest K a request may ask for
-  maxTimeout: 3600, // setLimits: the longest round timeout a request may ask for
+  maxTimeout: 7200, // setLimits: the longest round timeout a request may ask for
   spreadFloor: 30000n,
   maxLikelihoodLength: 20,
   maxRevealCidLength: 133, // MAX_CID_LENGTH + 33: ":" and the 32-hex salt
@@ -44,8 +45,11 @@ export const REAL_CONFIG = Object.freeze({
  */
 export const SMALL_JURY = Object.freeze({ K: 6, M: 5, N: 4, P: 3, timeout: 900 });
 
-/** M+ = M + ceil((K - M) / 2): the commit that closes the window early. */
-export const mPlusOf = (jury = SMALL_JURY) => jury.M + Math.floor((jury.K - jury.M + 1) / 2);
+/** M+ = K - max(1, floor((K - M) / 2)), never below M (K = M keeps M+ = K): the commit that closes the window early. */
+export const mPlusOf = (jury = SMALL_JURY) => jury.K - (jury.K > jury.M ? Math.max(1, Math.floor((jury.K - jury.M) / 2)) : 0);
+
+/** A round's own T+, in seconds from the draw: tPlus or timeout / T_PLUS_DIVISOR, whichever is longer. */
+export const tPlusOf = (jury = SMALL_JURY, config = REAL_CONFIG) => Math.max(config.tPlus, Math.floor(jury.timeout / config.tPlusDivisor));
 
 const coder = AbiCoder.defaultAbiCoder();
 const hex64 = (h) => BigInt(h).toString(16).padStart(64, '0');
@@ -256,13 +260,14 @@ export class AggregatorRound {
   }
 
   /**
-   * maxTotalFee(maxFee, minFee, withBeacons, K, P) of the real contract, for a jury of K drawn and P clustered (the
-   * Small preset's by default): max(eff, minFee) x (K + B x P [+ quorum]) + eff x (draw + promote).
+   * maxTotalFee(maxFee, minFee, withBeacons, K, P) of the real contract, for a jury of K drawn (the Small preset's by
+   * default): max(eff, minFee) x (K + K x bonusFactor / 10 [+ quorum]) + eff x (draw + promote). P is ignored: a round's
+   * P bonuses total K x bonusFactor / 10 fees whatever P is.
    */
-  static required(effMaxFee, { minFee = 0n, beacons = 0, K = SMALL_JURY.K, P = SMALL_JURY.P, config = REAL_CONFIG } = {}) {
+  static required(effMaxFee, { minFee = 0n, beacons = 0, K = SMALL_JURY.K, config = REAL_CONFIG } = {}) {
     const eff = BigInt(effMaxFee);
     const juror = BigInt(minFee) > eff ? BigInt(minFee) : eff;
-    return juror * BigInt(K + config.bonus * P + beacons) + eff * BigInt(config.drawFees + config.promoteFees);
+    return juror * BigInt(K + beacons) + juror * BigInt(config.bonusFactor * K) / 10n + eff * BigInt(config.drawFees + config.promoteFees);
   }
 
   /** The base fees, credited at the draw to all K jurors. */
@@ -341,7 +346,8 @@ export class AggregatorRound {
       if (!x) return;
       clustered += 1;
       justifications.push(this.responses[i].cid);
-      this.bonusCredited += this.fee * BigInt(this.config.bonus);
+      // paid fee x bonusFactor x K / (10 x P), multiplied first: what the division drops stays in the refund
+      this.bonusCredited += this.fee * BigInt(this.config.bonusFactor * this.jury.K) / BigInt(10 * this.jury.P);
     });
     this.phase = 'final';
     this.result = { likelihoods: agg, justifications: justifications.join(','), clustered, median: med, spread };

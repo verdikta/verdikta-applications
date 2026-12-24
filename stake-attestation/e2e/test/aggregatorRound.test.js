@@ -10,7 +10,7 @@ import { AbiCoder, keccak256 } from 'ethers';
 
 import {
   AggregatorRound, REAL_CONFIG, SMALL_JURY, aggregate, bestCluster, classifyOne, commitHashOf, commitmentOf, mPlusOf, normalize, parseCidSalt,
-  pickPromoted, promoteSeedOf, tieOrder,
+  pickPromoted, promoteSeedOf, tPlusOf, tieOrder,
 } from '../src/aggregatorRound.js';
 
 const vectors = JSON.parse(fs.readFileSync(new URL('./fixtures/scoring-lib.vectors.json', import.meta.url), 'utf8'));
@@ -71,23 +71,27 @@ test('normalization ties go to the LONGER length (v1 took the shorter)', () => {
   assert.deepEqual(normalize(big([[1, 2], [3], [4, 5], [6]])), big([[1, 2], [3, 0], [4, 5], [6, 0]]));
 });
 
-test('the configuration is the real contract\'s default, the jury Small\'s, and maxTotalFee is max(eff, floor) x (K + B x P) + eff x (draw + promote)', () => {
-  assert.deepEqual([SMALL_JURY.K, SMALL_JURY.M, SMALL_JURY.N, SMALL_JURY.P, SMALL_JURY.timeout, REAL_CONFIG.bonus], [6, 5, 4, 3, 900, 3]);
-  assert.deepEqual([REAL_CONFIG.maxJury, REAL_CONFIG.maxTimeout, REAL_CONFIG.tPlus, REAL_CONFIG.revealWindow], [50, 3600, 155, 120]);
+test('the configuration is the real contract\'s default, the jury Small\'s, and maxTotalFee is max(eff, floor) x (K + K x bonusFactor / 10) + eff x (draw + promote)', () => {
+  assert.deepEqual([SMALL_JURY.K, SMALL_JURY.M, SMALL_JURY.N, SMALL_JURY.P, SMALL_JURY.timeout, REAL_CONFIG.bonusFactor], [6, 5, 4, 3, 900, 10]);
+  assert.deepEqual([REAL_CONFIG.maxJury, REAL_CONFIG.maxTimeout, REAL_CONFIG.tPlus, REAL_CONFIG.tPlusDivisor, REAL_CONFIG.revealWindow], [50, 7200, 155, 6, 120]);
   for (const k of ['k', 'm', 'n', 'p', 'responseTimeoutSeconds']) assert.equal(REAL_CONFIG[k], undefined, `${k} is the request's on v2, not the aggregator's`);
-  assert.equal(mPlusOf(), 6);
-  assert.equal(AggregatorRound.required(FEE), FEE * 18n);
-  assert.equal(AggregatorRound.required(FEE, { minFee: FEE * 2n }), FEE * 2n * 15n + FEE * 3n);
-  assert.equal(AggregatorRound.required(FEE, { beacons: 2 }), FEE * 20n);
-  // maxTotalFee(maxFee, minFee, withBeacons, K, P): the jury's K and P, e.g. Jumbo's 50 and 17 with its beacons
-  assert.equal(AggregatorRound.required(FEE, { K: 50, P: 17, beacons: 2 }), FEE * BigInt(50 + 3 * 17 + 2) + FEE * 3n);
-  assert.equal(AggregatorRound.required(FEE, { K: 12, P: 5 }), FEE * 27n + FEE * 3n);
+  assert.equal(mPlusOf(), 5);
+  // a round's own T+: tPlus or timeout / 6, the longer
+  assert.deepEqual([900, 1800, 3600, 7200].map((timeout) => tPlusOf({ ...SMALL_JURY, timeout })), [155, 300, 600, 1200]);
+  assert.equal(AggregatorRound.required(FEE), FEE * 15n);
+  assert.equal(AggregatorRound.required(FEE, { minFee: FEE * 2n }), FEE * 2n * 12n + FEE * 3n);
+  assert.equal(AggregatorRound.required(FEE, { beacons: 2 }), FEE * 17n);
+  // maxTotalFee(maxFee, minFee, withBeacons, K, P): the jury's K (P is ignored), e.g. Jumbo's 50 with its beacons
+  assert.equal(AggregatorRound.required(FEE, { K: 50, P: 17, beacons: 2 }), FEE * BigInt(50 + 50 + 2) + FEE * 3n);
+  assert.equal(AggregatorRound.required(FEE, { K: 12, P: 5 }), FEE * 24n + FEE * 3n);
+  assert.equal(AggregatorRound.required(FEE, { config: { ...REAL_CONFIG, bonusFactor: 15 } }), FEE * 6n + FEE * 9n + FEE * 3n);
 });
 
 test('a round runs by its own jury: K slots, M+ and M from K and M, M promoted, N counted, P clustered, base fees x K', () => {
   const jury = { K: 12, M: 9, N: 7, P: 5, timeout: 900 };
-  assert.equal(mPlusOf(jury), 11, 'M + ceil((K - M) / 2)');
+  assert.equal(mPlusOf(jury), 11, 'K - max(1, floor((K - M) / 2))');
   assert.equal(mPlusOf({ K: 50, M: 38, N: 27, P: 17, timeout: 900 }), 44);
+  assert.deepEqual([[8, 5], [21, 16], [9, 8], [7, 7]].map(([K, M]) => mPlusOf({ K, M })), [7, 19, 8, 7]);
   const r = new AggregatorRound({ aggId: AGG, operatorOf: () => OPERATOR, fee: FEE, jury });
   assert.equal(r.baseCredited, FEE * 12n);
   const v = [0n, 1000000n];
@@ -103,7 +107,7 @@ test('a round runs by its own jury: K slots, M+ and M from K and M, M promoted, 
     assert.equal(last.kind, i < 6 ? 'reveal' : 'finalized', `reveal ${i + 1} of N = 7`);
   }
   assert.equal(last.clustered, 5, 'P clustered');
-  assert.equal(r.bonusCredited, FEE * 3n * 5n);
+  assert.equal(r.bonusCredited, (FEE * 12n / 5n) * 5n, 'each bonus is fee x bonusFactor x K / (10 x P): K fees in all, less what the division drops');
   // after T+, the window closes at M commits of this jury, not Small's 5
   const late = new AggregatorRound({ aggId: AGG, operatorOf: () => OPERATOR, fee: FEE, jury });
   for (let s = 0; s < 8; s += 1) assert.equal(late.fulfill(s, [commitOf(v)], '', { pastWindow: true }).kind, 'commit');
@@ -126,20 +130,20 @@ test('a commit is one number with no CID; zero and repeats are ignored; the M+-t
   assert.deepEqual(r.fulfill(0, [0n], ''), { kind: 'ignored', reason: 'zero commit' });
   assert.equal(r.fulfill(0, [commitOf(v)], '').kind, 'commit');
   assert.deepEqual(r.fulfill(0, [commitOf(v)], ''), { kind: 'ignored', reason: 'duplicate commit' });
-  for (let s = 1; s < 5; s += 1) assert.equal(r.fulfill(s, [commitOf(v)], '').kind, 'commit');
-  assert.equal(r.fulfill(5, [commitOf(v)], '').kind, 'closed', 'M+ = 6 of K = 6');
+  for (let s = 1; s < 4; s += 1) assert.equal(r.fulfill(s, [commitOf(v)], '').kind, 'commit');
+  assert.equal(r.fulfill(4, [commitOf(v)], '').kind, 'closed', 'M+ = 5 of K = 6');
   assert.deepEqual(r.fulfill(5, [commitOf(v)], ''), { kind: 'ignored', reason: 'commit after the window closed' });
 });
 
 test('after T+, the commit that brings the count to M closes the window, as the real fulfill does', () => {
-  const r = newRound();
+  const r = newRound({ jury: { K: 8, M: 5, N: 4, P: 3, timeout: 900 } }); // M+ = 7: M alone does not close it before T+
   const v = [0n, 1000000n];
   for (let s = 0; s < 4; s += 1) assert.equal(r.fulfill(s, [commitOf(v)], '', { pastWindow: true }).kind, 'commit');
   assert.equal(r.fulfill(4, [commitOf(v)], '', { pastWindow: true }).kind, 'closed');
 });
 
 test('closeCommits after T+: only with at least M commits', () => {
-  const r = newRound();
+  const r = newRound({ jury: { K: 8, M: 5, N: 4, P: 3, timeout: 900 } }); // M+ = 7, so M commits leave the window open
   const v = [0n, 1000000n];
   for (let s = 0; s < 4; s += 1) r.fulfill(s, [commitOf(v)], '');
   assert.equal(r.close(), null);
@@ -155,7 +159,7 @@ test('promote draws M of the commits with the promote seed, and asks each for "2
   const seed = promoteSeedOf(AGG, keccak256('0x02'));
   const reveals = r.promote(seed);
   assert.equal(reveals.length, SMALL_JURY.M);
-  assert.deepEqual(reveals.map((x) => x.slot), pickPromoted(Array(6).fill(true), 5, seed));
+  assert.deepEqual(reveals.map((x) => x.slot), pickPromoted([...Array(5).fill(true), false], 5, seed)); // the sixth commit came after the fifth closed the window
   for (const x of reveals) {
     assert.match(x.cid, /^2:[0-9a-f]{64}$/);
     assert.equal(x.cid.slice(2), r.commitHash.get(x.slot));
@@ -253,13 +257,13 @@ test('the money, on every exit path: base to all K at the draw; bonus only to th
   const required = AggregatorRound.required(FEE);
   const failed = newRound();
   assert.equal(failed.baseCredited, FEE * 6n);
-  assert.equal(failed.refund(required, FEE * 2n), FEE * 10n, 'a round that failed after the draw spends the base fees and the draw reward');
+  assert.equal(failed.refund(required, FEE * 2n), FEE * 7n, 'a round that failed after the draw spends the base fees and the draw reward');
 
   const done = newRound();
   const v = [0n, 1000000n];
   const reveals = committed(done, [v, v, v, v, v, v]);
   for (const { slot } of reveals.slice(0, 4)) done.fulfill(slot, v, `${CID(slot)}:${SALT}`);
-  assert.equal(done.bonusCredited, FEE * 3n * 3n);
+  assert.equal(done.bonusCredited, FEE * 2n * 3n); // K / P = 2 fees to each of the 3 clustered: K fees in all
   assert.equal(done.refund(required, FEE * 3n), 0n, 'a finished round spends the whole worst case when every fee is at the ceiling');
   assert.equal(done.refund(required + 7n, FEE * 3n), 7n);
 });

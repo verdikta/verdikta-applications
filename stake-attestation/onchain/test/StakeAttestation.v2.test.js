@@ -37,10 +37,10 @@ const withOracle = (o) => params({ artifact: H.atCommit(H.freshCommit()), oracle
 
 describe("StakeAttestation: the v2 aggregator", function () {
   describe("the quote", function () {
-    it("FEE is the live quote: maxTotalFee(fee, floor, flag, K, P) for the Small jury at the mock's defaults, 18 x the clamped fee", async function () {
+    it("FEE is the live quote: maxTotalFee(fee, floor, flag, K, P) for the Small jury at the mock's defaults, 15 x the clamped fee", async function () {
       const { sa, aggregator, listingId } = await loadFixture(fixture);
       expect(await sa.commitPrice(listingId)).to.equal(BOND + FEE);
-      expect(FEE).to.equal(EFF * 18n);
+      expect(FEE).to.equal(EFF * 15n);
       expect(FEE).to.equal(await aggregator.maxTotalFee(EFF, 0, false, 6, 3));   // the Small jury's K and P
       expect(await sa.disputeFee(listingId)).to.equal(H.DISPUTE_FEE);
     });
@@ -51,7 +51,7 @@ describe("StakeAttestation: the v2 aggregator", function () {
       const p = withOracle({ minOracleFee: floor });
       const id = await openListing(sa, maker, p);
       expect(await sa.commitPrice(id)).to.equal(BOND + quote(EFF, { minFee: floor }));
-      expect(await sa.commitPrice(id)).to.equal(BOND + floor * 15n + EFF * 3n);
+      expect(await sa.commitPrice(id)).to.equal(BOND + floor * 12n + EFF * 3n);
       const [claimFee, disputeFee] = await sa.jurorFees(id);
       expect([claimFee, disputeFee]).to.deep.equal([floor, floor]);
       const { requestId } = await revealedClaim(sa, hunter, id);
@@ -60,7 +60,7 @@ describe("StakeAttestation: the v2 aggregator", function () {
       // A floor above the ceiling is allowed, and the ceiling still clamps the max fee.
       await aggregator.setMaxOracleFee(EFF / 2n);
       expect(await sa.jurorFees(id)).to.deep.equal([floor, floor]);
-      expect(await sa.commitPrice(id)).to.equal(BOND + floor * 15n + (EFF / 2n) * 3n);
+      expect(await sa.commitPrice(id)).to.equal(BOND + floor * 12n + (EFF / 2n) * 3n);
     });
 
     it("the beacon flag adds the quorum to the quote and is sent with the request", async function () {
@@ -207,7 +207,7 @@ describe("StakeAttestation: the v2 aggregator", function () {
       expect(await aggregator.ethOwed(c.evalWallet)).to.equal(2n * EFF);
       await expect(sa.drawJury(claimId)).to.be.revertedWithCustomError(aggregator, "WrongPhase");
       await aggregator.scriptResult(requestId, V.HIGH, "QmJ");
-      // Refund: 18 - 6 base - 9 bonus - 2 draw (scriptResult skips promotion) = 1 eff, plus the 2 eff reward.
+      // Refund: 15 - 6 base - 6 bonus - 2 draw (scriptResult skips promotion) = 1 eff, plus the 2 eff reward.
       const tx = sa.connect(other).finalize(claimId);
       await expect(tx).to.changeEtherBalance(hunter, 3n * EFF);
       await expect(tx).to.emit(sa, "LeftoverRefunded").withArgs(claimId, hunter.address, 3n * EFF);

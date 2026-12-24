@@ -44,10 +44,10 @@ const EFF = ORACLE.maxOracleFee; // a claim round's clamped fee
 const PEFF = ORACLE.disputeMaxOracleFee; // a dispute-panel round's
 // What a round's wallet gets back, at the mock's defaults, once its round is over: the round's
 // leftover, the 2 x fee draw reward (the wallet draws: StakeAttestation.drawJury) and any value
-// sent above maxTotalFee. Judged by scriptResult (no promotion): 18 - 6 base - 9 bonus - 2 reward
-// = 1 fee, so 3 fees back; failed with no commits: 18 - 6 - 2 = 10, so 12 fees back.
+// sent above maxTotalFee. Judged by scriptResult (no promotion): 15 - 6 base - 6 bonus - 2 reward
+// = 1 fee, so 3 fees back; failed with no commits: 15 - 6 - 2 = 7, so 9 fees back.
 const judgedBack = (fee, extra = 0n) => 3n * fee + extra;
-const timeoutBack = (fee, extra = 0n) => 12n * fee + extra;
+const timeoutBack = (fee, extra = 0n) => 9n * fee + extra;
 
 async function snapshot() {
   return network.provider.send("evm_snapshot");
@@ -222,8 +222,8 @@ describe("StakeAttestation: disputes, failed rounds, re-trigger and leftover rec
       const { sa, aggregator, maker, hunters } = await loadFixture(deploy);
       const id = await openListing(sa, maker, params(), { escrow: 3n * TOP });
       const a = await judgedClaim(sa, aggregator, hunters[0], id, V.HIGH);
-      await aggregator.setBonusMultiplier(4); // fee x (6 + 4 x 3 + 3)
-      const live = PEFF * 21n;
+      await aggregator.setBonusFactor(15); // fee x (6 + 6 x 1.5 + 3)
+      const live = PEFF * 18n;
       expect(await sa.disputeFee(id)).to.equal(live);
       await expect(sa.connect(maker).dispute(a.claimId, STATEMENT_CID, { value: DISPUTE_FEE })).to.be.revertedWith("prepay below fee");
       const { requestId, wallet } = await disputeAs(sa, maker, a.claimId, { value: live + 999n });
@@ -234,10 +234,10 @@ describe("StakeAttestation: disputes, failed rounds, re-trigger and leftover rec
       await sa.settle(a.claimId);
 
       // A ceiling below the panel's fee clamps it, and the base cost stays below the fee.
-      await aggregator.setBonusMultiplier(3);
+      await aggregator.setBonusFactor(10);
       const ceiling = ORACLE.estimatedBaseCost; // at the base cost: the base must drop below it
       await aggregator.setMaxOracleFee(ceiling);
-      expect(await sa.disputeFee(id)).to.equal(ceiling * 18n);
+      expect(await sa.disputeFee(id)).to.equal(ceiling * 15n);
       const b = await judgedClaim(sa, aggregator, hunters[1], id, V.MEDIUM, { bcid: cidOf(2) });
       const d = await disputeAs(sa, maker, b.claimId);
       const p = await aggregator.requestParams(d.requestId);
@@ -453,10 +453,10 @@ describe("StakeAttestation: disputes, failed rounds, re-trigger and leftover rec
       const id = await openListing(sa, maker);
       const { claimId } = await judgedClaim(sa, aggregator, hunter, id, V.HIGH);
       // The maker pays the escalation prepay; the oracles spend all of it (no refund): with no
-      // draw or promote reward in the quote, a finished round spends exactly K base fees and P bonuses.
+      // draw or promote reward in the quote, a finished round spends exactly K base fees and P bonuses (K fees in all).
       await aggregator.setRewards(0, 0);
       const fee = await sa.disputeFee(id);
-      expect(fee).to.equal(PEFF * 15n);
+      expect(fee).to.equal(PEFF * 12n);
       const d = sa.connect(maker).dispute(claimId, STATEMENT_CID, { value: fee });
       await expect(d).to.changeEtherBalance(maker, -fee);
       const { disputeRequestId } = await sa.getClaim(claimId);
@@ -591,8 +591,8 @@ describe("StakeAttestation: disputes, failed rounds, re-trigger and leftover rec
       expect(c.roundStarted).to.equal(false);
       expect(c.prepayWei).to.equal(FEE); // held
       expect(await sa.retriggerTopUp(claimId)).to.equal(0n);
-      await aggregator.setBonusMultiplier(4); // the live fee rose: fee x (6 + 4 x 3 + 3)
-      const topUp = EFF * 21n - FEE;
+      await aggregator.setBonusFactor(15); // the live fee rose: fee x (6 + 6 x 1.5 + 3)
+      const topUp = EFF * 18n - FEE;
       expect(await sa.retriggerTopUp(claimId)).to.equal(topUp);
       await expect(sa.connect(hunter).retrigger(claimId, { value: topUp - 1n })).to.be.revertedWith("prepay below fee");
       const tx = sa.connect(hunter).retrigger(claimId, { value: topUp });
@@ -1016,9 +1016,9 @@ describe("StakeAttestation: disputes, failed rounds, re-trigger and leftover rec
       expect(await sa.retriggerDeadline(f.claimId)).to.equal(f.failedAt + REVEAL);
       expect(await lens.retriggerDeadline(f.claimId)).to.equal(f.failedAt + REVEAL);
       expect(await sa.retriggerTopUp(f.claimId)).to.equal(0n);
-      await aggregator.setBonusMultiplier(5); // fee x (6 + 5 x 3 + 3)
-      expect(await sa.retriggerTopUp(f.claimId)).to.equal(EFF * 24n - FEE);
-      expect(await lens.retriggerTopUp(f.claimId)).to.equal(EFF * 24n - FEE);
+      await aggregator.setBonusFactor(20); // fee x (6 + 6 x 2.0 + 3)
+      expect(await sa.retriggerTopUp(f.claimId)).to.equal(EFF * 21n - FEE);
+      expect(await lens.retriggerTopUp(f.claimId)).to.equal(EFF * 21n - FEE);
     });
 
     it("declares an event for every state change this node adds", async function () {

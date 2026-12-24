@@ -19,7 +19,7 @@ describe("StakeAttestation: juryProblem (review #19)", function () {
   for (const [label, jury, reason] of [
     ["timeout at T+", { ...H.ORACLE.jury, timeout: 155 }, "timeout at or below tPlus"],
     ["timeout below 900 s", { ...H.ORACLE.jury, timeout: 899 }, "timeout below 900 s"],
-    ["timeout above maxTimeout", { ...H.ORACLE.jury, timeout: 7200 }, "timeout above maxTimeout"],
+    ["timeout above maxTimeout", { ...H.ORACLE.jury, timeout: 7201 }, "timeout above maxTimeout"],
     ["K above maxJury", { K: 60, M: 40, N: 27, P: 3, timeout: 900 }, "K above maxJury"],
   ]) {
     it(`${label}: listed, and named`, async function () {
@@ -35,7 +35,7 @@ describe("StakeAttestation: juryProblem (review #19)", function () {
     const live = await LI.liveListings(ethers.provider, f.sa.target);
     const mine = live.find((x) => x.id === Number(id));
     expect(mine.jury).to.deep.equal({ K: H.ORACLE.jury.K, timeout: H.ORACLE.jury.timeout });
-    const cur = { maxJury: 50, maxTimeout: 3600, tPlus: 155, shortlist: 60 };
+    const cur = { maxJury: 50, maxTimeout: 7200, tPlus: 155, shortlist: 60 };
     expect(LI.impactOf(cur, { ...cur, shortlist: 5 }, [mine]).stranded.map((x) => x.reason)).to.deep.equal(["K above the keeper's shortlist"]);
   });
 

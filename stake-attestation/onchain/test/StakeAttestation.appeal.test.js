@@ -73,7 +73,7 @@ async function judged(sa, aggregator, hunter, listingId, vector, opts = {}) {
 }
 
 // ---- the v2 aggregator's rounds (MIGRATION.md), driven through the mock ----
-// A dispute-panel round's clamped fee on the default listing: DF = 18 x PANEL_EFF.
+// A dispute-panel round's clamped fee on the default listing: DF = 15 x PANEL_EFF.
 const PANEL_EFF = ORACLE.disputeMaxOracleFee;
 
 // Mine to the round's block B+2 and draw it as the test's default account (the aggregator's
@@ -87,16 +87,16 @@ async function drawDirect(aggregator, requestId) {
 
 // A round run as the network runs it, at the mock: drawn once the requester's 30 s are over by the
 // default account (which takes the draw reward), M+ commits, promoted by it (the promote reward),
-// and the N reveals of `vector`. Its jurors post the fee that leaves `leftover` unspent: 15 x
-// (eff - posted), the base fees and bonuses they do not take. At the default, nothing: the whole
+// and the N reveals of `vector`. Its jurors post the fee that leaves `leftover` unspent: 12 x
+// (eff - posted), the 6 base fees and the 6 fees of bonuses they do not take. At the default, nothing: the whole
 // prepay is spent, as the tests written for the v1 mock (no refund unless one was set) expect.
 // Any msg.value above the escrow was credited to the wallet at the request and comes back too.
 async function runRound(aggregator, requestId, vector, justification = JUSTIFICATION, { leftover = 0n } = {}) {
   const q = await aggregator.requestParams(requestId);
   const ceiling = await aggregator.maxOracleFee();
   const eff = q.maxFee < ceiling ? q.maxFee : ceiling;
-  if (leftover % 15n !== 0n || leftover >= 15n * eff) throw new Error(`no posted fee leaves ${leftover}`);
-  await aggregator.setArbiterFee(eff - leftover / 15n);
+  if (leftover % 12n !== 0n || leftover >= 12n * eff) throw new Error(`no posted fee leaves ${leftover}`);
+  await aggregator.setArbiterFee(eff - leftover / 12n);
   await time.increase(31);
   const r = await roundInfo(aggregator, requestId);
   const now = BigInt(await ethers.provider.getBlockNumber());
@@ -184,11 +184,11 @@ describe("StakeAttestation: the hunter's appeal of an INVALID outcome, erratum E
       const { claimId, requestId: roundId } = await judged(sa, aggregator, hunter, id, V.INVALID);
       const roundWallet = (await sa.getClaim(claimId)).evalWallet;
       await expect(sa.connect(hunter).appeal(claimId, { value: DF - 1n })).to.be.revertedWith("prepay below fee");
-      // The fee is live: it follows the aggregator's settings (here its bonus multiplier), as
+      // The fee is live: it follows the aggregator's settings (here its bonus factor), as
       // disputeFee quotes it.
-      await aggregator.setBonusMultiplier(5);
+      await aggregator.setBonusFactor(20);
       const live = await sa.disputeFee(id);
-      expect(live).to.equal(quote(PANEL_EFF, { q: { ...QUOTE, B: 5n } }));
+      expect(live).to.equal(quote(PANEL_EFF, { q: { ...QUOTE, F: 20n } }));
       await expect(sa.connect(hunter).appeal(claimId, { value: live - 1n })).to.be.revertedWith("prepay below fee");
       const snap = await snapshot();
       await aggregator.setMaxOracleFee(0n); // a ceiling of 0: the quote is 0
@@ -218,7 +218,7 @@ describe("StakeAttestation: the hunter's appeal of an INVALID outcome, erratum E
       const id = await openListing(sa, maker);
       // Inline at finalize.
       const a = await judged(sa, aggregator, hunters[0], id, V.INVALID);
-      const leftover = DF / 3n;
+      const leftover = (2n * DF) / 5n; // 6 x PANEL_EFF: a multiple of the 12 fees the jurors may leave
       const apA = await appealAs(sa, hunters[0], a.claimId, { value: DF + 7n });
       await expect(sa.connect(other).recoverLeftoverEth(apA.wallet)).to.be.revertedWith("round open");
       await runRound(aggregator, apA.requestId, V.INVALID, JUSTIFICATION, { leftover });
@@ -568,7 +568,7 @@ describe("StakeAttestation: the hunter's appeal of an INVALID outcome, erratum E
       const leftover = DF / 5n;
       const first = await appealAs(sa, hunter, claimId);
       const { rc, endedAt, refund } = await failPanelRound(sa, aggregator, claimId, "timeout");
-      expect(refund).to.equal(12n * PANEL_EFF); // all but the base fees: no juror committed
+      expect(refund).to.equal(9n * PANEL_EFF); // all but the 6 base fees of the 15: no juror committed
       expect(eventsOf(sa, rc, "LeftoverRefunded").map((e) => [e.args.funder, e.args.amountWei])).to.deep.equal([[hunter.address, refund]]);
       let c = await sa.getClaim(claimId);
       expect([c.state, c.dispute, c.disputeKind, c.outcome, c.appealRetriggered]).to.deep.equal(
@@ -698,9 +698,9 @@ describe("StakeAttestation: the hunter's appeal of an INVALID outcome, erratum E
         await expect(sa.connect(who).retrigger(claimId, { value: DF }), who.address).to.be.revertedWith("not hunter");
       }
       await expect(sa.connect(hunter).retrigger(claimId, { value: DF - 1n })).to.be.revertedWith("prepay below fee");
-      await aggregator.setBonusMultiplier(4); // the live fee rises
+      await aggregator.setBonusFactor(15); // the live fee rises
       const live = await sa.disputeFee(id);
-      expect(live).to.equal(quote(PANEL_EFF, { q: { ...QUOTE, B: 4n } }));
+      expect(live).to.equal(quote(PANEL_EFF, { q: { ...QUOTE, F: 15n } }));
       expect(await sa.retriggerTopUp(claimId)).to.equal(live);
       await expect(sa.connect(hunter).retrigger(claimId, { value: live - 1n })).to.be.revertedWith("prepay below fee");
 
@@ -972,9 +972,9 @@ describe("StakeAttestation: the hunter's appeal of an INVALID outcome, erratum E
       expect(await views(claimId)).to.deep.equal([0n, 0n, 0n, 0n]);
       const { endedAt } = await failPanelRound(sa, aggregator, claimId, "timeout");
       expect(await views(claimId)).to.deep.equal([0n, endedAt + REVEAL, DF, endedAt + REVEAL]);
-      await aggregator.setBonusMultiplier(6);
-      expect((await views(claimId))[2]).to.equal(quote(PANEL_EFF, { q: { ...QUOTE, B: 6n } }));
-      await aggregator.setBonusMultiplier(3);
+      await aggregator.setBonusFactor(25);
+      expect((await views(claimId))[2]).to.equal(quote(PANEL_EFF, { q: { ...QUOTE, F: 25n } }));
+      await aggregator.setBonusFactor(10);
       await appealAs(sa, hunter, claimId, { retrigger: true });
       expect(await views(claimId)).to.deep.equal([0n, 0n, 0n, 0n]);
       const { endedAt: second } = await failPanelRound(sa, aggregator, claimId, "timeout");

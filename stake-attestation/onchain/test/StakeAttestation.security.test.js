@@ -117,7 +117,7 @@ describe("StakeAttestation: security review proofs of concept", function () {
       const { sa, aggregator, maker, hunter } = await loadFixture(deploy);
       const id = await openListing(sa, maker, params());
       const { claimId } = await claimAs(sa, hunter, id);
-      await aggregator.setBonusMultiplier(5); // the live quote rises above the commit's prepay
+      await aggregator.setBonusFactor(20); // the live quote rises above the commit's prepay
       await expect(sa.connect(hunter).reveal(claimId, H.BCID, H.CK, H.EK, { value: 0n })).to.be.revertedWith("prepay below fee");
     });
   });

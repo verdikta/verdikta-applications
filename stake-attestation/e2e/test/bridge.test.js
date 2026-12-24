@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { keccak256, toBeHex } from 'ethers';
 
-import { REAL_CONFIG, SMALL_JURY, aggregate, commitmentOf, mPlusOf, pickPromoted, promoteSeedOf } from '../src/aggregatorRound.js';
+import { REAL_CONFIG, SMALL_JURY, aggregate, commitmentOf, mPlusOf, pickPromoted, promoteSeedOf, tPlusOf } from '../src/aggregatorRound.js';
 import { createBridge, evaluateOver, readJobAnswer } from '../src/bridge.js';
 
 const OPERATOR = '0x0000000000000000000000000000000000000001';
@@ -32,7 +32,7 @@ function fakeMock({ cids = CIDS, addendum = ADDENDUM, requestedClass = CLASS, ma
   const sent = [];
   const eff = maxFee < CEILING ? maxFee : CEILING;
   const juror = minFee > eff ? minFee : eff;
-  const cfg = { k: jury.K, m: jury.M, n: jury.N, p: jury.P, bonus: 3, draw: 2, promote: 1, timeout: jury.timeout, tPlus: 155, revealWindow: 120 };
+  const cfg = { k: jury.K, m: jury.M, n: jury.N, p: jury.P, bonusFactor: 10, draw: 2, promote: 1, timeout: jury.timeout, tPlus: tPlusOf(jury), revealWindow: 120 };
   const state = { block: 7, now: 1000, events: [] };
   const r = { phase: 1, requestBlock: 7, closeBlock: 0, received: 0n, baseFees: 0n, bonuses: 0n, rewards: 0n, deadline: 0, windowEnd: 0, commits: 0, sealedHash: `0x${'00'.repeat(32)}` };
   const tick = () => { state.block += 1; state.now += 2; };
@@ -46,7 +46,7 @@ function fakeMock({ cids = CIDS, addendum = ADDENDUM, requestedClass = CLASS, ma
     }
     return Promise.resolve({ wait: async () => ({}) });
   };
-  const required = () => juror * BigInt(cfg.k + cfg.bonus * cfg.p) + eff * BigInt(cfg.draw + cfg.promote);
+  const required = () => juror * BigInt(cfg.k) + juror * BigInt(cfg.bonusFactor * cfg.k) / 10n + eff * BigInt(cfg.draw + cfg.promote);
   const draw = (who) => {
     if (r.phase !== 1) throw new Error('WrongPhase');
     if (state.block < r.requestBlock + 2) throw new Error('TooEarly');
@@ -89,7 +89,7 @@ function fakeMock({ cids = CIDS, addendum = ADDENDUM, requestedClass = CLASS, ma
     },
     getJury: async () => ({ K: jury.K, M: jury.M, N: jury.N, P: jury.P, timeout: BigInt(jury.timeout) }),
     setLimits: (...a) => tx('setLimits', a),
-    setBonusMultiplier: (...a) => tx('setBonusMultiplier', a),
+    setBonusFactor: (...a) => tx('setBonusFactor', a),
     setRewards: (...a) => tx('setRewards', a),
     setTimeouts: (...a) => tx('setTimeouts', a),
     drawJury: (id) => tx('drawJury', [id], () => draw(BRIDGE)),
@@ -111,7 +111,7 @@ function fakeMock({ cids = CIDS, addendum = ADDENDUM, requestedClass = CLASS, ma
     scriptResult: (id, v, c) => tx('scriptResult', [id, v, c], () => {
       if (r.phase < 3 || r.phase > 5) throw new Error('WrongPhase');
       r.phase = 6;
-      r.bonuses = juror * BigInt(cfg.bonus * cfg.p);
+      r.bonuses = (juror * BigInt(cfg.bonusFactor * cfg.k) / BigInt(10 * cfg.p)) * BigInt(cfg.p);
     }),
   };
   const chain = {
@@ -179,7 +179,10 @@ test('the job\'s requests: K commits with the real cid string and the aggregator
   const idOfSlot = new Map(record.jobs.filter((j) => j.phase === 'commit').map((j, i) => [j.slot, commits[i].id]));
   for (const [i, j] of record.jobs.filter((x) => x.phase === 'reveal').entries()) assert.equal(reveals[i].id, idOfSlot.get(j.slot), `slot ${j.slot}: the reveal's id is its commit's`);
   // the slots the real promotion draw names: the seed from blockhash(C + 1)
-  const chosen = pickPromoted(Array(6).fill(true), 5, promoteSeedOf(AGG, blockHashOf(fake.mock.round.closeBlock + 1)));
+  // among the M+ = 5 commits that were recorded: the fifth closed the window, and the sixth was ignored
+  const recorded = Array.from({ length: 6 }, (_, slot) => record.jobs.some((j) => j.phase === 'commit' && j.slot === slot && j.outcome !== 'ignored'));
+  assert.equal(recorded.filter(Boolean).length, mPlusOf());
+  const chosen = pickPromoted(recorded, 5, promoteSeedOf(AGG, blockHashOf(fake.mock.round.closeBlock + 1)));
   assert.deepEqual(record.jobs.filter((j) => j.phase === 'reveal').map((j) => j.slot), chosen);
   assert.equal(record.status, 'fulfilled');
 });
@@ -208,7 +211,7 @@ test('the mock gets each commit, and at the N-th reveal what the real contract w
   const fake = fakeMock();
   const vectors = [VECTOR, [0n, 0n, 0n, 0n, 700001n, 299999n], [0n, 0n, 0n, 0n, 1000000n, 0n], VECTOR, VECTOR, [0n, 0n, 0n, 0n, 700002n, 299998n]];
   const record = await serve(fake, honestEa((n) => vectors[n - 1]).evaluate);
-  assert.equal(named(fake, 'scriptCommits').length, SMALL_JURY.K, 'one per commit; the M+-th closed it');
+  assert.equal(named(fake, 'scriptCommits').length, mPlusOf(), 'one per commit recorded; the M+-th (the fifth of six) closed it, and the sixth was ignored');
   const result = named(fake, 'scriptResult');
   assert.equal(result.length, 1);
   assert.equal(result[0].args[0], AGG);
@@ -220,7 +223,7 @@ test('the mock gets each commit, and at the N-th reveal what the real contract w
   assert.equal(result[0].args[2].split(',').length, SMALL_JURY.P);
   assert.doesNotMatch(result[0].args[2], /:/, 'the salt is stripped');
   // what the requester did not get back: the base fees, the bonuses, the bridge's draw and promote rewards
-  assert.equal(record.spent, fake.juror * 6n + fake.juror * 9n + fake.eff * 3n);
+  assert.equal(record.spent, fake.juror * 6n + fake.juror * 6n + fake.eff * 3n);
   assert.equal(record.required, fake.required());
 });
 
@@ -282,7 +285,7 @@ test('evaluateOver sends the EA its service token as a bearer header, and no hea
 });
 
 test('the bridge sends its transactions one at a time, so jobs that answer at once never share a nonce', async () => {
-  // All K commits answer in the same tick: each scriptCommits must start only once the one before is mined.
+  // All K commit jobs answer in the same tick: each scriptCommits must start only once the one before is mined.
   const fake = fakeMock();
   let inFlight = 0, most = 0;
   const real = fake.mock.scriptCommits;
@@ -293,7 +296,7 @@ test('the bridge sends its transactions one at a time, so jobs that answer at on
     return { ...tx, wait: async () => { await new Promise((r) => { setTimeout(r, 5); }); inFlight -= 1; return tx.wait ? tx.wait() : undefined; } };
   };
   await serve(fake, honestEa().evaluate);
-  assert.equal(named(fake, 'scriptCommits').length, SMALL_JURY.K);
+  assert.equal(named(fake, 'scriptCommits').length, mPlusOf());
   assert.equal(most, 1, 'one transaction out at a time');
 });
 
@@ -371,20 +374,20 @@ test('the fee ceiling clamps as the real one does, and the floor raises what eac
   const clamped = fakeMock({ maxFee: 10n ** 18n });
   const record = await serve(clamped, honestEa().evaluate);
   assert.equal(record.fee, CEILING);
-  assert.equal(record.required, CEILING * 18n);
+  assert.equal(record.required, CEILING * 15n);
   const floored = fakeMock({ minFee: FEE * 2n });
   const r2 = await serve(floored, honestEa().evaluate);
   assert.equal(r2.juror, FEE * 2n);
-  assert.equal(r2.spent, FEE * 2n * 15n + FEE * 3n);
+  assert.equal(r2.spent, FEE * 2n * 12n + FEE * 3n);
 });
 
 test('the mock is set to the real contract\'s bonus, rewards, limits and timeouts; the jury is each request\'s', async () => {
   const fake = fakeMock();
   const record = await serve(fake, honestEa().evaluate);
   assert.equal(named(fake, 'setConfig').length, 0, 'v2 has no aggregator-wide jury');
-  assert.deepEqual(named(fake, 'setBonusMultiplier')[0].args, [3]);
+  assert.deepEqual(named(fake, 'setBonusFactor')[0].args, [10]);
   assert.deepEqual(named(fake, 'setRewards')[0].args, [2, 1]);
-  assert.deepEqual(named(fake, 'setLimits')[0].args, [50, 3600]);
+  assert.deepEqual(named(fake, 'setLimits')[0].args, [50, 7200]);
   assert.deepEqual(named(fake, 'setTimeouts')[0].args, [155, 120]);
   assert.deepEqual(record.jury, SMALL_JURY);
   const longer = fakeMock({ jury: { ...SMALL_JURY, timeout: 900 } });
@@ -407,8 +410,8 @@ test('a larger jury (12 drawn, 9 promoted, 7 counted, 5 clustered): the bridge s
   assert.equal(reveals.length, 9, 'M reveal requests');
   assert.equal(record.reveals, 7, 'the N-th counted reveal finalizes');
   assert.equal(record.clustered, 5, 'P clustered');
-  assert.equal(record.required, fake.required(), 'the escrow for K and P');
-  assert.equal(fake.required(), FEE * BigInt(12 + 3 * 5) + FEE * 3n);
+  assert.equal(record.required, fake.required(), 'the escrow for K');
+  assert.equal(fake.required(), FEE * BigInt(12 + 12) + FEE * 3n);
 });
 
 test('an EA that abstains on every job: no commit, no result, and the round stays open at the mock until its deadline', async () => {
@@ -446,17 +449,20 @@ test('fewer than M commits: the window never closes, no reveal goes out', async 
 });
 
 test('M commits but not M+, all before T+: after T+ the keeper closes and promotes, or the bridge does', async () => {
+  // Medium's K and M (M+ = 7): on Small M+ is M, and the fifth commit closes the window by itself
+  const jury = { K: 8, M: 5, N: 4, P: 3, timeout: 900 };
   for (const keeperActs of [true, false]) {
-    const fake = fakeMock({ keeperActs });
+    const fake = fakeMock({ keeperActs, jury });
     const ea = honestEa();
     let n = 0;
     let answered = 0;
     const evaluate = async (body) => {
       if (body.data.cid.startsWith('1:')) {
         n += 1;
-        if (n === SMALL_JURY.K) {
-          // the sixth job abstains once the other five are in, and the clock passes T+ (155 s)
-          while (answered < SMALL_JURY.M) await new Promise((r) => { setTimeout(r, 2); });
+        if (n > jury.M && n < jury.K) return { status: 503, json: null };
+        if (n === jury.K) {
+          // the last job abstains once the first five are in, and the clock passes T+ (155 s)
+          while (answered < jury.M) await new Promise((r) => { setTimeout(r, 2); });
           await new Promise((r) => { setTimeout(r, 20); });
           fake.chain.advance(200);
           return { status: 503, json: null };
@@ -469,7 +475,7 @@ test('M commits but not M+, all before T+: after T+ the keeper closes and promot
     };
     const record = await serve(fake, evaluate);
     assert.equal(record.status, 'fulfilled', `keeper ${keeperActs}`);
-    assert.equal(record.commits, SMALL_JURY.M);
+    assert.equal(record.commits, jury.M);
     assert.equal(named(fake, 'closeCommits').length, keeperActs ? 0 : 1);
     assert.equal(named(fake, 'promote').length, keeperActs ? 0 : 1);
     assert.equal(record.closedBy, keeperActs ? null : 'bridge');
@@ -477,20 +483,21 @@ test('M commits but not M+, all before T+: after T+ the keeper closes and promot
 });
 
 test('after T+, the M-th commit closes the window at once (at the mock too), and promote follows', async () => {
-  const fake = fakeMock();
+  const jury = { K: 8, M: 5, N: 4, P: 3, timeout: 900 }; // M+ = 7: before T+ the fifth commit would leave the window open
+  const fake = fakeMock({ jury });
   const ea = honestEa();
   let n = 0;
   const record = await serve(fake, async (body) => {
     if (body.data.cid.startsWith('1:')) {
       n += 1;
       if (n === 1) fake.chain.advance(200);
-      if (n === SMALL_JURY.K) return { status: 503, json: null };
+      if (n > jury.M) return { status: 503, json: null };
     }
     return ea.evaluate(body);
   });
   assert.equal(record.status, 'fulfilled');
   assert.equal(named(fake, 'closeCommits').length, 0);
-  assert.equal(named(fake, 'scriptCommits').length, SMALL_JURY.M);
+  assert.equal(named(fake, 'scriptCommits').length, jury.M);
 });
 
 test('a reveal after the deadline is not taken: no result', async () => {

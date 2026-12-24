@@ -78,8 +78,8 @@ interface IVerdiktaAggregator {
     /// @notice The classes a round was requested with: 64 bits each from the low end, 0 = none.
     function excludedClasses(bytes32 aggId) external view returns (uint256);
 
-    /// @notice The escrow for one request with a jury of K drawn and P clustered:
-    ///         max(eff, minFee) x (K + B x P [+ beacon quorum]) + eff x (drawRewardFees + promoteRewardFees),
+    /// @notice The escrow for one request with a jury of K drawn (P is accepted and not used):
+    ///         max(eff, minFee) x (K + K x bonusFactor / 10 [+ beacon quorum]) + eff x (drawRewardFees + promoteRewardFees),
     ///         eff = min(maxFee, maxOracleFee). Reverts with `withBeacons` when no beacon contract is set.
     function maxTotalFee(uint256 maxFee, uint256 minFee, bool withBeacons, uint8 K, uint8 P)
         external view returns (uint256);

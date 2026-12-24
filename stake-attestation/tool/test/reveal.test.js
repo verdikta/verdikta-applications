@@ -66,7 +66,7 @@ test('past the reveal window: refused, nothing pinned', async () => {
 
 test('reveal: the bCID pinned, the keys and any top-up sent, and the addendum\'s line opens what was committed', async () => {
   const { l, dir, claimId, ciphertextCid } = await committed();
-  await (await w.aggregator.setBonusMultiplier(5n)).wait();
+  await (await w.aggregator.setBonusFactor(20n)).wait();
   try {
     const topUp = await w.sa.revealTopUp(claimId);
     assert.ok(topUp > 0n);
@@ -81,7 +81,7 @@ test('reveal: the bCID pinned, the keys and any top-up sent, and the addendum\'s
     assert.equal(claim.bcid, r.bcid);
     assert.equal(sha256(w.ipfs.store.get(claim.bcid)), claim.archiveHash);
     assert.ok(w.ipfs.store.get(claim.bcid).equals(archive));
-    assert.equal(claim.prepayWei, 24n * 120000000000000n); // B = 5: 6 + 5 x 3 + 3
+    assert.equal(claim.prepayWei, 21n * 120000000000000n); // bonusFactor 20 (2.0): 6 + 6 x 2 + 3
     const cids = await w.aggregator.getRequestCids(claim.requestId);
     assert.equal(cids[0], l.listingCid);
     assert.equal(cids[1], claim.bcid);
@@ -89,7 +89,7 @@ test('reveal: the bCID pinned, the keys and any top-up sent, and the addendum\'s
     const gate = codeReview.verifyDisclosure({ plaintext: new Uint8Array(w.ipfs.store.get(claim.bcid)), ciphertext: new Uint8Array(w.ipfs.store.get(ciphertextCid)), archiveSha256: claim.archiveHash, ciphertextSha256: claim.ciphertextSha256, contentKey: claim.contentKey, ephemeralKey: claim.ephemeralKey, disclosureKey: l.spec.stake.disclosureKey });
     assert.equal(gate.ok, true);
   } finally {
-    await (await w.aggregator.setBonusMultiplier(3n)).wait();
+    await (await w.aggregator.setBonusFactor(10n)).wait();
   }
 });
 
@@ -342,7 +342,7 @@ test('P32: reveal --retrigger --yes prints the transaction hash and keeps it in 
 
 test('P32: reveal without --yes is a dry run, as reveal --retrigger: what it would send and why, nothing pinned, signed or sent, exit 3', async () => {
   const { dir, claimId } = await committed();
-  await (await w.aggregator.setBonusMultiplier(5n)).wait();
+  await (await w.aggregator.setBonusFactor(20n)).wait();
   try {
     const topUp = await w.sa.revealTopUp(claimId);
     assert.ok(topUp > 0n);
@@ -371,7 +371,7 @@ test('P32: reveal without --yes is a dry run, as reveal --retrigger: what it wou
     assert.match(yes.stdout, /Revealed/);
     assert.ok(yes.stdout.includes(readJson(statePath(dir)).revealTx.hash), 'the reveal\'s hash');
   } finally {
-    await (await w.aggregator.setBonusMultiplier(3n)).wait();
+    await (await w.aggregator.setBonusFactor(10n)).wait();
   }
 });
 

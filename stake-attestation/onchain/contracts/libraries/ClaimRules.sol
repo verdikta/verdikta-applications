@@ -144,8 +144,8 @@ library ClaimRules {
 
     /// @notice A round's live escrow, the prepay its request needs: the aggregator's
     ///         maxTotalFee(fee clamped to its live ceiling, the floor, the beacon flag, the listing
-    ///         jury's K and P), that is jurorFee x (K + B x P [+ beacon quorum]) + clamped fee x (draw +
-    ///         promote rewards).
+    ///         jury's K and P), that is jurorFee x (K + K x bonusFactor / 10 [+ beacon quorum]) + clamped
+    ///         fee x (draw + promote rewards); the aggregator ignores P there.
     ///         StakeAttestation (commit, reveal, retrigger, the dispute-panel rounds) and the lens
     ///         (commitPrice, revealTopUp, disputeFee, retriggerTopUp) both quote it here.
     function roundFee(IVerdiktaAggregator verdikta, uint256 fee, uint256 minFee, bool withBeacons, uint8 K, uint8 P)

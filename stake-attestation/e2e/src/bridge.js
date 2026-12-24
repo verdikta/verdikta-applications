@@ -156,11 +156,11 @@ export function createBridge({ mock, evaluate, operator, requestedClass, log = (
   };
 
   /**
-   * The mock's settings, the real contract's: the bonus multiplier, the rewards, the limits on a request's jury, T+ and
+   * The mock's settings, the real contract's: the bonus factor, the rewards, the limits on a request's jury, T+ and
    * the reveal window. The jury itself (K, M, N, P, timeout) is each request's.
    */
   async function configure() {
-    await mined(() => mock.setBonusMultiplier(config.bonus));
+    await mined(() => mock.setBonusFactor(config.bonusFactor));
     await mined(() => mock.setRewards(config.drawFees, config.promoteFees));
     await mined(() => mock.setLimits(config.maxJury, config.maxTimeout));
     await mined(() => mock.setTimeouts(config.tPlus, config.revealWindow));

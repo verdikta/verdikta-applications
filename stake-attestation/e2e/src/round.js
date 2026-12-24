@@ -469,7 +469,7 @@ export async function runRound({ log = (s) => process.stderr.write(`${s}\n`), br
     closers.push(async () => { report.cancelledJobs = await bridge.stop(); });
     await bridge.start(chain.fromBlock);
     const probeFee = 10n ** 14n;
-    one('mock.realFee', (await chain.aggregator.maxTotalFee(probeFee, 0n, false, LISTING_JURY.K, LISTING_JURY.P)) === AggregatorRound.required(probeFee, { K: LISTING_JURY.K, P: LISTING_JURY.P }), 'maxTotalFee = fee x (K + B x P) + fee x (draw + promote rewards), for the listing\'s K and P');
+    one('mock.realFee', (await chain.aggregator.maxTotalFee(probeFee, 0n, false, LISTING_JURY.K, LISTING_JURY.P)) === AggregatorRound.required(probeFee, { K: LISTING_JURY.K, P: LISTING_JURY.P }), 'maxTotalFee = fee x (K + K x bonusFactor / 10) + fee x (draw + promote rewards), for the listing\'s K and P');
 
     // The builder pushed from this daemon: off it, or no run ever pulls. From here on the only copy
     // is in the registry, as on an arbiter's host. (The builder removes its own tag; the listing check's

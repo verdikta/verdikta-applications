@@ -40,7 +40,7 @@
 // P16 adds the hunter's appeal (erratum E7). A claim round's INVALID now waits out the appeal
 // window unless its hunter settles it, so the sequences above take other paths than before
 // (their equation and their checks are unchanged), and the P17 drive settles an INVALID as its
-// hunter, the waiver. Three more seeds run the appeal on a fifth stream with the safeguards:
+// hunter, the waiver. Four more seeds run the appeal on a fifth stream with the safeguards:
 // appeals (now and then by someone else, or out of their window, to be refused), appeal rounds
 // judged at random (held, narrow, overturned, timed out, malformed), their one re-trigger, and
 // INVALIDs settled by their hunter or by anyone from settleableAt. An appeal's prepay goes
@@ -140,6 +140,8 @@ describe("StakeAttestation: funds conservation under random call sequences (P2c,
   const SEEDS = [
     [11, false], [2026, false], [0xbeef, false], [7, false], [424242, false], [1710, true], [17, true], [0x10ad, true],
     [1616, true, true], [0xa99e, true, true], [70707, true, true],
+    // a fourth appeal seed: with the aggregator's M+, T+ and bonus rules of 2026-12 the three above make no appeal re-trigger
+    [271828, true, true],
     [3939, false, false, true],
   ];
   for (const [seed, safeguards, appeals = false, holds = false] of SEEDS) {
@@ -894,7 +896,7 @@ describe("StakeAttestation: funds conservation under random call sequences (P2c,
         if ((info.phase !== 3n && info.phase !== 4n) || info.deadline < BigInt(await time.latest()) + 60n) continue;
         if (info.phase === 3n) {
           const [K, M] = (await aggregator.getJury(requestId)).map(Number);
-          const mPlus = M + Math.ceil((K - M) / 2);
+          const mPlus = K - (K > M ? Math.max(1, Math.floor((K - M) / 2)) : 0); // K - max(1, floor((K - M) / 2)), never below M
           await attempt("commits", () => aggregator.scriptCommits(requestId, Math.max(1, mPlus - Number(info.commits))));
         }
         if ((await phaseOf(requestId)) !== 4n) continue;

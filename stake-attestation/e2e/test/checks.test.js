@@ -37,7 +37,7 @@ test('servedRoundChecks: K, M, N, P, or it fails', () => {
   fails(servedRoundChecks('x', served({ reveals: 1 }), { vector: VECTOR }), 'x.round.reveals');
   fails(servedRoundChecks('x', served({ justifications: 'QmA' }), { vector: VECTOR }), 'x.round.clustered');
   allPass(servedRoundChecks('x', served({ late: 1 }), { vector: VECTOR }), 'the M - N late reveals are taken as late, as on the real contract');
-  allPass(servedRoundChecks('x', served({ commits: 5 }), { vector: VECTOR }), 'M commits after T+ close the window too');
+  allPass(servedRoundChecks('x', served({ commits: 5 }), { vector: VECTOR }), 'M commits close the window too: M+ = M on Small, and after T+ on any jury');
   fails(servedRoundChecks('x', served({ commits: 7 }), { vector: VECTOR }), 'x.round.commits');
   fails(servedRoundChecks('x', served({ reverted: [{ phase: 'reveal', reason: 'MalformedPayload' }] }), { vector: VECTOR }), 'x.round.noRevert');
   fails(servedRoundChecks('x', served({ late: 2 }), { vector: VECTOR }), 'x.round.noRevert');

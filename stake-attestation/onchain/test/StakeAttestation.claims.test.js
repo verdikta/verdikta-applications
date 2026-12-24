@@ -65,7 +65,7 @@ const ORACLE = {
   // the jury every round of the listing asks for: the Small class preset (K, M, N, P, timeout)
   jury: { K: 6, M: 5, N: 4, P: 3, timeout: 900 },
 };
-// The v2 mock's maxTotalFee at its defaults: eff x (K + B x P + draw + promote) = 18 eff
+// The v2 mock's maxTotalFee at its defaults: eff x (K + K x bonusFactor / 10 + draw + promote) = 15 eff
 // (helpers/claims.js, quote).
 const FEE = quote(ORACLE.maxOracleFee);
 
@@ -256,8 +256,8 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
       await expect(sa.connect(hunter).commit(id, ARCHIVE, CT, { value: BOND + FEE - 1n }))
         .to.be.revertedWith("payment below bond + fee");
 
-      await aggregator.setBonusMultiplier(5); // the live fee rises: eff x (6 + 5 x 3 + 3)
-      const live = ORACLE.maxOracleFee * 24n;
+      await aggregator.setBonusFactor(20); // the live fee rises: eff x (6 + 6 x 2.0 + 3)
+      const live = ORACLE.maxOracleFee * 21n;
       expect(await sa.commitPrice(id)).to.equal(BOND + live);
       await expect(sa.connect(hunter).commit(id, ARCHIVE, CT, { value: BOND + FEE }))
         .to.be.revertedWith("payment below bond + fee");
@@ -266,7 +266,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
 
       // The fee follows a lowered ceiling: the quote clamps maxOracleFee as the aggregator does.
       await aggregator.setMaxOracleFee(ORACLE.maxOracleFee / 2n);
-      expect(await sa.commitPrice(id)).to.equal(BOND + (ORACLE.maxOracleFee / 2n) * 24n);
+      expect(await sa.commitPrice(id)).to.equal(BOND + (ORACLE.maxOracleFee / 2n) * 21n);
 
       await aggregator.setMaxOracleFee(0n); // a quote of 0 is a broken aggregator, not a free round
       await expect(sa.connect(hunter).commit(id, ARCHIVE, CT, { value: BOND })).to.be.revertedWith("bad budget");
@@ -767,8 +767,8 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
       const { sa, aggregator, maker, hunter } = await loadFixture(deploy);
       const id = await openListing(sa, maker, params({ fixWindow: 0n, disclosureGrace: 0n }));
       const { claimId } = await claimAs(sa, hunter, id);
-      await aggregator.setBonusMultiplier(4); // eff x (6 + 4 x 3 + 3)
-      const live = ORACLE.maxOracleFee * 21n;
+      await aggregator.setBonusFactor(15); // eff x (6 + 6 x 1.5 + 3)
+      const live = ORACLE.maxOracleFee * 18n;
       expect(await sa.revealTopUp(claimId)).to.equal(live - FEE);
       await expect(revealTx(sa, hunter, claimId, { value: live - FEE - 1n })).to.be.revertedWith("prepay below fee");
       const tx = revealTx(sa, hunter, claimId, { value: live - FEE });
@@ -783,7 +783,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
       const { sa, aggregator, maker, hunter } = await loadFixture(deploy);
       const id = await openListing(sa, maker, params({ fixWindow: 0n, disclosureGrace: 0n }));
       const { claimId } = await claimAs(sa, hunter, id);
-      await aggregator.setBonusMultiplier(1); // the live fee falls to eff x (6 + 1 x 3 + 3)
+      await aggregator.setBonusFactor(5); // the live fee falls to eff x (6 + 6 x 0.5 + 3)
       const live = ORACLE.maxOracleFee * 12n;
       expect(await sa.revealTopUp(claimId)).to.equal(0n);
       const { requestId } = await revealAs(sa, hunter, claimId, { value: 0n });
@@ -1279,9 +1279,9 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
       await mine(1);
       await expect(wallet.drawJury()).to.emit(aggregator, "JuryDrawn").withArgs(aggId, wallet.target, ORACLE.maxOracleFee * 2n);
       await aggregator.scriptResult(aggId, [0, 0, 0, 1_000_000, 0, 0], "QmJustification");
-      // Refunded: the round's leftover (18 - 3 base - 4.5 bonus - 2 reward = 8.5 eff) plus the 2 eff reward.
+      // Refunded: the round's leftover (15 - 3 base - 3 bonus - 2 reward = 7 eff) plus the 2 eff reward.
       const back = (await leftover(aggregator, aggId)) + ORACLE.maxOracleFee * 2n;
-      expect(back).to.equal((ORACLE.maxOracleFee * 21n) / 2n);
+      expect(back).to.equal(ORACLE.maxOracleFee * 9n);
       await expect(wallet.refundLeftoverEth()).to.changeEtherBalance(owner, back);
       // Idempotent: nothing left, nothing sent.
       await expect(wallet.refundLeftoverEth()).to.changeEtherBalance(owner, 0n);

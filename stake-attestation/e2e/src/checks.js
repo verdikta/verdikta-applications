@@ -11,7 +11,7 @@ const sameVector = (a, b) => a != null && b != null && eq(a.map(String), b.map(S
 const distinctSlots = (jobs) => new Set(jobs.map((j) => j.slot)).size;
 
 /**
- * A round the real v2 rules finished, by its own jury (the bridge's record of getJury; Small by default): K polled, the window closed with M to K commits (M+ = K at the defaults, or
+ * A round the real v2 rules finished, by its own jury (the bridge's record of getJury; Small by default): K polled, the window closed with M to K commits (M+ = M = 5 of 6 on Small, or
  * M after T+), the M promote() drew asked to reveal, the first N counted, P clustered. Counted job by job: M
  * commits and N reveals can still come with a job in six gone wrong, and that must show.
  */

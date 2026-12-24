@@ -1044,7 +1044,7 @@ gives every listing one jury (for a chain whose arbiters cannot seat the presets
 round; the end-to-end run sets 6,5,4,3,900); it is checked as `list()` checks it. An arbiter's job may take up to 840 s on a code-review evaluation
 (the arbiter's `chainlink-node/basicJobSpec`), and commits are taken only until the deadline. So every
 listing's round timeout is at least 900 s, which is also the shortest timeout the aggregator accepts and what every preset has (`LISTING_ROUND_TIMEOUT` in `shared/src/classPresets.js`); the
-aggregator's `maxTimeout` must allow it (3,600 s by default).
+aggregator's `maxTimeout` must allow it (7,200 s by default; the deployed testnet contracts still have 3,600 s until the next deployment).
 **Excluded classes.** A maker may leave arbiters of other classes out of every jury of a listing, claim
 rounds and panels alike: after `list` and before the opening `fund`, `excludeClasses(listingId, excluded)`
 takes up to four class IDs packed 64 bits each (0 clears). An arbiter registered in the listing's class and
@@ -1053,7 +1053,7 @@ also in an excluded class is never drawn. Once the listing is funded the list is
 A maker uses it to leave out a class it does not trust, for example one where an arbiter raised its scores
 with its own requests. The site does not offer it yet: call the contract directly.
 
-`SA_ORACLE_JURY` sets another timeout, up to the aggregator's `maxTimeout` (3,600 s by default) and never above one day (86,400 s). `SA_ORACLE_BEACONS=on`
+`SA_ORACLE_JURY` sets another timeout, up to the aggregator's `maxTimeout` (7,200 s by default; 3,600 s on the deployed testnet contracts until the next deployment) and never above one day (86,400 s). A round's T+ is the aggregator's `tPlus()` (155 s) or a sixth of its timeout, whichever is longer (155 s for 900 s, 600 s for 3,600 s). `SA_ORACLE_BEACONS=on`
 asks for beacons on every listing; off, only a class that asks for them (Jumbo) has them. A credential is named by its variable and read when it is used, so the
 parsed config holds none.
 
@@ -1213,7 +1213,7 @@ the keeper also drives every round in flight (a Revealed claim's round, a Disput
 dispute-panel round; `SA_KEEPER_ROUNDS=off` turns this off), after the claim's own calls: `drawJury(claimId)`
 on the contract from block B+2 (twice with beacons: the stage, then the jury once the quorum is in),
 through the round's wallet, so the draw reward is the round's funder's and never the keeper's; and at
-the aggregator (the contract's `verdikta()`), `closeCommits(aggId)` after T+ with at least M commits,
+the aggregator (the contract's `verdikta()`), `closeCommits(aggId)` after the round's T+ with at least M commits (on Small, where M+ = M = 5, the fifth commit closes the window by itself and no `closeCommits` is needed),
 `promote(aggId)` from the close block + 2, and `settle(aggId)` after a round's deadline when
 `finalize` is not due (`finalize` settles a dead round itself, so it is the one normally sent). The
 promote reward (1 x the clamped fee) is the keeper's: once its `ethOwed` at the aggregator reaches
@@ -2891,7 +2891,7 @@ the draw (the site's keeper calls `StakeAttestation.drawJury`, so the wallet ear
 after 30 s, as any third party may). It reads the round's own jury with `getJury(aggId)` (the listing's: the run sets
 `SA_ORACLE_JURY=6,5,4,3,900`, Small's jury with a 900 s round) and runs K = 6 jobs with the body of `chainlink-node/basicJobSpec`, reads only what the job reads,
 and gives each commit to the mock (`scriptCommits`). A commit is one number, keccak256(abi.encode(aggId, operator, scores, salt)) with a
-128-bit salt, and no CID. The M+-th commit (6 of 6 for this jury) closes the window, or the M-th (M = 5) once T+ has passed, or
+128-bit salt, and no CID. The M+-th commit closes the window (M+ = K − max(1, ⌊(K − M) / 2⌋), never below M: 5 of 6 for this jury, so the fifth commit closes it and the sixth seat's is ignored); on a jury whose M+ is above M, the M-th once T+ has passed, or
 `closeCommits` after T+ with at least M (the keeper's, or the bridge's after 10 s). From the close block + 2, `promote` (the keeper's, or the
 bridge's) draws M of the commits with the real seed, and the bridge asks exactly those for their reveal as `2:<64 lowercase hex>`. A
 reveal always has a CID (`<cid>:<32 hex salt>`), so a one-number reveal is never taken for a commit. The bridge verifies each reveal
@@ -2906,12 +2906,12 @@ the draw), and then `settle` fails it, which `StakeAttestation.finalize` tries.
 | `drawJury`: the keeper's selection as of block B with the seed from blockhash(B+1). It can fail (a pool shortage, refunded) | No selection. The bridge refuses a class other than `code-standard`, and a request with beacons | Dispatcher tests; **G2**, a real selection on class 5555 |
 | A refused request leaves `RoundFailed`, the bond back if every attempt was refused | Reachable with `setPaused`, not in this round | `StakeAttestation.claims` tests |
 | The request only escrows; it settles due rounds (until `settlePerRequest` × its K slots are spent; the last may overshoot) inside exactly `SUBMISSION_GAS` | `setRequestGasCost(3M)`, a stand-in | **G2** measures it |
-| Base fee to K payees at the draw, bonus to the P clustered at finalize, the draw and promote rewards; refund = received − base − bonus − rewards | The same formula in the mock. Each juror's fee is taken as the ceiling (or the floor) | `aggregatorRound.test.js`, `MockVerdiktaAggregator.test.js`; **G2** reads the real fee |
+| Base fee to K payees at the draw, bonus to the P clustered at finalize (each its paid fee × `bonusFactor` / 10 × K / P, so K fees in all at the default 10; Small: 12 + 3 fees escrowed), the draw and promote rewards; refund = received − base − bonus − rewards | The same formula in the mock. Each juror's fee is taken as the ceiling (or the floor) | `aggregatorRound.test.js`, `MockVerdiktaAggregator.test.js`; **G2** reads the real fee |
 | A slot whose dispatch reverts is an uncredited no-show | All K dispatch | A larger refund, which the contract takes |
 | The promotion draw, and the reveal requests to the M slots it names | The same draw (the port's `pickPromoted` on the real seed); the mock's `promote` only moves the phase | `aggregatorRound.test.js` on the real library's answers |
 | OracleRequest, Chainlink job, EA, `fulfillOracleRequestV`, `fulfill`: `gasLimit 9,000,000` (the arbiter's `beacon` branch; v1's job had 6,000,000), 2 confirmations | The bridge calls the EA with the job's body, up to the job's 840 s | **G2**: the real job and `ArbiterOperator` |
 | **The N-th reveal's gas.** `fulfill` runs `_finalize` (1.3M to 6.9M by answer length); a reveal out of gas is lost | `scriptResult` always fits | **G2**: the N-th `fulfill` under the job's gas limit |
-| **Timing.** The deadline is the request's jury timeout from the draw (the listing's, 900 s in this run), T+ 155 s, 120 s to reveal after `promote`; 3 to 6 minutes a round | The same rules on Hardhat's clock (the bridge sets T+ and the reveal window with `setTimeouts`, and the owner's bounds with `setLimits`); a round takes seconds | **G2**: a cold cache, real jurors, §11's budget |
+| **Timing.** The deadline is the request's jury timeout from the draw (the listing's, 900 s in this run), T+ the longer of 155 s and a sixth of the timeout (155 s in this run), 120 s to reveal after `promote`; 3 to 6 minutes a round | The same rules on Hardhat's clock (the bridge sets T+ and the reveal window with `setTimeouts`, and the owner's bounds with `setLimits`); a round takes seconds | **G2**: a cold cache, real jurors, §11's budget |
 | **The failed round (E6).** `settle` after the deadline: failed in commit (refund), never promoted (the committers' shares), reveal (refund); a missed beacon quorum and a cancelled round (the arbiter pool) | The same phases and routing; this round fails in commit, no commit at all | This round, commit phase; contract tests the rest |
 | While a round is open, `getEvaluation` reports `valid` false | The same | `_poll` reads the vector only when `valid` is true |
 | **`settle`** reports K outcomes to the keeper inside `StakeAttestation.finalize`'s try/catch. Out of gas there is caught, and `finalize` then reverts "evaluation not ready" | Costs almost nothing | **G2**: the keeper's and the tool's gas estimate for a real failed round |

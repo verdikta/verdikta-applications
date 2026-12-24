@@ -25,7 +25,8 @@ async function cycle(site) {
 describe('the v2 round in flight', () => {
   test('draw, closeCommits after T+, promote from C+2 (the keeper\'s reward, withdrawn), then finalize past the deadline', async () => {
     const ctx = await chainContext();
-    const { listingId } = await listing(ctx);
+    // Medium's jury (M = 5, M+ = 7): on Small M+ is M, the fifth commit closes the window by itself and no closeCommits is due
+    const { listingId } = await listing(ctx, { oracle: { ...testConfig().oracle, jury: { K: 8, M: 5, N: 4, P: 3, timeout: 900 } } });
     const claimId = await revealedClaim(ctx, ctx.hunters[0], listingId);
     const c = await ctx.sa.getClaim(claimId);
     const aggId = c.requestId;
@@ -43,7 +44,7 @@ describe('the v2 round in flight', () => {
       assert.equal(await ctx.aggregator.ethOwed(ctx.keeperAddress), 0n);
 
       assert.deepEqual((await cycle(site)).sent, [], 'commits are the arbiters\'');
-      await (await ctx.aggregator.scriptCommits(aggId, 5)).wait(); // M = 5, M+ = 6: still open
+      await (await ctx.aggregator.scriptCommits(aggId, 5)).wait(); // M = 5, M+ = 7: still open
       assert.deepEqual((await cycle(site)).sent, [], 'T+ has not passed');
       const now = BigInt(await latestTimestamp(ctx));
       await increaseTime(ctx, Number(round.windowEnd - now + 1n));
@@ -123,7 +124,7 @@ describe('the v2 round in flight', () => {
     try {
       assert.equal(site.status().keeper.rounds, true);
       assert.deepEqual(actions(await cycle(site)), [['drawJury', String(claimId)]]);
-      await (await ctx.aggregator.scriptCommits(requestId, 6)).wait(); // M+: the window closes
+      await (await ctx.aggregator.scriptCommits(requestId, 5)).wait(); // M+ = 5 of 6: the window closes, with no closeCommits
       await mine(ctx, 2);
       assert.deepEqual(actions(await cycle(site)), [['promote', String(claimId)]]);
       assert.ok(await ctx.aggregator.ethOwed(ctx.keeperAddress) > 0n, 'below the threshold: kept at the aggregator');

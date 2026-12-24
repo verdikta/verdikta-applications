@@ -143,8 +143,8 @@ describe("StakeAttestation: late claims (P2e, decision D6)", function () {
       await expect(sa.connect(hunter).lateClaim(id, ARCHIVE, CT, { value: BOND + FEE - 1n })).to.be.revertedWith("payment below bond + fee");
       await expect(sa.connect(hunter).lateClaim(id, ZeroHash, CT, { value: BOND + FEE })).to.be.revertedWith("bad archiveHash");
       await expect(sa.connect(hunter).lateClaim(id, ARCHIVE, ZeroHash, { value: BOND + FEE })).to.be.revertedWith("bad ciphertextSha256");
-      await aggregator.setBonusMultiplier(5); // fee x (6 + 5 x 3 + 3)
-      expect(await sa.commitPrice(id)).to.equal(BOND + H.ORACLE.maxOracleFee * 24n);
+      await aggregator.setBonusFactor(20); // fee x (6 + 6 x 2.0 + 3)
+      expect(await sa.commitPrice(id)).to.equal(BOND + H.ORACLE.maxOracleFee * 21n);
       await expect(sa.connect(hunter).lateClaim(id, ARCHIVE, CT, { value: BOND + FEE })).to.be.revertedWith("payment below bond + fee");
       await expect(lateAs(sa, hunter, id)).to.not.be.rejected;
     });

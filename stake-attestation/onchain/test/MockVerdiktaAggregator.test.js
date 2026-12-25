@@ -505,9 +505,9 @@ describe("MockVerdiktaAggregator (v2)", function () {
   });
 
   describe("settle after the deadline: failed rounds and where the refund goes", function () {
-    async function failIn(setup) {
+    async function failIn(setup, jury) {
       const f = await deploy();
-      const id = await request(f.aggregator, f.hunter);
+      const id = jury ? await request(f.aggregator, f.hunter, args({ jury })) : await request(f.aggregator, f.hunter);
       await draw(f.aggregator, id, f.hunter);
       await setup(f.aggregator, id);
       await time.increaseTo((await info(f.aggregator, id)).deadline + 1n);
@@ -526,9 +526,15 @@ describe("MockVerdiktaAggregator (v2)", function () {
     });
 
     it("M commits never closed, or closed and never promoted: an equal share per commit (CommitPayment), the rest to the arbiter pool", async function () {
-      for (const [setup, commits] of [[(a, i) => a.scriptCommits(i, 5), 5n], [(a, i) => a.scriptCommits(i, 6), 6n]]) {
-        const { aggregator, hunter, id } = await failIn(setup);
+      // Never closed: 5 of 8 commits on the 8/5 jury (M+ = 7). Closed and never promoted: the Small jury,
+      // whose fifth commit closes the phase; of six scripted the sixth is dropped, as the real
+      // aggregator ignores a commit sent after the close.
+      const MEDIUM = { K: 8, M: 5, N: 4, P: 3, timeout: 900 };
+      for (const [setup, commits, jury, phase] of [[(a, i) => a.scriptCommits(i, 5), 5n, MEDIUM, PH.COMMIT], [(a, i) => a.scriptCommits(i, 6), 5n, undefined, PH.CLOSING]]) {
+        const { aggregator, hunter, id } = await failIn(setup, jury);
         const before = await info(aggregator, id);
+        expect(before.phase).to.equal(BigInt(phase));
+        expect(before.commits).to.equal(commits);
         const arbiters = await aggregator.ethOwed(ARBITERS);
         const owed = await aggregator.ethOwed(hunter.address);
         const share = before.leftover / commits;

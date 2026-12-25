@@ -217,14 +217,18 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
     function scriptCommits(bytes32 aggId, uint8 count) external {
         Round storage r = _round(aggId);
         if (r.phase != PH_COMMIT || block.timestamp > r.deadline) revert WrongPhase();
-        uint256 c = uint256(r.commits) + count;
+        uint256 first = r.commits;
+        uint256 c = first + count;
         if (c > r.k) revert Unreachable();
-        r.commits = uint8(c);
-        for (uint256 i = 0; i < count; i++) emit CommitReceived(aggId, c - count + i, bytes32(c - count + i + 1));
         // the real M+: K - max(1, (K - M) / 2), never below M
         uint256 slack = (uint256(r.k) - r.m) / 2;
         if (slack == 0 && r.k > r.m) slack = 1;
         uint256 mPlus = uint256(r.k) - slack;
+        // the M+-th commit closes the phase, so the real aggregator never records more: the rest of
+        // `count` is dropped, as a commit sent after the close is
+        if (c > mPlus) c = mPlus;
+        r.commits = uint8(c);
+        for (uint256 i = first; i < c; i++) emit CommitReceived(aggId, i, bytes32(i + 1));
         if (c >= mPlus || (block.timestamp > r.windowEnd && c >= r.m)) _closeWindow(r, aggId);
     }
 

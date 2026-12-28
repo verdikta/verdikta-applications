@@ -329,8 +329,10 @@ each deadline of your claim and what comes next.
    an arbiter that abstains does not commit), and if the aggregator refused every request, the
    bond and the prepay come back to you.
 7. After the verdict the claim is Judged, and each claim gets at most one dispute-panel verdict.
-   `settleableAt(claimId)` says when anyone may settle it. While a dispute-panel round is open
-   the claim is Disputed, and it waits for that round to be finalized.
+   That verdict is a first verdict, and the dispute panel's may replace it, up or down ("A first
+   verdict can change", below). `settleableAt(claimId)` says when anyone may settle it. While a
+   dispute-panel round is open the claim is Disputed, and it waits for that round to be
+   finalized.
    - DUPLICATE settles at once.
    - Valid: it settles once `windows.disputeWindow` has passed since the verdict, even when the
      maker agrees with it: the maker has no call that accepts the verdict or waives the dispute
@@ -367,6 +369,31 @@ each deadline of your claim and what comes next.
    is not found there, or the RPC does not answer, they say so and name no sender. A payment the
    contract could not push to you waits in `withdrawable(address)`, and
    `verdikta-attest claim` withdraws it and prints the transaction and the amount.
+
+A first verdict can change. The verdict of your claim's own round is a first verdict, not the
+last word. The dispute panel may judge the claim a second time, and its outcome then replaces
+the first, up or down, and is final. It can be:
+
+- the same class, a higher one or a lower one: each pays its own award, or none below the
+  listing's `lowestClassCounted`;
+- DUPLICATE: your bond back, no award;
+- INVALID: your bond goes to the maker, unless that INVALID is narrow (section 1). You cannot
+  appeal an INVALID the dispute panel gave.
+
+Three things send a claim to the dispute panel:
+
+- A confirmation. A valid verdict whose award is above the listing's `confirmAboveWei` waits for
+  a second judgement before anything is paid (step 7). At a `confirmAboveWei` of 0 that is every
+  counted award. Read the listing's value before you commit: `verdikta-attest commit` prints it
+  with the terms, the listing's page states it, and it is in the record (section 2).
+- The maker's dispute, of any valid verdict, counted or not, until `disputeDeadline(claimId)`.
+- Your own appeal of a first INVALID, until `appealDeadline(claimId)` (step 7).
+
+A first DUPLICATE goes to no panel and settles at once. If no round of the panel returns a
+verdict, the first verdict stands; one that waited for a confirmation then pays from the
+confirmation deadline (step 7). While a second judgement may still come, `verdikta-attest
+status` prints "a first verdict, not final" beside the outcome and says until when, and the
+claim's page labels the outcome "First verdict (not final)".
 
 Late claims. A finding on a version whose listing takes no commit any more can still go on that
 version's record, as a late claim: `lateClaim(listingId, archiveHash, ciphertextSha256)` in place

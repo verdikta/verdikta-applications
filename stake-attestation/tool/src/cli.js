@@ -24,7 +24,7 @@ import { DUE_WAIT_MAX_MS } from './maker/due.js';
 import { forecastFooter, LATE_CLAIM_NOTE } from './notices.js';
 import { oneLine, plainText, quotedLines, scrubber } from './secrets.js';
 import { settlementLines } from './settlement.js';
-import { WATCH_MAX_MS } from './status.js';
+import { WATCH_MAX_MS, firstVerdictOf } from './status.js';
 import { COMMANDS, USAGE } from './usage.js';
 
 export { COMMANDS } from './usage.js';
@@ -290,6 +290,8 @@ function stageOf(s) {
   if (s.state === 'Committed') return s.disclosed ? `, disclosed${s.inFixWindow ? ', in its fix window' : ''}` : ', not disclosed';
   if (s.state === 'Revealed' && s.roundFailed) return ', its round ended with no verdict';
   if (s.round && (s.round.phase === 1n || s.round.phase === 2n)) return ', its jury not drawn yet';
+  // a verdict the dispute panel may still replace (status.js firstVerdictOf): said beside the outcome
+  if (s.state === 'Judged' && firstVerdictOf(s)) return ', a first verdict, not final';
   return '';
 }
 

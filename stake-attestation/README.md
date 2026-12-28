@@ -1952,6 +1952,9 @@ never its value.
   after it can say anything, and is not read. It shows the settlement safeguards (errata E7-E9), each from the lens: the appeal
   window (`appealDeadline`), the dispute-panel round's kind and result, a confirmation's window (`confirmWindow`), an appeal's
   re-trigger deadline, whether an INVALID is narrow (`judgeVector` under the listing's floor) and, once settled, where the bond went.
+  While the dispute panel may still replace a Judged claim's verdict, it says "a first verdict, not final" beside the outcome,
+  and its last line says why, what the panel's outcome can be, until when, and what follows with none ("A first verdict can
+  change", below); while a panel round is open it says that the first verdict is not final.
 - **`appeal`** (erratum E7, node P18) appeals the claim's INVALID to the listing's dispute panel, once, inside the appeal window,
   or re-triggers, once, an appeal whose round settled no verdict, inside its window. It reads the live dispute fee from the lens
   (`disputeFee`; `retriggerTopUp` for the re-trigger), prints what it costs and what the panel's verdict does, and, as `commit`,
@@ -1998,6 +2001,41 @@ the gateway after it, and a raw CID (`bafkrei…`) is recomputed. So a gateway t
 read-back through a local gateway proves less than one through a public one. Exit codes: 0 done, 1 refused or failed, 2 usage,
 3 `--yes` (or `--waive-appeal`) needed, 4 still pending (run the same command again), 5 `status --wait` on a claim whose round
 ended with no verdict.
+
+### A first verdict can change
+
+The verdict of a claim's own round is a first verdict, not the last word (owner, 2026-12-28: a hunter is told so before
+committing and again when the verdict arrives). The dispute panel may judge the claim a second time, and its outcome then
+replaces the first, up or down, and is final (`ClaimLogic.finalize` writes the panel's vector and outcome over the claim
+round's; one dispute-panel verdict per claim):
+
+| The panel's outcome | What `settle` then does |
+| --- | --- |
+| The same class, a higher one or a lower one | The bond back, plus that class's award; no award below `lowestClassCounted`, and none on a late claim |
+| DUPLICATE | The bond back, no award |
+| INVALID | The bond to the maker, unless the panel's vector is a narrow INVALID; the hunter cannot appeal it |
+
+Three things send a claim to the panel:
+
+- **A confirmation** (erratum E9): a valid verdict, not a late claim's, whose table award is above the listing's
+  `confirmAboveWei` waits for a dispute-panel verdict before anything is paid. At 0, the default, that is every counted
+  award. Anyone may call `confirm(claimId)` from `judgedAt + disputeWindow` until `judgedAt + disputeWindow +
+  revealWindow`, and the site's keeper does.
+- **The maker's dispute** of any valid verdict, counted or not, before `judgedAt + disputeWindow`. One that returns a
+  verdict is the confirmation; one that returns none leaves the claim waiting for a confirmation round, if one is due.
+- **The hunter's appeal** of a claim round's INVALID (erratum E7), before `judgedAt + disputeWindow`.
+
+A first DUPLICATE goes to no panel and settles at once. If no round of the panel returns a verdict, the first verdict
+stands: one that waited for a confirmation pays from the confirmation deadline, and a round still open then decides
+when it ends. A listing keeps the `confirmAboveWei` it was made with: `setConfirmAboveWei` reaches only listings made
+after it.
+
+Where a hunter reads this: `commit` prints two lines with the listing's own confirmation size before it pays
+(`firstVerdictNotice`, `tool/src/notices.js`), and a late claim's terms carry their own two; `status` and `claim` print
+"a first verdict, not final" beside the outcome of a Judged claim while a second judgement may still come
+(`firstVerdictOf`, `tool/src/status.js`), with what the panel's outcome can be, until when, and what follows with no
+second verdict; the listing's page and the claim's page say the same ("The client", **The settlement safeguards**); and
+`/agents.txt` has it in section 3 under the same title.
 
 ### The maker's verbs
 
@@ -2311,6 +2349,16 @@ goes in a URL.
   only once settle has moved it, where the bond went; the record page the appeals, the
   confirmations and the narrow INVALIDs by result, each listing's floor and size, and a finding's
   round kind (`client/e2e/safeguards.spec.js`). The hunter appeals with the tool, not the site.
+  **A first verdict is said to be one** (2026-12-28; "The hunter tool", "A first verdict can
+  change"). The listing's page says, beside the confirmation size, that the dispute panel's second
+  judgement replaces a first verdict, up or down, and the three ways a claim gets there. The
+  claim's page labels the outcome "First verdict (not final)" and shows a box of three lines
+  (why it is not final and until when, what the panel's outcome can be with what each does to
+  the bond, and what follows with no second verdict) while the panel may still replace it: the
+  maker's dispute window on a valid verdict, a confirmation that is due or running, the hunter's
+  appeal window on an INVALID or its one re-trigger. `firstVerdictView` (`client/src/lib/claimActions.js`)
+  decides it from the same block's reads the page already makes; nothing new is read, and no
+  action changes.
 - **A listing's page** (`#/fund/<listingId>`): its stored terms and, while it is Listed, the
   opening `fund()`, so a maker who leaves between `list()` and `fund()` can come back. The id in
   the address is read once and has one form from there on, the decimal number with no leading

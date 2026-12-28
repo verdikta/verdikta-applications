@@ -281,21 +281,58 @@ async function roundResultOf(ctx, s, live) {
 
 const PANEL_ROUND = Object.freeze({ Maker: 'The maker\'s dispute round', Confirmation: 'The dispute panel\'s confirmation round', Appeal: 'Your appeal\'s round' });
 
+/**
+ * Why the dispute panel may still replace a judged claim's verdict, or null when no second judgement can follow (owner,
+ * 2026-12-28: a hunter is told that a first verdict is not final). By the contract's rules, from the snapshot's own
+ * reads: a round of the panel is open ('round': finalize replaces the vector and the outcome when it returns a verdict,
+ * in either direction); the hunter may appeal a claim round's INVALID ('appeal') or send an appeal's round with no
+ * verdict once more ('appealRetrigger'); a valid verdict whose award is above the listing's confirmation size waits for
+ * the panel until the confirmation deadline ('confirmation'); the maker may dispute any other valid verdict inside the
+ * dispute window ('dispute'). A verdict of the panel is final (one per claim), and a DUPLICATE settles at once.
+ * @param {{ state: string, outcome: string|null, dispute: string, disputeKind: string, chainTime: bigint, times: object }} s
+ * @returns {null|'round'|'appeal'|'appealRetrigger'|'confirmation'|'dispute'}
+ */
+export function firstVerdictOf(s) {
+  if (!s.outcome || s.dispute === 'Held' || s.dispute === 'Overturned') return null;
+  if (s.state === 'Disputed') return 'round';
+  if (s.state !== 'Judged') return null;
+  const t = s.times;
+  if (s.outcome === 'INVALID') {
+    if (s.disputeKind === 'None' && t.appealDeadline > s.chainTime) return 'appeal';
+    if (s.disputeKind === 'Appeal' && s.dispute === 'NoVerdict' && t.retriggerDeadline > s.chainTime) return 'appealRetrigger';
+    return null;
+  }
+  if (s.outcome === 'DUPLICATE') return null;
+  if (t.confirmDeadline !== 0n) return s.chainTime < t.confirmDeadline ? 'confirmation' : null;
+  return t.disputeDeadline > s.chainTime ? 'dispute' : null;
+}
+
+/** What a dispute-panel verdict does to a first verdict, said wherever one may still come (ClaimLogic.finalize, settle). */
+const replacesValid = (s) => (s.late
+  ? 'The panel\'s outcome replaces this one, up or down, and is final: the same class, a higher or a lower one, DUPLICATE or INVALID. A late claim pays no award in any class; the bond comes back unless the panel\'s outcome is an INVALID that is not narrow, and you cannot appeal that.'
+  : 'The panel\'s outcome replaces this one, up or down, and is final: the same class, a higher or a lower one (each pays its own award, or none below the listing\'s lowest counted class), DUPLICATE (bond back, no award) or INVALID (the bond goes to the maker unless that INVALID is narrow, and you cannot appeal it).');
+const REPLACES_INVALID = 'The panel\'s outcome replaces this one and is final.';
+
 /** A Judged claim: what may come next, by the lens's times (errata E7-E9). */
 function judgedNext(s) {
   const t = s.times;
   const head = `Judged ${s.outcome}${s.narrow ? ', a narrow INVALID: if it stands, the bond comes back' : ''}.`;
-  if (s.outcome === 'INVALID' && t.appealDeadline > s.chainTime) {
-    return `${head} You may appeal it to the dispute panel until ${t.appealDeadline} on the chain's clock: appeal shows what it costs (the live dispute fee) and sends it with --yes. Anyone may settle it from then. Settling it yourself before then waives the appeal: claim --waive-appeal does that.`;
+  const first = firstVerdictOf(s);
+  if (first === 'appeal') {
+    return `${head} This first verdict stands unless you appeal: you may appeal it to the dispute panel until ${t.appealDeadline} on the chain's clock, and the panel's outcome then replaces it and is final. appeal shows what it costs (the live dispute fee) and sends it with --yes. Anyone may settle it from then. Settling it yourself before then waives the appeal: claim --waive-appeal does that.`;
   }
-  if (s.outcome === 'INVALID' && s.disputeKind === 'Appeal' && s.dispute === 'NoVerdict' && t.retriggerDeadline > s.chainTime) {
+  if (first === 'appealRetrigger') {
     return `${head} Your appeal's round settled no verdict. appeal re-triggers it once, for a fresh fee in full, before ${t.retriggerDeadline} on the chain's clock. Anyone may settle the INVALID from then; settling it yourself before then waives the re-trigger: claim --waive-appeal does that.`;
   }
   if (t.confirmDeadline !== 0n) {
-    if (s.chainTime < t.confirmOpensAt) return `${head} The award is above the listing's confirmation size, so the dispute panel confirms it before it pays: a round may start from ${t.confirmOpensAt} on the chain's clock, the end of the dispute window (anyone may call confirm, and the site's keeper does). If no round returns a verdict, the first verdict pays from ${t.confirmDeadline}.`;
-    if (s.chainTime < t.confirmDeadline) return `${head} It awaits the dispute panel's confirmation: anyone may call confirm until ${t.confirmDeadline} on the chain's clock, and the site's keeper does. If no round returns a verdict, the first verdict pays from then.`;
+    if (s.chainTime < t.confirmOpensAt) {
+      const byDispute = t.disputeDeadline > s.chainTime ? `on the maker's dispute, if one comes before ${t.confirmOpensAt} on the chain's clock, or else in a confirmation round, which may start from then until ${t.confirmDeadline}` : `in a confirmation round, which may start from ${t.confirmOpensAt} on the chain's clock until ${t.confirmDeadline}`;
+      return `${head} This first verdict is not final. The award is above the listing's confirmation size, so the claim waits for a second judgement by the dispute panel before it pays: ${byDispute} (anyone may call confirm, and the site's keeper does). ${replacesValid(s)} If no round returns a verdict, this first verdict pays from ${t.confirmDeadline}.`;
+    }
+    if (s.chainTime < t.confirmDeadline) return `${head} This first verdict is not final. It waits for a second judgement by the dispute panel, its confirmation: anyone may call confirm until ${t.confirmDeadline} on the chain's clock, and the site's keeper does. ${replacesValid(s)} If no round returns a verdict, this first verdict pays from then.`;
     return `${head} The confirmation deadline has passed with no verdict from the dispute panel: run claim to settle the first verdict.`;
   }
+  if (first === 'dispute') return `${head} This first verdict is not final until the dispute window ends, at ${t.disputeDeadline} on the chain's clock: until then the maker may dispute it, and the dispute panel then judges the claim a second time. ${replacesValid(s)} If the maker does not dispute it, this verdict stands: run claim after that to settle.`;
   if (t.settleableAt > s.chainTime) return `${head} The dispute window runs until ${t.settleableAt} on the chain's clock; run claim after that to settle.`;
   return `${head} Run claim to settle.`;
 }
@@ -353,20 +390,22 @@ function nextFor(s) {
     case 'Revealed':
     case 'Disputed': {
       const round = s.state === 'Disputed' ? `${PANEL_ROUND[s.disputeKind] ?? 'The dispute panel\'s round'}` : 'The round';
+      // a round of the dispute panel judges the claim a second time: its verdict replaces the first (finalize)
+      const second = s.state !== 'Disputed' ? '' : ` The first verdict, ${s.outcome}, is not final. ${s.outcome === 'INVALID' ? REPLACES_INVALID : replacesValid(s)}`;
       if (s.ready === 'finalize') {
         if (s.roundFailed) return failedRoundNext({ ...failedRoundArgs(s), recorded: false });
-        if (s.roundResult === 'verdict') return `${round} returned a verdict: run claim to record it, or wait for the site's keeper, who does.`;
+        if (s.roundResult === 'verdict') return `${round} returned a verdict: run claim to record it, or wait for the site's keeper, who does.${second}`;
         if (s.roundResult === 'noVerdict') return `${round} ended with no verdict: run claim to record it, and status then says what follows.`;
-        return `${round} is over, and finalize decides its result: run claim to record it.`;
+        return `${round} is over, and finalize decides its result: run claim to record it.${second}`;
       }
       if (s.round && (s.round.phase === PHASE.DRAW || s.round.phase === PHASE.BEACONS)) {
         const stage = s.round.phase === PHASE.BEACONS ? ' (its beacon stage has started: a second draw follows once the beacon values are in)' : '';
         const how = s.ready === 'draw' ? 'its draw is due now: run claim to draw it (anyone may, and the site\'s keeper does; the draw reward goes to the round\'s wallet and comes back with its leftover)' : 'it can be drawn from two blocks after the request; the site\'s keeper draws it, and claim does once it may be';
-        return `${round} is still open, and its jury is not drawn yet${stage}: ${how}. An undrawn round never times out, but left undrawn it can only be cancelled (about 8,191 blocks after the request if its seed was never stored, a day after it if it was), its whole prepay to the aggregator's arbiter pool, and the round fails.${s.timedOut ? ' The time given is over: run status --wait again.' : ''}`;
+        return `${round} is still open, and its jury is not drawn yet${stage}: ${how}. An undrawn round never times out, but left undrawn it can only be cancelled (about 8,191 blocks after the request if its seed was never stored, a day after it if it was), its whole prepay to the aggregator's arbiter pool, and the round fails.${s.timedOut ? ' The time given is over: run status --wait again.' : ''}${second}`;
       }
       const until = s.round && s.round.deadline !== 0n ? ` Its deadline is ${s.round.deadline} on the chain's clock, the listing's jury timeout counted from the draw; after it the round is failed if it has not finished.` : '';
-      if (s.timedOut) return `${round} is still open after the time given. It may be running slowly; run status --wait again, and claim once it is over.${until}`;
-      return `${round} is drawn and open: the arbiters commit and reveal, usually for 3 to 6 minutes from the draw. status --wait polls it.${until}`;
+      if (s.timedOut) return `${round} is still open after the time given. It may be running slowly; run status --wait again, and claim once it is over.${until}${second}`;
+      return `${round} is drawn and open: the arbiters commit and reveal, usually for 3 to 6 minutes from the draw. status --wait polls it.${until}${second}`;
     }
     case 'Judged':
       return judgedNext(s);

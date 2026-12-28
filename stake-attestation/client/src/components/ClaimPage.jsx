@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { CLAIM_STATES, DISPUTE_KINDS, DISPUTE_RESULTS, LISTING_STATES, OUTCOMES } from '../chain/abi.js';
 import { WalletError, chainReader, stakeAttestation } from '../chain/wallet.js';
 import { ApiError, disputeStatementChallenge, pinDisputeStatement } from '../lib/api.js';
-import { disputeOffer, pendingRound, queueRows, queueView, releaseOffer, retriggerRow, roundOver, safeguardView } from '../lib/claimActions.js';
+import { disputeOffer, firstVerdictView, pendingRound, queueRows, queueView, releaseOffer, retriggerRow, roundOver, safeguardView } from '../lib/claimActions.js';
 import { errorReason, formatEth, formatTime } from '../lib/format.js';
 import { POLL_MS, READ_TIMEOUT_MS, WATCH_MS, watchUntil, withTimeout } from '../lib/poll.js';
 import { MAX_STATEMENT_BYTES, checkStatement, cidMatches, statementSha256 } from '../lib/statement.js';
@@ -67,6 +67,24 @@ const safeguardsOf = (d) => safeguardView({
   now: d.now,
   ...d.safeguards,
   confirmAboveWei: d.listing.confirmAboveWei,
+});
+
+/**
+ * Whether the dispute panel may still replace this read's verdict (lib/claimActions.js firstVerdictView): from the
+ * claim's own fields and the lens's disputeDeadline, appealDeadline, retriggerDeadline and confirmWindow.
+ */
+const firstVerdictOf = (d) => firstVerdictView({
+  state: d.state,
+  outcome: d.claim.judgedAt !== 0n ? OUTCOMES[Number(d.claim.outcome)] : null,
+  dispute: DISPUTE_RESULTS[Number(d.claim.dispute)],
+  disputeKind: DISPUTE_KINDS[Number(d.claim.disputeKind)],
+  late: d.claim.late,
+  now: d.now,
+  disputeDeadline: d.deadline,
+  appealDeadline: d.safeguards.appealDeadline,
+  retriggerDeadline: d.safeguards.retriggerDeadline,
+  confirmOpensAt: d.safeguards.confirmOpensAt,
+  confirmDeadline: d.safeguards.confirmDeadline,
 });
 
 const releaseArgs = (d) => ({ disclosedAt: d.claim.disclosedAt, state: d.state, revealableAt: d.times.revealableAt, now: d.now });
@@ -333,6 +351,9 @@ function ClaimLookup() {
  * settlement safeguards (errata E7-E9) are shown as the lens reports them: the hunter's appeal
  * window and its waiver, the dispute-panel round's kind, a confirmation's state and deadline, a
  * narrow INVALID, and the bond once settle has moved it. The hunter appeals with the tool.
+ * While the dispute panel may still replace a verdict (the maker's dispute window, a confirmation
+ * that is due or running, the hunter's appeal), the outcome is labelled a first verdict, not final,
+ * and a box says what the panel's outcome can be and until when.
  */
 export function ClaimPage({ claimId }) {
   const headingId = useId();
@@ -430,6 +451,13 @@ export function ClaimPage({ claimId }) {
   const dispute = DISPUTE_RESULTS[Number(c.dispute)];
   const kind = DISPUTE_KINDS[Number(c.disputeKind)];
   const g = safeguardsOf(d);
+  // a verdict the dispute panel may still replace: said on the outcome's row and in a box of its own
+  const first = firstVerdictOf(d);
+  const firstLine = (part) => {
+    const vars = {};
+    for (const name of ['until', 'opensAt', 'deadline']) if (part[name] !== undefined) vars[name] = formatTime(part[name]);
+    return fill(C.notFinal[part.key], vars);
+  };
   const q = queueOf(claimId, d);
   const at = (t) => (t === null ? C.notYet : formatTime(t));
   // its place in commit order and its reveal deadline as the lens has it (lib/claimActions.js queueRows), and, for a
@@ -450,6 +478,14 @@ export function ClaimPage({ claimId }) {
       {header}
       <section className="claim" aria-labelledby={headingId}>
         <h3 id={headingId}>{fill(C.summary, { id: claimId, listingId })}</h3>
+        {/* a first verdict that is not final: why, what the dispute panel's outcome can be, and what follows with none */}
+        {first && (
+          <ul className="warning" data-testid="claim-not-final">
+            <li data-testid="claim-not-final-why">{firstLine(first.why)}</li>
+            <li data-testid="claim-not-final-replaces">{C.notFinal[first.replaces]}</li>
+            <li data-testid="claim-not-final-otherwise">{firstLine(first.otherwise)}</li>
+          </ul>
+        )}
         <Facts testId="claim-facts" rows={[
           { id: 'claim-state', label: C.state, value: E.claimStates[d.state] ?? d.state },
           c.late ? { id: 'claim-late', label: C.late, value: C.yes } : null,
@@ -463,7 +499,7 @@ export function ClaimPage({ claimId }) {
           retrigger ? { id: 'claim-retrigger', label: C.retrigger, value: said(retrigger) } : null,
           { id: 'claim-revealed', label: C.revealedAt, value: when(c.revealedAt) },
           { id: 'claim-judged', label: C.judgedAt, value: when(c.judgedAt) },
-          judged ? { id: 'claim-outcome', label: C.outcome, value: OUTCOMES[Number(c.outcome)] } : null,
+          judged ? { id: 'claim-outcome', label: first ? C.firstVerdict : C.outcome, value: OUTCOMES[Number(c.outcome)] } : null,
           dispute !== 'None' && (kind === 'Maker' || kind === 'None') ? { id: 'claim-dispute', label: C.dispute, value: E.disputes[dispute] ?? dispute } : null,
           // the settlement safeguards (errata E7-E9): each row from the contract's own reads
           g.roundKind !== 'None' ? { id: 'claim-round-kind', label: C.roundKind, value: fill(C.roundKindLine, { kind: E.disputeKinds[g.roundKind], result: E.panelResults[dispute] ?? dispute }) } : null,

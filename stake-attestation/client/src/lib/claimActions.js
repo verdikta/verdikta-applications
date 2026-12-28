@@ -168,6 +168,64 @@ export function safeguardView(o) {
 }
 
 /**
+ * Whether the dispute panel may still replace a judged claim's verdict, and what the claim page says of it (the
+ * keys of STRINGS.claim.notFinal): `why` it is not final and until when, what the panel's outcome `replaces` it with,
+ * and what happens `otherwise`, with no second verdict. Null when no second judgement can follow: no verdict yet, a
+ * settled or expired claim, a verdict of the dispute panel (one per claim, and final), a DUPLICATE (it settles at
+ * once), and a first verdict whose windows are over. By the contract's own rules, from one block's reads:
+ *
+ * - a valid verdict (LOW to CRITICAL) no panel round has judged may be disputed by the maker before the lens's
+ *   disputeDeadline (ClaimLogic.dispute), and, when its award is above the listing's confirmation size
+ *   (confirmWindow non-zero), a confirmation round may start from the end of the dispute window until the
+ *   confirmation deadline (ClaimLogic.confirm); from the deadline, with no round open, the first verdict pays;
+ * - a claim round's INVALID may be appealed by its hunter before the lens's appealDeadline (ClaimLogic.appeal), and
+ *   an appeal's round with no verdict sent once more before retriggerDeadline;
+ * - while a round is open (Disputed) the claim's outcome is still the first verdict's: finalize replaces the vector
+ *   and the outcome only when the panel returns a verdict, in either direction, and a round with none leaves them.
+ * @param {{ state: string, outcome: string|null, dispute: string, disputeKind: string, late: boolean, now: bigint,
+ *   disputeDeadline: bigint, appealDeadline: bigint, retriggerDeadline: bigint, confirmOpensAt: bigint, confirmDeadline: bigint }} o
+ * @returns {null | { why: { key: string, until?: bigint, opensAt?: bigint, deadline?: bigint }, replaces: string,
+ *   otherwise: { key: string, deadline?: bigint } }}
+ */
+export function firstVerdictView(o) {
+  if (o.outcome === null || VERDICT.has(o.dispute)) return null;
+  const invalid = o.outcome === 'INVALID';
+  const valid = OUTCOMES.indexOf(o.outcome) >= LOW;
+  const replaces = `${invalid ? 'replacesInvalid' : 'replacesValid'}${o.late ? 'Late' : ''}`;
+  const confirmDue = o.confirmDeadline !== 0n;
+  if (o.state === 'Disputed') {
+    if (o.disputeKind === 'Appeal') return { why: { key: 'appealRound' }, replaces, otherwise: { key: 'elseAppealRound' } };
+    if (o.disputeKind === 'Confirmation') return { why: { key: 'confirmationRound' }, replaces, otherwise: { key: 'elseConfirmation', deadline: o.confirmDeadline } };
+    return {
+      why: { key: 'makerRound' },
+      replaces,
+      otherwise: confirmDue ? { key: 'elseMakerRoundConfirmation', deadline: o.confirmDeadline } : { key: 'elseMakerRound' },
+    };
+  }
+  if (o.state !== 'Judged') return null;
+  if (invalid) {
+    if (o.disputeKind === 'None' && o.now < o.appealDeadline) return { why: { key: 'appeal', until: o.appealDeadline }, replaces, otherwise: { key: 'elseAppeal' } };
+    if (o.disputeKind === 'Appeal' && o.dispute === 'NoVerdict' && o.now < o.retriggerDeadline) {
+      return { why: { key: 'appealRetrigger', until: o.retriggerDeadline }, replaces, otherwise: { key: 'elseAppealRetrigger' } };
+    }
+    return null;
+  }
+  if (!valid) return null;
+  const disputable = o.dispute === 'None' && o.now < o.disputeDeadline;
+  if (confirmDue) {
+    // from the deadline, with no round open and no verdict of the panel, the first verdict pays
+    if (o.now >= o.confirmDeadline) return null;
+    return {
+      why: { key: disputable ? 'disputeThenConfirmation' : 'confirmation', opensAt: o.confirmOpensAt, deadline: o.confirmDeadline },
+      replaces,
+      otherwise: { key: 'elseConfirmation', deadline: o.confirmDeadline },
+    };
+  }
+  if (disputable) return { why: { key: 'dispute', until: o.disputeDeadline }, replaces, otherwise: { key: 'elseDispute' } };
+  return null;
+}
+
+/**
  * A listing's two safeguard terms, fixed at list() (errata E8, E9): its narrow-INVALID band, empty at
  * THRESHOLD, with its floor in points; and its confirmation size, `all` at 0 (every counted award waits).
  * @param {{ narrowInvalidFloor: bigint, confirmAboveWei: bigint }} l - getListing's

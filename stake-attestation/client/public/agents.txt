@@ -551,6 +551,7 @@ has it. With neither set they ask the site built into the tool, which `--help` n
 need not be the one you are reading. A site that serves another chain or contract than the
 tool is set to (VERDIKTA_CONTRACT) is refused with SITE_MISMATCH, before anything is signed or
 sent. No other command asks a site or takes --site: on one of them it is a usage error.
+`maker dispute --own-keeper` asks no site at all (M14).
 
 The commands, in order (`./claim` is your claim folder, section 6):
 
@@ -1440,7 +1441,11 @@ M14. Dispute a valid verdict: once for a claim, while `disputeDeadline(claimId)`
     paid once, on the rule of M8's tool. The draw and `recoverLeftoverEth` are your own code's, or
     the keeper's.
     It asks the site that VERDIKTA_SITE_URL or --site names, as `maker request` does (M5): name
-    this one, or a site that serves another contract stops it with SITE_MISMATCH.
+    this one, or a site that serves another contract stops it with SITE_MISMATCH. With
+    --own-keeper in place of --site it asks no site: it pins the statement with the tool's own
+    pin target (VERDIKTA_PIN_BACKEND) and reads it back through the gateway, and does not read
+    the keeper's state. The round's steps after the dispute are then yours to send, or your own
+    keeper's: if none is sent, the fee is spent and the first verdict stands.
 M15. A confirmation. A claim round's award above the listing's `confirmAboveWei` waits for a
     second verdict, the dispute panel's, before it is paid. The keeper asks for it, where it
     runs with `keeper.confirm` on (section 11): it sends `confirm(claimId)` between the two

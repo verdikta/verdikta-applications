@@ -114,8 +114,9 @@ export function createMaker(options = {}) {
     release: said('release', runRelease),
     /**
      * The statement pinned through the site, and dispute(claimId, cid) for the live fee, at most `maxFeeWei`, on the
-     * send-once rule. Nothing is pinned or paid without `acknowledge` and `maxFeeWei`.
-     * @param {{ listingDir: string, claimId: bigint, statement: Buffer, maxFeeWei?: bigint, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
+     * send-once rule. Nothing is pinned or paid without `acknowledge` and `maxFeeWei`. With `ownKeeper` the site is
+     * not asked: the statement is pinned with `options.pinner` and read back through the gateway.
+     * @param {{ listingDir: string, claimId: bigint, statement: Buffer, maxFeeWei?: bigint, ownKeeper?: boolean, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
      */
     dispute: said('dispute', runDispute),
     /**

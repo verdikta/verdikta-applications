@@ -20,6 +20,7 @@ import { formatEther } from 'ethers';
 import { readZipMember, zipDirectory } from '@verdikta/stake-attestation-shared/zip-read';
 
 import { CLAIM_STATES, OUTCOMES } from '../abi.js';
+import { pinVerified } from '../commit.js';
 import { codeReview } from '../common.js';
 import { fail, revertReasonOf } from '../errors.js';
 import { gatewayGet, rawCid, sha256Hex0x } from '../ipfs.js';
@@ -295,7 +296,9 @@ function holdsSecret(ctx, text) {
  * The site's keeper drives rounds: enabled, rounds on, no error (GET /api/status, section 11 of the guide), in an answer
  * that names this tool's chain and contract: a keeper of another deployment drives none of this one's rounds.
  */
-async function keeperDrives(ctx) {
+async function keeperDrives(ctx, own = false) {
+  // --own-keeper: the maker said the round's steps are theirs to send, and the site is not asked
+  if (own) return { drives: true, own: true, enabled: false, rounds: false, error: null };
   const { status, json } = await siteCall(ctx, 'status');
   const ours = status === 200 && String(json.chainId) === String(ctx.chainId()) && typeof json.contract === 'string' && json.contract.toLowerCase() === ctx.contract.toLowerCase();
   const k = ours && json.keeper && typeof json.keeper === 'object' ? json.keeper : null;
@@ -306,6 +309,8 @@ async function keeperDrives(ctx) {
  * maker dispute: the maker's statement pinned through the site, and dispute(claimId, statementCid) for the live dispute
  * fee, on the send-once rule (one dispute a claim). `maxFeeWei` is the most the maker agreed to pay: a run without it
  * says the terms and asks for it, and nothing is pinned or paid. Done once the dispute is in a final block.
+ * `ownKeeper` (2026-12-28) is the same without the site: the statement is pinned with the tool's own pinner and read
+ * back through the gateway, and the site's keeper is not asked, since the maker said the round's steps are theirs to send.
  * @param {{ listingDir: string, claimId: bigint, statement: Buffer, maxFeeWei?: bigint|null, acknowledge?: boolean, wait?: boolean, maxWaitMs?: number }} o
  */
 export async function runDispute(ctx, o) {
@@ -317,10 +322,13 @@ export async function runDispute(ctx, o) {
   const text = statementText(statement);
   if (holdsSecret(ctx, text)) throw fail('STATEMENT_HOLDS_SECRET');
   const statementCid = rawCid(statement);
+  const own = o.ownKeeper === true;
+  if (own && !ctx.pinner) throw fail('USAGE', 'dispute with --own-keeper pins the statement itself: it needs VERDIKTA_PIN_BACKEND.');
+  if (own && !ctx.gateway) throw fail('USAGE', 'dispute with --own-keeper reads the pinned statement back: it needs VERDIKTA_IPFS_GATEWAY.');
   return onListing(ctx, o, async (f) => {
     const id = f.listingId;
     await claimOn(ctx, id, claimId);
-    await holdSiteToChain(ctx);
+    if (!own) await holdSiteToChain(ctx);
     return pay(ctx, { ...f, base: { ...f.base, claimId } }, {
       verb: 'dispute',
       name: 'dispute',
@@ -330,7 +338,7 @@ export async function runDispute(ctx, o) {
       async mayResend(rec) {
         // the saved dispute goes out again only within this command's fee bound, and while the keeper drives rounds
         if (maxFee !== null && BigInt(rec.value) > maxFee) throw fail('FEE_ABOVE_AGREED', `This folder's saved dispute, transaction ${rec.hash}, pays ${eth(BigInt(rec.value))}; the command agrees to ${eth(maxFee)}. It was not sent again.`);
-        const keeper = await keeperDrives(ctx);
+        const keeper = await keeperDrives(ctx, own);
         if (!keeper.drives) throw fail('KEEPER_NOT_DRIVING', `GET /api/status says keeper.enabled ${keeper.enabled}, keeper.rounds ${keeper.rounds}, keeper.error ${keeper.error ?? 'null'}. This folder's saved dispute, transaction ${rec.hash}, was not sent again.`);
       },
       async decide(fin) {
@@ -341,9 +349,9 @@ export async function runDispute(ctx, o) {
           cf = await claimOn(ctx, id, claimId, fin.number);
         } catch (err) {
           if (err.code !== 'CONTRACT_REFUSED') throw err;
-          return { view: { c: await claimOn(ctx, id, claimId), state: 'not final', deadline: 0n, fee: await ctx.read('disputeFee', [id], at), keeper: await keeperDrives(ctx) }, pending: { what: `claim ${claimId}, which the finalized block does not have yet` } };
+          return { view: { c: await claimOn(ctx, id, claimId), state: 'not final', deadline: 0n, fee: await ctx.read('disputeFee', [id], at), keeper: await keeperDrives(ctx, own) }, pending: { what: `claim ${claimId}, which the finalized block does not have yet` } };
         }
-        const [state, deadline, deadlineNow, feeF, feeN, now, keeper] = [CLAIM_STATES[Number(await ctx.read('claimState', [claimId], at))], await ctx.read('disputeDeadline', [claimId], at), await ctx.read('disputeDeadline', [claimId]), await ctx.read('disputeFee', [id], at), await ctx.read('disputeFee', [id]), await ctx.chainTime(), await keeperDrives(ctx)];
+        const [state, deadline, deadlineNow, feeF, feeN, now, keeper] = [CLAIM_STATES[Number(await ctx.read('claimState', [claimId], at))], await ctx.read('disputeDeadline', [claimId], at), await ctx.read('disputeDeadline', [claimId]), await ctx.read('disputeFee', [id], at), await ctx.read('disputeFee', [id]), await ctx.chainTime(), await keeperDrives(ctx, own)];
         const view = { c: cf, state, deadline, fee: feeF, keeper };
         if (Number(cf.dispute) !== 0) return { view, refuse: fail('CLAIM_DISPUTED', `Claim ${claimId} has a round of the dispute panel already, and not by a payment of this folder's. Nothing was sent.`) };
         // a judgement the newest block has and the finalized one not yet is waited for, not refused
@@ -359,8 +367,10 @@ export async function runDispute(ctx, o) {
         const { c, state, deadline, fee, keeper } = w.view;
         return [
           `Claim ${claimId} on listing ${id}, this folder's: ${state}${state === 'Judged' ? ` ${OUTCOMES[Number(c.outcome)]}` : ''}, its dispute window open until ${deadline === 0n ? '-' : when(deadline)}.`,
-          `The site's keeper: enabled ${keeper.enabled}, rounds ${keeper.rounds}, error ${keeper.error ?? 'null'}. A dispute's round needs the steps the keeper sends after it.`,
-          `The statement: ${statement.length} bytes, sha256 ${sha256Hex0x(statement)}, CID ${statementCid}. It is pinned through the site, which makes it public, and only with --yes.`,
+          keeper.own
+            ? `The site's keeper is not asked (--own-keeper). A dispute's round needs the steps a keeper sends after it: the draw, the round's steps at the aggregator, finalize and settle. They are yours to send, or your keeper's; if none is sent, the fee is spent and the first verdict stands.`
+            : `The site's keeper: enabled ${keeper.enabled}, rounds ${keeper.rounds}, error ${keeper.error ?? 'null'}. A dispute's round needs the steps the keeper sends after it.`,
+          `The statement: ${statement.length} bytes, sha256 ${sha256Hex0x(statement)}, CID ${statementCid}. It is pinned ${keeper.own ? 'with this tool\'s pin target' : 'through the site'}, which makes it public, and only with --yes.`,
           `dispute(${claimId}, ${statementCid}) sends the dispute fee, read from the contract: ${eth(fee)}. The dispute panel judges the claim again, and its verdict is final; what its round does not spend comes back to this wallet.`,
           `With --max-fee-wei ${fee} (or more) and --yes, this pins the statement and pays the fee once: the same command run again pays nothing more.`,
         ].join('\n');
@@ -373,7 +383,16 @@ export async function runDispute(ctx, o) {
         try {
           pinned = saved ? JSON.parse(saved.toString('utf8')) : null;
         } catch { /* pinned again */ }
-        if (pinned?.cid !== statementCid) {
+        if (pinned?.cid !== statementCid && own) {
+          if (timeOver()) return false;
+          // the tool's own pin: uploaded, the CID held to these bytes, and read back through the gateway before anything is paid
+          const cid = await pinVerified(ctx, statement, sha256Hex0x(statement), { name: 'statement.txt' });
+          if (cid !== statementCid) throw fail('PIN_CID_MISMATCH', `${cid}. The statement's CID is ${statementCid}; nothing was paid.`);
+          f.ws.write(claimFile(claimId, 'statement.json'), Buffer.from(`${JSON.stringify({ claimId: String(claimId), cid: statementCid, bytes: statement.length, sha256: sha256Hex0x(statement) }, null, 2)}\n`));
+          f.ws.write(claimFile(claimId, 'statement.txt'), statement);
+          ctx.notice(`The statement is pinned with this tool's pin target, and is public from now on: ${statementCid}.`);
+          await ctx.step('dispute:pinned');
+        } else if (pinned?.cid !== statementCid) {
           const asked = await siteCall(ctx, 'statementChallenge', { id: String(claimId), body: {} });
           if (asked.status !== 200) throw fail('SITE_REFUSED', `The statement's sign-in was refused: ${asked.status}${codeOf(asked.json.error, '') && `, ${codeOf(asked.json.error)}`}. Nothing was paid.`);
           const over = new Error('time over');

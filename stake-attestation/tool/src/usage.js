@@ -82,7 +82,7 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                        keep promote <claim-dir|claim-id>       promotes the open round; the aggregator pays its caller
                        keep settle-round <claim-dir|claim-id>  settles the open round at the aggregator, past its deadline
                        keep withdraw-rewards                   collects this wallet's credit at the aggregator
-  maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--max-wait-ms <n>] [--site <url>] [--escrow-wei <n>] [--expect-paid-until <s>] [--amount-wei <n>] [--nth <n>] [--successor <listing-dir>] [--claim <id>] [--expect-head <id>] [--statement <file>] [--max-fee-wei <n>]
+  maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--own-keeper] [--max-wait-ms <n>] [--site <url>] [--escrow-wei <n>] [--expect-paid-until <s>] [--amount-wei <n>] [--nth <n>] [--successor <listing-dir>] [--claim <id>] [--expect-head <id>] [--statement <file>] [--max-fee-wei <n>]
                      a maker's verbs. Another verb's option is a usage error; of the options every command
                      takes (below), keygen reads only --json, since it needs no wallet, chain or site:
                        maker keygen <listing-dir>
@@ -158,12 +158,15 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                        maker release <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--claim <id>] [--expect-head <id>]
                      ends a claim's fix window now. --expect-head is the head of the listing's queue its terms
                      print: whether the hunter may reveal at once depends on it, and a run whose head moved is refused
-                       maker dispute <listing-dir> [--yes] [--wait] [--max-wait-ms <n>] [--site <url>] [--claim <id>] [--statement <file>] [--max-fee-wei <n>]
+                       maker dispute <listing-dir> [--yes] [--wait] [--own-keeper] [--max-wait-ms <n>] [--site <url>] [--claim <id>] [--statement <file>] [--max-fee-wei <n>]
                      disputes a judged valid outcome: the statement (UTF-8, at most 4096 bytes) is pinned through
                      the site, its CID checked against its bytes, and the live dispute fee paid once, on the rule of
                      the payments above. --max-fee-wei is the most you agree to pay, which its terms print: without
                      it, or without --yes, nothing is pinned or paid. Refused while the site's keeper does not drive
-                     rounds (GET /api/status: keeper.enabled, keeper.rounds, keeper.error)
+                     rounds (GET /api/status: keeper.enabled, keeper.rounds, keeper.error). With --own-keeper the site
+                     is not asked at all: the statement is pinned with this tool's pin target (VERDIKTA_PIN_BACKEND)
+                     and read back through the gateway, and the round's steps after the dispute are yours to send
+                     (claim <claim-id> and keep), or your own keeper's
                        maker due <listing-dir> [--wait] [--max-wait-ms <n>]
                      what is due, and until when, on a listing folder or on each listing folder in a folder:
                      the opening, a renewal (from three days before the paid period ends), a top-up, a close,

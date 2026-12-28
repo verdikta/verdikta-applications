@@ -9,7 +9,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { MAKER_STEPS } from '../src/index.js';
+import { MAKER_STEPS, createMaker } from '../src/index.js';
+import { createPinner } from '../src/ipfs.js';
 import { LEDGER_FILE } from '../src/sendOnce.js';
 import { claimFile, recipientsOf } from '../src/maker/claims.js';
 import { zipStored } from '@verdikta/stake-attestation-shared/zip';
@@ -254,6 +255,69 @@ test('dispute: the fee bound, the keeper and the statement are checked before an
   assert.equal((await eventsOf('Disputed', claimId)).length, 1);
   assert.deepEqual(ledgerOf(dir).filter((x) => x.key === `dispute:${claimId}`).map((x) => x.fate.kind), ['mined']);
   assert.equal(fs.readFileSync(stateFile(dir, claimFile(claimId, 'statement.txt')), 'utf8'), statement.toString('utf8'));
+});
+
+test('dispute --own-keeper (2026-12-28): the site is not asked at all; the statement is pinned with the tool\'s own pin target and read back; the round goes on by calls anyone may send', async () => {
+  const { dir, id } = await openDir();
+  const claimId = await judged(id, 'HIGH');
+  const statement = Buffer.from('The finding is a known issue: see known_issues.json, the first entry. Sent with no site.\n');
+  const fee = await w.sa.disputeFee(id);
+  const pinner = createPinner({ backend: 'kubo', url: w.ipfs.url });
+  // a site whose keeper is off, and a site that is not there, change nothing: neither is asked
+  api.reset();
+  api.status = { ...api.status, keeper: { enabled: false, rounds: false, error: null } };
+  const own = (options = {}) => createMaker({ provider: w.provider, signer: makerWallet(w), contract: w.address, pollMs: 1, gateway: w.ipfs.url, pinner, onNotice: () => {}, ...options });
+  // it needs the pin target and the gateway, and says so before anything else
+  await assert.rejects(own({ pinner: null }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, ownKeeper: true, acknowledge: true }), (e) => e.code === 'USAGE' && /VERDIKTA_PIN_BACKEND/.test(e.message));
+  await assert.rejects(own({ gateway: null }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, ownKeeper: true, acknowledge: true }), (e) => e.code === 'USAGE' && /VERDIKTA_IPFS_GATEWAY/.test(e.message));
+  // the terms say whose the round's steps are, and nothing is pinned or paid without the fee bound
+  const n = notices();
+  await assert.rejects(own({ onNotice: n.onNotice }).dispute({ listingDir: dir, claimId, statement, ownKeeper: true, acknowledge: true }), (e) => e.code === 'NEEDS_ACKNOWLEDGEMENT');
+  assert.match(n.text(), /The site's keeper is not asked \(--own-keeper\)/);
+  assert.match(n.text(), /pinned with this tool's pin target/);
+  assert.equal((await eventsOf('Disputed', claimId)).length, 0);
+  // the command line: --site with it is a usage error, and so is no pin target; its terms come without the site
+  const file = path.join(tmpDir('sa-statement-'), 'statement.txt');
+  fs.writeFileSync(file, statement);
+  const line = ['maker', 'dispute', dir, '--claim', String(claimId), '--statement', file, '--own-keeper'];
+  const both = await runCli(w, [...line, '--site', api.url], { extra: makerEnv(w, api) });
+  assert.equal(both.code, 2, both.stderr);
+  assert.match(both.stderr, /--site or --own-keeper, not both/);
+  const noPin = await runCli(w, [...line, '--gateway', w.ipfs.url], { extra: { ...makerEnv(w, api), VERDIKTA_PIN_BACKEND: '' } });
+  assert.equal(noPin.code, 2, noPin.stderr);
+  assert.match(noPin.stderr, /needs a pin target/);
+  const terms = await runCli(w, [...line, '--gateway', w.ipfs.url], { extra: { ...makerEnv(w, api), VERDIKTA_SITE_URL: 'http://127.0.0.1:9', VERDIKTA_PIN_BACKEND: 'kubo', VERDIKTA_PIN_URL: w.ipfs.url } });
+  assert.match(terms.stdout + terms.stderr, /The site's keeper is not asked \(--own-keeper\)/);
+  assert.match(terms.stdout + terms.stderr, new RegExp(`With --max-fee-wei ${fee} \\(or more\\) and --yes`));
+  assert.equal((await eventsOf('Disputed', claimId)).length, 0);
+  assert.deepEqual(api.calls, [], 'the site was asked nothing');
+  // a pin target that answers another CID is refused before anything is paid
+  const lying = { backend: 'kubo', pin: async () => 'bafkreiaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' };
+  await assert.rejects(own({ pinner: lying }).dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, ownKeeper: true, acknowledge: true }), (e) => e.code === 'PIN_CID_MISMATCH');
+  assert.deepEqual(ledgerOf(dir).filter((x) => x.key.startsWith('dispute:')), []);
+
+  const r = await own().dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, ownKeeper: true, acknowledge: true });
+  assert.equal(r.status, 'disputed');
+  assert.equal(r.feeWei, fee);
+  const [event] = await eventsOf('Disputed', claimId);
+  assert.equal(event.args.statementCid, r.statementCid);
+  // the statement is what the gateway serves under that CID
+  const served = await fetch(`${w.ipfs.url}/ipfs/${r.statementCid}`);
+  assert.equal(Buffer.from(await served.arrayBuffer()).toString('utf8'), statement.toString('utf8'));
+  assert.deepEqual(api.calls, [], 'the site was asked nothing');
+  // once more: the same dispute, nothing pinned or paid again
+  const again = await own().dispute({ listingDir: dir, claimId, statement, maxFeeWei: fee, ownKeeper: true, acknowledge: true });
+  assert.equal(again.tx, r.tx);
+  assert.equal((await eventsOf('Disputed', claimId)).length, 1);
+  assert.deepEqual(api.calls, []);
+
+  // the dispute panel's round goes on with no keeper of the site's: its draw, its result, and a finalize anyone sends
+  const c = await w.sa.getClaim(claimId);
+  assert.notEqual(c.disputeRequestId, ethers.ZeroHash);
+  await (await w.scriptResult(c.disputeRequestId, vectorOf('INVALID'), JUSTIFICATION_CID)).wait();
+  await (await w.sa.finalize(claimId)).wait();
+  assert.notEqual(Number((await w.sa.getClaim(claimId)).dispute), 0);
+  api.reset();
 });
 
 test('dispute: a claim not judged valid, and a statement that is blank, too long or not text, are refused with nothing pinned', async () => {

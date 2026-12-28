@@ -43,7 +43,7 @@ export const TAKES = Object.freeze({
   claim: { flags: ['--waive-appeal'], values: [] },
   appeal: { flags: ['--yes'], values: [] },
   keep: { flags: [], values: [] },
-  maker: { flags: ['--yes', '--wait', '--send-again'], values: ['--max-wait-ms', '--site', '--escrow-wei', '--expect-paid-until', '--amount-wei', '--nth', '--successor', '--claim', '--expect-head', '--statement', '--max-fee-wei'] },
+  maker: { flags: ['--yes', '--wait', '--send-again', '--own-keeper'], values: ['--max-wait-ms', '--site', '--escrow-wei', '--expect-paid-until', '--amount-wei', '--nth', '--successor', '--claim', '--expect-head', '--statement', '--max-fee-wei'] },
 });
 
 /**
@@ -64,7 +64,7 @@ export const MAKER_VERBS = Object.freeze({
   read: { flags: [], values: ['--claim'] },
   flag: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--claim'] },
   release: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--claim', '--expect-head'] },
-  dispute: { flags: ['--yes', '--wait'], values: ['--max-wait-ms', '--site', '--claim', '--statement', '--max-fee-wei'] },
+  dispute: { flags: ['--yes', '--wait', '--own-keeper'], values: ['--max-wait-ms', '--site', '--claim', '--statement', '--max-fee-wei'] },
   due: { flags: ['--wait'], values: ['--max-wait-ms'] },
 });
 
@@ -627,7 +627,7 @@ async function dispatch(verb, args, io, env, write) {
     }
     case 'maker': {
       const [sub, listingDir] = positional;
-      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--send-again': options['--send-again'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'], '--escrow-wei': options['--escrow-wei'], '--expect-paid-until': options['--expect-paid-until'], '--amount-wei': options['--amount-wei'], '--nth': options['--nth'], '--successor': options['--successor'], '--claim': options['--claim'], '--expect-head': options['--expect-head'], '--statement': options['--statement'], '--max-fee-wei': options['--max-fee-wei'] };
+      const given = { '--yes': options['--yes'], '--wait': options['--wait'], '--send-again': options['--send-again'], '--own-keeper': options['--own-keeper'], '--max-wait-ms': options['--max-wait-ms'], '--site': options['--site'], '--escrow-wei': options['--escrow-wei'], '--expect-paid-until': options['--expect-paid-until'], '--amount-wei': options['--amount-wei'], '--nth': options['--nth'], '--successor': options['--successor'], '--claim': options['--claim'], '--expect-head': options['--expect-head'], '--statement': options['--statement'], '--max-fee-wei': options['--max-fee-wei'] };
       const verbs = Object.keys(MAKER_VERBS);
       if (!Object.hasOwn(MAKER_VERBS, sub ?? '')) throw usageError(`maker needs a verb: ${verbs.slice(0, -1).join(', ')} or ${verbs.at(-1)}`);
       for (const name of Object.keys(given)) {
@@ -676,12 +676,16 @@ async function dispatch(verb, args, io, env, write) {
         const wait = given['--wait'] === true;
         const started = Date.now();
         const limit = Math.min(UPKEEP_WAIT_MAX_MS, given['--max-wait-ms'] === undefined ? UPKEEP_WAIT_MAX_MS : Number(given['--max-wait-ms']));
-        const site = sub === 'dispute' ? siteUrl(given['--site'] ?? env.VERDIKTA_SITE_URL) : undefined;
-        const maker = createMaker({ ...shared, ...(await walletOptions(wait ? limit : undefined)), site });
+        // --own-keeper (2026-12-28): the dispute asks the site nothing, pins with the tool's own pin target and reads it back
+        const own = sub === 'dispute' && given['--own-keeper'] === true;
+        if (own && given['--site'] !== undefined) throw usageError('maker dispute takes --site or --own-keeper, not both');
+        if (own) needsIpfs();
+        const site = sub === 'dispute' && !own ? siteUrl(given['--site'] ?? env.VERDIKTA_SITE_URL) : undefined;
+        const maker = createMaker({ ...shared, ...(await walletOptions(wait ? limit : undefined)), site, ...(own ? { pinner: pinnerOf(env, scrub) } : {}) });
         const o = { listingDir, claimId, acknowledge: given['--yes'] === true, wait, maxWaitMs: Math.max(0, limit - (Date.now() - started)) };
         const r = sub === 'flag' ? await maker.flag(o)
           : sub === 'release' ? await maker.release({ ...o, expectHead: given['--expect-head'] === undefined ? null : BigInt(given['--expect-head']) })
-            : await maker.dispute({ ...o, statement, maxFeeWei: given['--max-fee-wei'] === undefined ? null : BigInt(given['--max-fee-wei']) });
+            : await maker.dispute({ ...o, statement, ownKeeper: own, maxFeeWei: given['--max-fee-wei'] === undefined ? null : BigInt(given['--max-fee-wei']) });
         if (json) write(io.stdout, asJson(r));
         else printUpkeep(out, r);
         return r.pending ? 4 : 0;

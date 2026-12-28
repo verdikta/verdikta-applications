@@ -2278,6 +2278,12 @@ mkdir -p ./listing-v2 && mkdir -m 700 ./listing-v2/.verdikta-listing && echo '*'
     about to be signed, it pins the statement (UTF-8, not blank, at most 4,096 bytes; `STATEMENT_INVALID`) through
     the site, with a sign-in the tool builds itself, and holds the answer to the statement's own raw CID
     (`PIN_MISMATCH`). A pin of the same bytes is kept in the folder and used again.
+    With **`--own-keeper`** (2026-12-28) it asks the site nothing, so a maker can dispute with the site away: the
+    statement is pinned with the tool's own pin target (`VERDIKTA_PIN_BACKEND`), held to its raw CID
+    (`PIN_CID_MISMATCH`) and read back through the gateway before anything is paid, and the keeper's state is not
+    read. The maker has then said the round's steps after the dispute are theirs to send, or their own keeper's:
+    the draw, the aggregator's steps (`keep`), `finalize` and `settle`. If none is sent, the fee is spent and the
+    first verdict stands. `--site` and `--own-keeper` together are a usage error.
 
 - **`maker due`** (node P53, issue #267; `src/maker/due.js`) says what is due and until when, for a listing folder or
   for each listing folder in a folder (links not followed). It reads each folder's listing, and the open claims of its

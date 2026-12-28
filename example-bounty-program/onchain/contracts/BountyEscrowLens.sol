@@ -63,6 +63,12 @@ contract BountyEscrowLens {
     uint256 public constant MAX_FEE_SCALING_FACTOR = BountyRules.MAX_FEE_SCALING_FACTOR;
     uint256 public constant PAYOUT_GAS_LIMIT = BountyRules.PAYOUT_GAS_LIMIT;
     uint256 public constant INLINE_REFUND_GAS_LIMIT = BountyRules.INLINE_REFUND_GAS_LIMIT;
+    /// @notice The gas a resolving call (finalizeSubmission, closeFailedRound, a re-run) must still
+    ///         hold when it reaches the inline recovery of the unspent prepay; below it the call
+    ///         reverts with "gas below INLINE_REFUND_GAS_NEEDED". A gas estimate allows for it.
+    uint256 public constant INLINE_REFUND_GAS_NEEDED = BountyRules.INLINE_REFUND_GAS_NEEDED;
+    /// @notice The version of the escrow and this lens (BountyRules.VERSION).
+    string public constant version = BountyRules.VERSION;
     uint256 public constant SCORE_SCALE = BountyRules.SCORE_SCALE;
     uint256 public constant SCORE_DIVISOR = BountyRules.SCORE_DIVISOR;
     string public constant ADDENDUM = "";

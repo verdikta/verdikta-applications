@@ -1596,6 +1596,19 @@
   },
   {
     "inputs": [],
+    "name": "INLINE_REFUND_GAS_NEEDED",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "MAX_ACTIVE_EVALUATIONS",
     "outputs": [
       {
@@ -2629,6 +2642,19 @@
         "internalType": "uint8",
         "name": "passCount",
         "type": "uint8"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "version",
+    "outputs": [
+      {
+        "internalType": "string",
+        "name": "",
+        "type": "string"
       }
     ],
     "stateMutability": "view",

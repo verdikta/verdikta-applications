@@ -42,6 +42,16 @@ library BountyRules {
     uint256 internal constant MAX_FEE_SCALING_FACTOR = 1000;
     uint256 internal constant PAYOUT_GAS_LIMIT = 120_000;
     uint256 internal constant INLINE_REFUND_GAS_LIMIT = 200_000;
+    /// @dev What a resolving call must still hold when it reaches the inline recovery, so that the
+    ///      wallet gets its whole INLINE_REFUND_GAS_LIMIT and the funder's payment its whole
+    ///      PAYOUT_GAS_LIMIT (EIP-150 keeps 1/64 back from each), with 50,000 for the events and a
+    ///      deferred credit. Whether a refund is deferred then depends on the aggregator and the
+    ///      funder, never on the gas limit a caller picks (as stake attestation's ClaimRules).
+    uint256 internal constant INLINE_REFUND_GAS_NEEDED =
+        INLINE_REFUND_GAS_LIMIT + INLINE_REFUND_GAS_LIMIT / 63 + PAYOUT_GAS_LIMIT + PAYOUT_GAS_LIMIT / 63 + 50_000;
+    /// @dev The version of the escrow and its lens, as `version()` answers at the escrow's address.
+    ///      Changed by hand before a deployment whose rules or interface differ from the last one's.
+    string internal constant VERSION = "2.1.0";
 
     // aggregator phases (IVerdiktaAggregator)
     uint8 internal constant PH_DRAW = 1;

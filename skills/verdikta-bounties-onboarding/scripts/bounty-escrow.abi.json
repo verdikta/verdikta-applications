@@ -1421,6 +1421,20 @@
   },
   {
     "type": "function",
+    "name": "INLINE_REFUND_GAS_NEEDED",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": ""
+      }
+    ]
+  },
+  {
+    "type": "function",
     "name": "MAX_ACTIVE_EVALUATIONS",
     "constant": true,
     "stateMutability": "view",
@@ -2357,6 +2371,20 @@
       {
         "type": "uint8",
         "name": "passCount"
+      }
+    ]
+  },
+  {
+    "type": "function",
+    "name": "version",
+    "constant": true,
+    "stateMutability": "view",
+    "payable": false,
+    "inputs": [],
+    "outputs": [
+      {
+        "type": "string",
+        "name": ""
       }
     ]
   }

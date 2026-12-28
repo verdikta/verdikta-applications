@@ -675,9 +675,10 @@ describe("BountyEscrow", function () {
       const { bountyId, sid } = await hunterFlow(bountyEscrow, verdiktaAggregator, r, addr, creator, other);
       const gas = await bountyEscrow.finalizeSubmission.estimateGas(bountyId, sid);
       // Before the cap this needed several million gas (EIP-150 63/64 rule); now it is
-      // the normal finalize cost plus at most 120k burned by the recipient.
-      expect(gas).to.be.lt(600000n);
-      await expect(bountyEscrow.finalizeSubmission(bountyId, sid, { gasLimit: 600000 }))
+      // the normal finalize cost plus at most 120k burned by the recipient. The estimate also
+      // holds INLINE_REFUND_GAS_NEEDED (375k) in reserve at the recovery, which is not spent.
+      expect(gas).to.be.lt(700000n);
+      await expect(bountyEscrow.finalizeSubmission(bountyId, sid, { gasLimit: 700000 }))
         .to.emit(bountyEscrow, "PaymentDeferred").withArgs(addr, BOUNTY_WEI);
       expect(await bountyEscrow.withdrawable(addr)).to.equal(BOUNTY_WEI);
       // Leftover-prepay recovery (the external calls AFTER the payout) still completed
@@ -1569,6 +1570,29 @@ describe("BountyEscrow", function () {
       const delta = gasWithRefund - gasNoRefund;
       const cap = await bountyEscrow.INLINE_REFUND_GAS_LIMIT();
       expect(delta).to.be.lt(cap / 2n);
+    });
+
+    it("A caller cannot starve the inline refund: the least gas finalize accepts still refunds in the same transaction", async function () {
+      const { bountyEscrow, verdiktaAggregator, creator, hunter, other } = await loadFixture(deployWithRewardsFixture);
+      expect(await bountyEscrow.INLINE_REFUND_GAS_NEEDED()).to.equal(200000n + 3174n + 120000n + 1904n + 50000n);
+      const { bountyId, submissionId, aggId } = await startedWithRefund(bountyEscrow, verdiktaAggregator, creator, hunter);
+      await verdiktaAggregator.setEvaluation(aggId, FAILING_SCORES, JUST_CIDS, true);
+      const call = bountyEscrow.connect(other).finalizeSubmission;
+      const passes = (gasLimit) => call.staticCall(bountyId, submissionId, { gasLimit }).then(() => true, () => false);
+      let lo = 100_000n, hi = 2_000_000n;                 // lo fails, hi passes
+      expect(await passes(lo)).to.equal(false);
+      expect(await passes(hi)).to.equal(true);
+      while (hi - lo > 500n) { const mid = (lo + hi) / 2n; if (await passes(mid)) hi = mid; else lo = mid; }
+      await expect(call.staticCall(bountyId, submissionId, { gasLimit: lo }))
+        .to.be.revertedWith("gas below INLINE_REFUND_GAS_NEEDED");
+      await expect(call(bountyId, submissionId, { gasLimit: hi }))
+        .to.emit(bountyEscrow, "EthRefunded").withArgs(bountyId, submissionId, await verdiktaAggregator.leftover(aggId))
+        .and.to.not.emit(bountyEscrow, "RefundDeferred");
+    });
+
+    it("version() answers at the escrow's address", async function () {
+      const { bountyEscrow } = await loadFixture(deployBountyEscrowFixture);
+      expect(await bountyEscrow.version()).to.equal("2.1.0");
     });
 
     it("Normal path unchanged: inline refund in the resolving transaction, no RefundDeferred", async function () {

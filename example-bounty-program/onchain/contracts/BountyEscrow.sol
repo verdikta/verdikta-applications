@@ -1283,6 +1283,9 @@ contract BountyEscrow {
     ///      in the same transaction, exactly as before.
     function _refundLeftoverEth(uint256 bountyId, uint256 submissionId) private {
         Submission storage s = subs[bountyId][submissionId];
+        // The recovery always gets its whole budget: a caller cannot pick a gas limit that starves
+        // it into a deferral (the funder would have to come back with recoverLeftoverEth)
+        require(gasleft() >= BountyRules.INLINE_REFUND_GAS_NEEDED, "gas below INLINE_REFUND_GAS_NEEDED");
         try EvaluationWallet(payable(s.evalWallet)).refundLeftoverEth{gas: INLINE_REFUND_GAS_LIMIT}() returns (uint256 refunded) {
             emit EthRefunded(bountyId, submissionId, refunded);
             _payOrCredit(s.funder, refunded);

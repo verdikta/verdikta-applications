@@ -511,7 +511,9 @@ describe("StakeAttestation: the maker's hold (P39)", function () {
       // a listing's excluded classes (owner decision 2026-12-05)
       "event ListingExcludesClasses(uint256 indexed listingId, uint256 classes)",
       "function excludeClasses(uint256 listingId, uint256 excluded)",
-      "function excludedClasses(uint256 listingId) view returns (uint256 excluded)"];
+      "function excludedClasses(uint256 listingId) view returns (uint256 excluded)",
+      // the contract's version, for a caller with an address alone (dispatcher TODO, next iteration, item 15)
+      "function version() view returns (string)"];
 
     it("additive: every fragment the merged ABI had before the hold is unchanged, and the additions are hold, heldAt and Held", function () {
       const lines = mergedAbi(hre.artifacts).map((x) => ethers.Fragment.from(x).format("full"));

@@ -51,6 +51,10 @@ contract StakeAttestationLens {
     ///         the escrow's MIN_SCORE_SUM): 1% above SCORE_SCALE. Here, not on the escrow, for its size.
     uint256 public constant MAX_SCORE_SUM = ClaimRules.MAX_SCORE_SUM;
 
+    /// @notice The version of the contract and this lens (ClaimRules.VERSION). Here, not on the
+    ///         contract, for its size; answered at the contract's address like every lens view.
+    string public constant version = ClaimRules.VERSION;
+
     /// @notice The claimId of the listing's earlier valid finding with this archive hash, or 0
     ///         (review 2026-11-26 #9): a claim of the same archive settles DUPLICATE. A hunter's
     ///         tool can check it before committing. The one lens read of raw host storage (the

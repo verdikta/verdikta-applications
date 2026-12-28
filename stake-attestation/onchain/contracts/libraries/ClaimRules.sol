@@ -72,6 +72,11 @@ library ClaimRules {
     ///         puts all the mass on INVALID (valid mass 0), so it is never narrow at any floor.
     uint256 internal constant MIN_NARROW_INVALID_FLOOR = 250_000;
 
+    /// @dev The version of the contract and its lens, as `version()` answers at the contract's
+    ///      address. Changed by hand before a deployment whose rules or interface differ from the
+    ///      last one's.
+    string internal constant VERSION = "2.1.0";
+
     /// @notice Gas for the inline recovery of a round's unspent prepay (the wallet pulls its
     ///         ethOwed and hands it back), as BountyEscrow's INLINE_REFUND_GAS_LIMIT.
     uint256 internal constant INLINE_REFUND_GAS_LIMIT = 200_000;

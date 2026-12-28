@@ -236,6 +236,7 @@ describe("StakeAttestation: judgement and settlement (P2c)", function () {
       await drawAs(sa, aggregator, claimId);
       expect(await sa.MIN_SCORE_SUM()).to.equal(990_000n);
       expect(await sa.MAX_SCORE_SUM()).to.equal(1_010_000n);
+      expect(await sa.version()).to.equal("2.1.0");
       // the mean of P = 3 clustered reveals, two honest ([0,0,0,0,0,1e6]) and one off by `d`
       const mean = (d) => [0, 0, 0, 0, 0, Math.floor((3_000_000 + d) / 3)];
       const cases = [

@@ -2776,3 +2776,36 @@ test('review 2026-12-21: a seeded wrong fact of the review\'s fails: the site, a
     assert.notDeepEqual(reviewProblems(changed), [], `${what}: found`);
   }
 });
+
+test('2026-12-28: the round\'s own steps and the gas rule for a call sent without the tool rest on the tool\'s source', () => {
+  const text = flatOf(agents());
+  const abi = toolSrc('abi.js');
+  // each step the passage names is a function of the aggregator as the tool calls it, taking the round's id alone
+  for (const [name, declared] of [['closeCommits', 'function closeCommits(bytes32)'], ['promote', 'function promote(bytes32)'], ['settle', 'function settle(bytes32)'], ['withdrawEth', 'function withdrawEth()']]) {
+    assert.ok(abi.includes(`'${declared}'`), declared);
+    assert.ok(text.includes(`\`${name}\``), name);
+  }
+  assert.match(abi, /function getRoundInfo\(bytes32\) view returns \(uint8 phase, [^)]*uint256 deadline, uint256 windowEnd, uint256 commits/);
+  assert.ok(text.includes('the time is past `windowEnd` of the aggregator\'s `getRoundInfo`'));
+  // the phases it numbers are the tool's
+  const phases = /ROUND_PHASES = Object\.freeze\(\[([^\]]+)\]\)/.exec(abi)[1].split(',').map((p) => p.trim().replace(/'/g, ''));
+  assert.equal(phases[3], 'Commit');
+  assert.equal(phases[4], 'Closing');
+  assert.ok(text.includes('the round is in its commit phase (3)') && text.includes('the round is closing (4)'));
+  // the tool's verbs for them
+  for (const verb of ['close-commits', 'promote', 'settle-round', 'withdraw-rewards']) assert.match(toolSrc('keep.js'), new RegExp(`'?${verb}'?: '`), verb);
+  // the gas figures are the tool's own
+  const ctx = toolSrc('context.js');
+  assert.match(ctx, /MAX_GAS_LIMIT = 15_000_000n;/);
+  assert.ok(text.includes('The tool signs nothing above 15 million gas.'));
+  assert.match(ctx, /MAX_ESTIMATED_GAS_LIMIT = 3_000_000n;/);
+  assert.ok(text.includes('the tool refuses to sign such a call above 3 million gas'));
+  assert.match(ctx, /\(BigInt\(estimate\) \* 5n\) \/ 4n/);
+  assert.ok(text.includes('use the node\'s estimate and a quarter more'));
+  assert.match(toolSrc('maker/claims.js'), /DISPUTE_OWN_GAS = 2_000_000n;/);
+  assert.match(toolSrc('reveal.js'), /REVEAL_OWN_GAS = 1_750_000n;/);
+  assert.match(toolSrc('appeal.js'), /APPEAL_OWN_GAS = 1_750_000n;/);
+  assert.ok(text.includes('add 2 million, as the tool does for a dispute (1.75 million for a reveal and an appeal)'));
+  assert.match(flatOf(ctx), /6 seats 1\.8M, 12 seats 2\.8M, 50 seats 9\.7M to 10\.7M/);
+  assert.ok(text.includes('about 1.8 million gas for 6 seats, 2.8 million for 12 and up to 10.7 million for 50'));
+});

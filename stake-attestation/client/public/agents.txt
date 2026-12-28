@@ -979,6 +979,37 @@ off too. GET /api/status says which, in `keeper.enabled`, `keeper.confirm`, `kee
 `keeper.rounds`. Anyone may send each of those. It sends nothing else of a claim's: each call the
 steps below give a maker's wallet is yours to send.
 
+The round's own steps, when no keeper sends them. They go to the aggregator, not to this
+contract: its address is `verdikta()`, and the round a claim has open is `openRound(claimId)`,
+which gives the round's `requestId` (the aggregator calls it `aggId`), its phase and its
+deadline. Each takes that id alone, is sent with value 0 by anyone, and is refused until it is
+due:
+- `closeCommits`: the round is in its commit phase (3), the time is past `windowEnd` of the
+  aggregator's `getRoundInfo`, at least the jury's M commits are in, and the deadline has not
+  passed. A round closes by itself when enough commits arrive, so this is needed only when
+  they stop short.
+- `promote`: the round is closing (4), from two blocks after the block that closed it and not
+  after the deadline. It asks the chosen arbiters for their reveals, and the aggregator credits
+  its caller a reward, collected with the aggregator's `withdrawEth`, which takes nothing.
+- the aggregator's `settle`: the round has been drawn and the time is past its deadline. It
+  ends a round that got no result, so that `finalize(claimId)` here can record it.
+A round whose commits or promotion nobody sends ends with no result at its deadline, and its
+base fees are spent. `verdikta-attest keep`, with `close-commits`, `promote` or `settle-round`
+and the claim, sends each of these, and `keep withdraw-rewards` the last, only when a dry run
+passes.
+
+Gas, for a call sent without the tool. Dry-run the call first (an `eth_call` from your wallet):
+a refusal costs nothing there. For a call that starts no jury round, use the node's estimate
+and a quarter more; the tool refuses to sign such a call above 3 million gas. A call that
+starts a round (a reveal, a re-trigger, an appeal, a dispute, a confirmation) must still hold
+SUBMISSION_GAS_NEEDED when it sends the round's request, after its own work, or it reverts
+("gas below SUBMISSION_GAS_NEEDED"): read the constant from the contract and add 2 million, as
+the tool does for a dispute (1.75 million for a reveal and an appeal). `drawJury(claimId)`
+grows with the jury, measured at about 1.8 million gas for 6 seats, 2.8 million for 12 and up
+to 10.7 million for 50: estimate it and add a quarter. The tool signs nothing above 15 million
+gas. Only the gas used is paid, so a limit that is too high costs nothing; one that is too low
+loses the call's fee and, for a draw that then comes too late, the round's prepay.
+
 ## 12. The maker's sign-in
 
 The API does three things for one wallet only: it takes a listing request (M5), gives out the

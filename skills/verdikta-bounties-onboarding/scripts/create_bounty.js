@@ -9,10 +9,16 @@ import { Contract, formatEther } from 'ethers';
 import { creationTerms, bindCreation, verifyTransaction, iface, abi, verifyCreatedBounty, verifySignedTransaction, reviewedApiOrigin, escrowAddress, decisionBody } from './_transaction-guards.js';
 import { validateRubric } from './rubric.cjs';
 import { applyWorkOrder } from './_work-order.js';
+import { supportedModels, directCreation, evaluationFiles } from './_direct.js';
+import { pinConfigFromEnv, createPinner } from './_pin.js';
 
 // beforeBroadcast (optional): awaited right before any createBounty is signed or a saved signed transaction is
 // rebroadcast, never before linking one already sent; it throws to stop. wager.js re-checks the scheduled start there.
-export async function runCreate(lib, { contract = (address, abi, provider) => new Contract(address, abi, provider), fetchApi = globalThis.fetch, baseUrl: configuredBaseUrl = process.env.VERDIKTA_BOUNTIES_BASE_URL || '', pause = ms => new Promise(resolve => setTimeout(resolve, ms)), beforeBroadcast = async () => {} } = {}) {
+export async function runCreate(lib, { contract = (address, abi, provider) => new Contract(address, abi, provider), fetchApi = globalThis.fetch, baseUrl: configuredBaseUrl = process.env.VERDIKTA_BOUNTIES_BASE_URL || '', pause = ms => new Promise(resolve => setTimeout(resolve, ms)), beforeBroadcast = async () => {},
+  // Direct mode (VERDIKTA_DIRECT=1): no call to the website. The jury is checked against the class map, the rubric and
+  // the evaluation package are built here, pinned to the owner's pin target and read back, and the bounty is created
+  // and verified on the escrow. `pinTarget` replaces the environment's pin target (tests): { pinner, gateway, options }.
+  direct = process.env.VERDIKTA_DIRECT === '1', pinTarget = null, classLibrary } = {}) {
   const { arg, getNetwork, providerFor, loadWallet, loadApiKey, confirmSpendOrExit,
     isDryRun, preflightDeployment, loadSpendPolicy, getSupportedModelsForClass,
     validateAndNormalizeJuryNodes, sendTx } = lib;
@@ -49,8 +55,8 @@ export async function runCreate(lib, { contract = (address, abi, provider) => ne
     // AggregatorLib also caps every timeout at one day (MAX_TIMEOUT), whatever maxTimeout says
     if (!(jury.timeout > BigInt(tPlus) && jury.timeout >= 900n && jury.timeout <= BigInt(maxTimeout) && jury.timeout <= 86400n)) throw new Error(`jury.timeout ${jury.timeout} s must be above T+ (${tPlus} s), at least 900 s, and at most the aggregator's maxTimeout (${maxTimeout} s) and one day (86400 s): every request would revert BadJury`);
     const wallet = (await loadWallet()).connect(provider);
-    const apiKey = await loadApiKey();
-    if (!apiKey) throw new Error('Configured API identity required');
+    const apiKey = direct ? null : await loadApiKey();
+    if (!direct && !apiKey) throw new Error('Configured API identity required');
     const headers = { 'Content-Type': 'application/json', 'X-Bot-API-Key': apiKey };
     async function api(path, body, method = 'POST') {
       const res = await fetchApi(`${baseUrl}/api${path}`, { method, headers, body: JSON.stringify(body), redirect: 'error' });
@@ -78,6 +84,13 @@ export async function runCreate(lib, { contract = (address, abi, provider) => ne
           catch (error) { if (attempt >= 3) throw error; await pause(1000 * 2 ** attempt); }
         }
         verifyCreatedBounty(bounty, bound.params, wallet.address);
+        if (state.response?.direct) {
+          // no API job to link: the bounty is on the escrow, and the website reads it from the escrow's events
+          state.bountyId = event.args.bountyId.toString(); state.status = 'CREATED_DIRECT';
+          await saveState(statePath, state);
+          console.log(`Created on-chain bounty ${state.bountyId} with no website call (transaction ${receipt.hash}). Evaluation package ${state.response.job.evaluationCid}; rubric ${state.response.job.rubricCid}. Keep both pinned until the bounty has ended: a package that cannot be fetched cannot be judged.`);
+          return;
+        }
         const result = await api(`/jobs/${state.response.job.jobId}/bountyId`, { bountyId: Number(event.args.bountyId), txHash: receipt.hash, blockNumber: receipt.blockNumber }, 'PATCH');
         if (!result.success || result.job?.jobId == null || String(result.job.jobId) !== event.args.bountyId.toString()) throw new Error('API link response drift; keep the saved transaction and reconcile it');
         state.linkedJobId = result.job.jobId;
@@ -103,7 +116,8 @@ export async function runCreate(lib, { contract = (address, abi, provider) => ne
       if (state.configHash !== configHash || state.network !== network) throw new Error('Recovery needs the matching config/network and a saved broadcast hash; inspect chain/API before further action');
       if (!state.txHash) {
         if (state.status === 'API_REJECTED') throw new Error(`The API refused this creation (${state.apiError?.message ?? 'no detail saved'}); nothing was created or signed, so there is nothing to resume`);
-        if (state.status !== 'API_CREATED' || state.creator?.toLowerCase() !== wallet.address.toLowerCase()) throw new Error('No safe pre-broadcast recovery state; reconcile chain/API manually');
+        if (state.status === 'DIRECT_PIN_PENDING') throw new Error('The rubric or the evaluation package was not pinned and read back in the earlier run, and nothing was signed: remove the state file and run the creation again');
+        if (!['API_CREATED', 'DIRECT_PINNED'].includes(state.status) || state.creator?.toLowerCase() !== wallet.address.toLowerCase()) throw new Error('No safe pre-broadcast recovery state; reconcile chain/API manually');
         const bound = bindCreation(config, state.response, { apiCreatedAt: state.apiCreatedAt });
         await broadcast(state, bound);
         return;
@@ -127,6 +141,32 @@ export async function runCreate(lib, { contract = (address, abi, provider) => ne
       }
       if (!receipt) throw new Error('Transaction still pending; retry --resume later');
       await link(state, receipt); // Existing hash only; never creates another API job.
+    } else if (direct) {
+      const known = supportedModels(config.classId, classLibrary === undefined ? {} : { library: classLibrary });
+      for (const note of known.notes) console.log(note);
+      console.log(`Not checked in direct mode: that an arbiter can serve class ${config.classId} at this fee (the website refuses a class with no eligible arbiter). On a class no arbiter serves, no submission can be judged.`);
+      const juryNodes = validateAndNormalizeJuryNodes({ classId: config.classId, juryNodes: config.juryNodes, supported: known.supported })
+        .map((node, i) => ({ ...node, provider: String(config.juryNodes[i].provider).trim() }));
+      if (config.iterations != null && (!Number.isInteger(config.iterations) || config.iterations < 1 || config.iterations > 10)) throw new Error('iterations must be an integer from 1 to 10');
+      const common = { config, terms, network, juryNodes, maxQueryChars: known.maxQueryChars };
+      // what can be refused from the request alone is refused here, before any review, state file or pin
+      evaluationFiles(config, { juryNodes, outcomes: Number(terms.decision.outcomes), rubricCid: 'Qm' + 'a'.repeat(44), maxQueryChars: known.maxQueryChars });
+      if (isDryRun()) {
+        // nothing is pinned or signed: the CIDs shown are the raw CIDs of the bytes, which the pin target may answer in another form
+        const dry = await directCreation(common);
+        await broadcast(undefined, bindCreation(config, dry.response));
+        return;
+      }
+      const target = pinTarget ?? (() => { const c = pinConfigFromEnv(); return { pinner: createPinner(c, { fetch: fetchApi }), gateway: c.gateway, options: {} }; })();
+      await confirmSpendOrExit([`Commission ${config.procurementMode} work for ${terms.params.targetHunter}`, `Reward: ${config.bountyAmount} ETH; chain: ${network}`, `Threshold ${config.threshold}; ${windowText}`, decisionText, `Direct mode: no website call. The reviewed description and rubric are pinned to your pin target (${target.pinner.backend}), which makes them public; then review the exact transaction`, `Payout follows creator approval in its window or a passing round (Q of N juror scores); finalization is required.`]);
+      // Reserve before anything is pinned. Existing state always stops duplicate creation.
+      const state = { configHash, network, creator: wallet.address, status: 'DIRECT_PIN_PENDING' };
+      await fs.writeFile(statePath, JSON.stringify(state, null, 2), { flag: 'wx', mode: 0o600 });
+      const apiCreatedAt = Math.floor(Date.now() / 1000);
+      const made = await directCreation({ ...common, now: apiCreatedAt, pinner: target.pinner, gateway: target.gateway, fetch: fetchApi, pinOptions: target.options ?? {}, log: (line) => console.log(line) });
+      state.response = made.response; state.apiCreatedAt = apiCreatedAt; state.status = 'DIRECT_PINNED';
+      await saveState(statePath, state);
+      await broadcast(state, bindCreation(config, made.response, { apiCreatedAt }));
     } else {
       const supported = await getSupportedModelsForClass(baseUrl, apiKey, config.classId);
       // Checked against the class case-insensitively, but sent with the providers as written: a wager's Jury line

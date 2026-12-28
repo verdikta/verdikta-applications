@@ -1,0 +1,222 @@
+{
+  "source": "@verdikta/common",
+  "packageVersion": "1.10.0-beacon.2",
+  "mapVersion": "1.6.0",
+  "primaryQueryMaxChars": 32000,
+  "classes": {
+    "128": {
+      "name": "OpenAI & Anthropic Core",
+      "status": "ACTIVE",
+      "models": [
+        {
+          "provider": "openai",
+          "model": "gpt-5.6-terra"
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-sonnet-5"
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-5.6-sol"
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-5.4-2026-03-05"
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-5.2-2025-12-11"
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-5.6-luna"
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-haiku-4-5-20251001"
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-sonnet-4-6"
+        }
+      ]
+    },
+    "129": {
+      "name": "Open-Source Local (Ollama) Models",
+      "status": "ACTIVE",
+      "models": [
+        {
+          "provider": "ollama",
+          "model": "qwen3.5:9b"
+        },
+        {
+          "provider": "ollama",
+          "model": "llama3.1:8b"
+        },
+        {
+          "provider": "ollama",
+          "model": "deepseek-r1:8b"
+        },
+        {
+          "provider": "ollama",
+          "model": "gemma4:e4b"
+        },
+        {
+          "provider": "ollama",
+          "model": "qwen3.5:4b"
+        },
+        {
+          "provider": "ollama",
+          "model": "gemma4:e2b"
+        }
+      ]
+    },
+    "130": {
+      "name": "OSS via Hyperbolic API",
+      "status": "ACTIVE",
+      "models": [
+        {
+          "provider": "hyperbolic",
+          "model": "meta-llama/Llama-3.3-70B-Instruct"
+        },
+        {
+          "provider": "hyperbolic",
+          "model": "Qwen/Qwen3-Coder-480B-A35B-Instruct"
+        },
+        {
+          "provider": "hyperbolic",
+          "model": "Qwen/Qwen3-235B-A22B-Instruct-2507"
+        },
+        {
+          "provider": "hyperbolic",
+          "model": "deepseek-ai/DeepSeek-R1"
+        },
+        {
+          "provider": "hyperbolic",
+          "model": "moonshotai/Kimi-K2-Instruct"
+        }
+      ]
+    },
+    "131": {
+      "name": "Premium AI Panel",
+      "status": "ACTIVE",
+      "models": [
+        {
+          "provider": "openai",
+          "model": "gpt-6-astra"
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-5.6-sol"
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-opus-5"
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-sonnet-5"
+        },
+        {
+          "provider": "xai",
+          "model": "grok-4.6"
+        },
+        {
+          "provider": "xai",
+          "model": "grok-4.20-0309-reasoning"
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-haiku-4-5-20251001"
+        },
+        {
+          "provider": "hyperbolic",
+          "model": "meta-llama/Llama-3.3-70B-Instruct"
+        },
+        {
+          "provider": "hyperbolic",
+          "model": "Qwen/Qwen3-Coder-480B-A35B-Instruct"
+        },
+        {
+          "provider": "hyperbolic",
+          "model": "Qwen/Qwen3-235B-A22B-Instruct-2507"
+        },
+        {
+          "provider": "hyperbolic",
+          "model": "deepseek-ai/DeepSeek-R1"
+        },
+        {
+          "provider": "hyperbolic",
+          "model": "moonshotai/Kimi-K2-Instruct"
+        }
+      ]
+    },
+    "132": {
+      "name": "Mixed Frontier AI Panel (OpenRouter Compatible)",
+      "status": "ACTIVE",
+      "models": [
+        {
+          "provider": "openai",
+          "model": "gpt-6-astra"
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-5.6-sol"
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-5.4-2026-03-05"
+        },
+        {
+          "provider": "openai",
+          "model": "gpt-5.6-luna"
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-opus-5"
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-sonnet-5"
+        },
+        {
+          "provider": "anthropic",
+          "model": "claude-haiku-4-5-20251001"
+        },
+        {
+          "provider": "xai",
+          "model": "grok-4.6"
+        },
+        {
+          "provider": "xai",
+          "model": "grok-4.20-0309-reasoning"
+        },
+        {
+          "provider": "openrouter",
+          "model": "deepseek/deepseek-v4-pro-0813"
+        },
+        {
+          "provider": "openrouter",
+          "model": "qwen/qwen3.8-max-0902"
+        },
+        {
+          "provider": "openrouter",
+          "model": "xiaomi/mimo-v2-pro"
+        },
+        {
+          "provider": "openrouter",
+          "model": "xiaomi/mimo-v2-omni"
+        },
+        {
+          "provider": "openrouter",
+          "model": "google/gemini-3.1-pro-preview"
+        },
+        {
+          "provider": "openrouter",
+          "model": "google/gemini-3.5-flash"
+        }
+      ]
+    }
+  }
+}

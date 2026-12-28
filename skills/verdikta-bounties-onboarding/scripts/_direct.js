@@ -1,0 +1,191 @@
+// Direct mode's creation: what /api/jobs/create does for create_bounty.js, done here with the website unreachable
+// (VERDIKTA_DIRECT=1). The jury's models are checked against the class map, the evaluation package is built by the
+// server's own builder (a vendored copy), the rubric and the package are pinned to the owner's pin target and read
+// back, and the result is shaped as the API's answer, so the creation is bound, reviewed, signed and recovered by the
+// code that handles an API creation. The website learns of the bounty from the escrow's events when it is back.
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { iface, escrowDeployment } from './_transaction-guards.js';
+import path from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { storedZip, readZip } from './_zip.js';
+import { pinVerified, rawCid, fetchFromGateway } from './_pin.js';
+import rules from './_submission-package.cjs';
+import taskDescription from './_task-description.cjs';
+import packageBuilder from './_evaluation-package.cjs';
+import wager from './_mutual-wager.cjs';
+
+const require = createRequire(import.meta.url);
+export const CLASS_MODELS = JSON.parse(readFileSync(new URL('_class-models.json', import.meta.url), 'utf8'));
+const norm = (m) => `${String(m.provider).trim().toLowerCase()}/${String(m.model)}`;
+
+/** @verdikta/common, when it is installed where the scripts can load it; null otherwise. Never required. */
+export function loadClassLibrary() {
+  try { return require('@verdikta/common'); } catch { return null; }
+}
+
+/**
+ * The models a class supports: the snapshot shipped with the scripts, checked against the library when it is
+ * installed. Where the two differ the library's list is used, since it is what arbiters run, and a note says so.
+ * @returns {{ supported: { provider: string, model: string }[], maxQueryChars: number, notes: string[] }}
+ */
+export function supportedModels(classId, { library = loadClassLibrary(), snapshot = CLASS_MODELS } = {}) {
+  const notes = [];
+  const shipped = snapshot.classes[String(classId)] ?? null;
+  let supported = shipped && shipped.status !== 'EMPTY' ? shipped.models : null;
+  let maxQueryChars = snapshot.primaryQueryMaxChars;
+  if (library?.classMap?.getClass) {
+    const live = library.classMap.getClass(Number(classId));
+    const liveModels = live && live.status !== 'EMPTY' ? (live.models ?? []).map((m) => ({ provider: String(m.provider), model: String(m.model) })) : null;
+    const same = JSON.stringify((liveModels ?? []).map(norm).sort()) === JSON.stringify((supported ?? []).map(norm).sort());
+    if (!same) notes.push(`The class map installed beside the scripts (@verdikta/common, map ${library.classMap.getMapVersion?.() ?? 'unversioned'}) lists other models for class ${classId} than the snapshot shipped with them (map ${snapshot.mapVersion}); the installed one is used.`);
+    supported = liveModels;
+    if (Number.isInteger(library.PRIMARY_QUERY_MAX_CHARS) && library.PRIMARY_QUERY_MAX_CHARS > 0) maxQueryChars = library.PRIMARY_QUERY_MAX_CHARS;
+  } else {
+    notes.push(`Jury models are checked against the class map shipped with the scripts (@verdikta/common ${snapshot.packageVersion}, map ${snapshot.mapVersion}), not a live list: a model added or retired since is not known here.`);
+  }
+  if (!supported) throw new Error(`Class ${classId} is not in the class map, or has no models: in direct mode a jury can be checked only for a listed class`);
+  return { supported: supported.map((m) => ({ provider: String(m.provider).trim().toLowerCase(), model: m.model })), maxQueryChars, notes };
+}
+
+/** The rubric as it is pinned, and the package's two files, for a config: what the server builds from the same request. */
+export function evaluationFiles(config, { juryNodes, outcomes, rubricCid, maxQueryChars }) {
+  const rubric = config.rubricJson;
+  if (wager.looksLikeMutualWager(config.description, rubric)) throw new Error('A mutual wager cannot be created in direct mode: its two bounties are checked against each other by the website (wager.js)');
+  const common = {
+    jobTitle: config.title, jobDescription: config.description, workProductType: config.workProductType || 'research',
+    rubricCriteria: rubric.criteria || null, forbiddenContent: rubric.forbiddenContent || rubric.forbidden_content || null, outcomes,
+  };
+  const query = packageBuilder.buildEvaluationQuery(common);
+  if (query.length > maxQueryChars) throw new Error(`The evaluation query built from this bounty is ${query.length} characters; arbiters reject a query over ${maxQueryChars}, so no submission could ever be evaluated. Shorten the description or the criteria by ${query.length - maxQueryChars} characters.`);
+  const { manifest, primaryQuery } = packageBuilder.evaluationPackageFiles({ ...common, rubricCid, juryNodes, iterations: config.iterations ?? 1 });
+  return [
+    { name: 'manifest.json', bytes: Buffer.from(JSON.stringify(manifest, null, 2)) },
+    { name: 'primary_query.json', bytes: Buffer.from(JSON.stringify(primaryQuery, null, 2)) },
+  ];
+}
+
+/** The rubric's bytes as pinned: the creator's rubric with the fields the server adds. */
+export function rubricBytes(config, { createdAt }) {
+  const rubric = config.rubricJson;
+  return Buffer.from(JSON.stringify({ ...rubric, version: rubric.version || '1.0', createdAt, classId: config.classId }, null, 2));
+}
+
+/**
+ * Builds and pins the rubric and the evaluation package, and answers as /api/jobs/create does. With `pinner` null
+ * nothing is pinned and the CIDs are the raw CIDs of the bytes (a dry run: the pin target may answer another form).
+ * @returns {Promise<{ response: object, rubricCid: string, evaluationCid: string, pinned: boolean }>}
+ */
+export async function directCreation({ config, terms, network, juryNodes, maxQueryChars, now = Math.floor(Date.now() / 1000), pinner = null, gateway = null, fetch: fetchImpl = globalThis.fetch, pinOptions = {}, log = () => {} }) {
+  const createdAt = new Date(now * 1000).toISOString();
+  const rubric = rubricBytes(config, { createdAt });
+  const outcomes = Number(terms.decision.outcomes);
+  // the query's length is checked before anything is pinned
+  evaluationFiles(config, { juryNodes, outcomes, rubricCid: rawCid(rubric), maxQueryChars });
+  const pin = async (bytes, name) => (pinner ? pinVerified(pinner, bytes, name, { gateway, fetch: fetchImpl, ...pinOptions }) : rawCid(bytes));
+  const rubricCid = await pin(rubric, 'rubric.json');
+  if (pinner) log(`Rubric pinned and read back: ${rubricCid}`);
+  const archive = storedZip(evaluationFiles(config, { juryNodes, outcomes, rubricCid, maxQueryChars }));
+  const evaluationCid = await pin(archive, 'evaluation.zip');
+  if (pinner) log(`Evaluation package pinned and read back: ${evaluationCid}`);
+  const deadline = terms.submissionDeadline != null ? BigInt(terms.submissionDeadline) : BigInt(now) + BigInt(Number(config.submissionWindowHours) * 3600);
+  const params = { ...terms.params, evaluationCid, submissionDeadline: deadline };
+  const d = escrowDeployment(network);
+  const response = {
+    success: true, direct: true,
+    job: { jobId: `direct:${evaluationCid}`, evaluationCid, rubricCid, submissionOpenTime: now, submissionCloseTime: Number(deadline), threshold: Number(config.threshold) },
+    onChain: { transaction: { to: d.address, chainId: d.chainId, value: terms.value.toString(), data: iface.encodeFunctionData('createBounty', [params]) } },
+  };
+  return { response, rubricCid, evaluationCid, pinned: Boolean(pinner) };
+}
+
+// ---- Direct mode's submission: what /api/jobs/:id, /validate and /submit do for submit_to_bounty.js ----
+
+/** The most a hunter's archive may be: what the site allows, and under what an arbiter downloads. */
+export const MAX_ARCHIVE_BYTES = Math.min(11 * rules.MAX_FILE_SIZE, 64 * 1024 * 1024);
+
+/**
+ * A bounty's evaluation package, fetched by its CID and opened: it must be a ZIP whose manifest.json and
+ * primary_query.json parse, with a query and at least one jury model, or no arbiter could evaluate against it.
+ * @returns {Promise<{ description: string|null, title: string|null, juryNodes: object[] }>}
+ */
+export async function readEvaluationPackage({ cid, gateway, fetch: fetchImpl = globalThis.fetch }) {
+  const bytes = await fetchFromGateway(cid, { gateway, fetch: fetchImpl });
+  let files, manifest, query;
+  try { files = readZip(bytes); } catch (error) { throw new Error(`The bounty's evaluation package (${cid}) cannot be read: ${error.message}. Do not submit: no arbiter could evaluate against it.`); }
+  try { manifest = JSON.parse(files.get('manifest.json')); query = JSON.parse(files.get(manifest?.primary?.filename ?? 'primary_query.json')); }
+  catch { throw new Error(`The bounty's evaluation package (${cid}) lacks a readable manifest.json or primary query. Do not submit: no arbiter could evaluate against it.`); }
+  const juryNodes = manifest?.juryParameters?.AI_NODES;
+  if (typeof query?.query !== 'string' || !query.query.trim() || !Array.isArray(juryNodes) || !juryNodes.length) throw new Error(`The bounty's evaluation package (${cid}) has no query or no jury models. Do not submit: no arbiter could evaluate against it.`);
+  return { description: taskDescription.extractTaskDescription(query.query), title: typeof manifest.name === 'string' ? manifest.name : null, juryNodes };
+}
+
+/** Width and height from a PNG's or a JPEG's own header; null for another file; { unreadable: true } for a damaged one. */
+export function imageSize(bytes) {
+  const format = rules.detectImageFormat(bytes.subarray(0, 12));
+  if (format === 'PNG') {
+    if (bytes.length < 24 || bytes.toString('ascii', 12, 16) !== 'IHDR') return { format, unreadable: true };
+    return { format, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+  }
+  if (format === 'JPEG') {
+    for (let at = 2; at + 9 < bytes.length;) {
+      if (bytes[at] !== 0xff) return { format, unreadable: true };
+      const marker = bytes[at + 1];
+      if (marker === 0xff) { at += 1; continue; }
+      if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) { at += 2; continue; }
+      if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) return { format, width: bytes.readUInt16BE(at + 7), height: bytes.readUInt16BE(at + 5) };
+      if (marker === 0xda || marker === 0xd9) break;
+      at += 2 + bytes.readUInt16BE(at + 2);
+    }
+    return { format, unreadable: true };
+  }
+  return format ? { format } : null;
+}
+
+/**
+ * A hunter's submission archive from work files, on the site's rules for them (the vendored shared module): 1 to 10
+ * files, none empty or over the size limit, none of a type the site refuses, none an archive or a binary an arbiter
+ * skips, no image too large for the models. Each file's type is application/octet-stream, as this script's own upload
+ * through the site declares it: an arbiter then tells the type from the file's content.
+ * @returns {Promise<Buffer>} the archive's bytes
+ */
+export async function submissionArchive({ files, narrative = null, read = readFile }) {
+  if (!Array.isArray(files) || !files.length || files.length > rules.MAX_WORK_FILES) throw new Error(`A submission takes 1 to ${rules.MAX_WORK_FILES} files`);
+  if (narrative != null) {
+    if (typeof narrative !== 'string' || !narrative.trim()) throw new Error('The narrative must be text');
+    const words = narrative.trim().split(/\s+/).length;
+    if (words > rules.MAX_NARRATIVE_WORDS) throw new Error(`The narrative is ${words} words; the most is ${rules.MAX_NARRATIVE_WORDS}`);
+  }
+  const type = 'application/octet-stream', entries = [], problems = [], seen = new Set();
+  for (const file of files) {
+    const name = path.basename(file), ext = '.' + name.toLowerCase().split('.').pop();
+    if (!/^[A-Za-z0-9._ -]{1,200}$/.test(name) || name.startsWith('.')) { problems.push(`${name}: rename it to letters, digits, dots, dashes, underscores and spaces, not starting with a dot`); continue; }
+    if (seen.has(name.toLowerCase())) { problems.push(`${name}: two files have this name`); continue; }
+    seen.add(name.toLowerCase());
+    const bytes = await read(file);
+    if (!bytes.length) { problems.push(`${name} is 0 bytes: the jury would see no content and score the submission 0`); continue; }
+    if (bytes.length > rules.MAX_FILE_SIZE) { problems.push(`${name} is ${bytes.length} bytes; the most for one file is ${rules.MAX_FILE_SIZE}`); continue; }
+    // the type here is generic, so the extension decides, as it does for an upload this script sends through the site
+    if (!rules.ALLOWED_EXTENSIONS.includes(ext)) { problems.push(`${name}: files of type ${ext} are not taken (code and text files, .md, .pdf, .docx, .jpg, .png, .bmp are)`); continue; }
+    const unreadable = rules.oracleUnreadableReason(type, name);
+    if (unreadable) { problems.push(unreadable); continue; }
+    const container = rules.detectBinaryContainer(bytes.subarray(0, 8));
+    if (container && !(container === 'ZIP archive' && rules.ALLOWED_ZIP_BASED_EXTENSIONS.includes(ext))) { problems.push(`${name} is actually a ${container} (detected by content): the oracle skips it and evaluates no content (score 0)`); continue; }
+    const image = imageSize(bytes);
+    if (image?.unreadable) { problems.push(`${name} looks like a ${image.format} image but cannot be read: the AI models will reject it`); continue; }
+    if (image?.width && image?.height) {
+      const tooBig = rules.imageSizeProblem(name, image.width, image.height);
+      if (tooBig) { problems.push(`${tooBig}. ${rules.OVERSIZED_IMAGE_FIX}`); continue; }
+    }
+    entries.push({ name, bytes });
+  }
+  if (problems.length) throw new Error(`Submission files refused, nothing pinned: ${problems.join('; ')}`);
+  const { manifest, primaryQuery } = rules.hunterSubmissionFiles({ workProducts: entries.map((e) => ({ name: e.name, type })), ...(narrative != null ? { submissionNarrative: narrative } : {}) });
+  const archive = storedZip([
+    { name: 'manifest.json', bytes: Buffer.from(JSON.stringify(manifest, null, 2)) },
+    { name: 'primary_query.json', bytes: Buffer.from(JSON.stringify(primaryQuery, null, 2)) },
+    ...entries.map((e) => ({ name: `submission/${e.name}`, bytes: e.bytes })),
+  ]);
+  if (archive.length > MAX_ARCHIVE_BYTES) throw new Error(`The submission archive is ${archive.length} bytes; the most is ${MAX_ARCHIVE_BYTES}, which an arbiter downloads. Nothing was pinned.`);
+  return archive;
+}

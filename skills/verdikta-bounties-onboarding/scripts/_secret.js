@@ -21,22 +21,28 @@ export const PASSWORD_GUIDANCE =
 
 const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-// Reads the operator-named password file, refusing anything that would widen who can read or replace it.
-export function readPasswordFile(configured, { home = os.homedir(), uid = process.getuid?.() } = {}) {
+// Reads an operator-named secret file, refusing anything that would widen who can read or replace it. `env` is the
+// variable that names the file, `what` the kind of file for the size refusal, `maxBytes` its most.
+export function readSecretFile(configured, { env, what, maxBytes = 1024, home = os.homedir(), uid = process.getuid?.() }) {
   const raw = String(configured).trim();
-  if (!raw.startsWith('/') && !raw.startsWith('~/')) throw new Error(`${PASSWORD_FILE_ENV} must be an absolute path or ~/...`);
+  if (!raw.startsWith('/') && !raw.startsWith('~/')) throw new Error(`${env} must be an absolute path or ~/...`);
   const file = path.resolve(raw.startsWith('~/') ? path.join(home, raw.slice(2)) : raw);
-  if (file.startsWith(SKILL_DIR + path.sep)) throw new Error(`${PASSWORD_FILE_ENV} must point outside the skill directory`);
-  if (path.basename(file) === '.env' || path.basename(file).startsWith('.env.')) throw new Error(`${PASSWORD_FILE_ENV} must not be a .env file`);
+  if (file.startsWith(SKILL_DIR + path.sep)) throw new Error(`${env} must point outside the skill directory`);
+  if (path.basename(file) === '.env' || path.basename(file).startsWith('.env.')) throw new Error(`${env} must not be a .env file`);
   let st;
-  try { st = fs.lstatSync(file); } catch { throw new Error(`${PASSWORD_FILE_ENV} names a file that does not exist: ${file}`); }
-  if (!st.isFile()) throw new Error(`${PASSWORD_FILE_ENV} must name a regular file, not a link or directory: ${file}`);
-  if (uid !== undefined && st.uid !== uid) throw new Error(`${PASSWORD_FILE_ENV} must be owned by the user running the scripts: ${file}`);
-  if (st.mode & 0o077) throw new Error(`${PASSWORD_FILE_ENV} must not be readable or writable by group or others (chmod 600): ${file}`);
-  if (st.size > 1024) throw new Error(`${PASSWORD_FILE_ENV} is larger than a password file should be: ${file}`);
-  const password = fs.readFileSync(file, 'utf8').replace(/\r?\n$/, '');
-  if (!password) throw new Error(`${PASSWORD_FILE_ENV} is empty: ${file}`);
-  return password;
+  try { st = fs.lstatSync(file); } catch { throw new Error(`${env} names a file that does not exist: ${file}`); }
+  if (!st.isFile()) throw new Error(`${env} must name a regular file, not a link or directory: ${file}`);
+  if (uid !== undefined && st.uid !== uid) throw new Error(`${env} must be owned by the user running the scripts: ${file}`);
+  if (st.mode & 0o077) throw new Error(`${env} must not be readable or writable by group or others (chmod 600): ${file}`);
+  if (st.size > maxBytes) throw new Error(`${env} is larger than ${what} should be: ${file}`);
+  const secret = fs.readFileSync(file, 'utf8').replace(/\r?\n$/, '');
+  if (!secret) throw new Error(`${env} is empty: ${file}`);
+  return secret;
+}
+
+// Reads the operator-named password file, on the rules above.
+export function readPasswordFile(configured, { home = os.homedir(), uid = process.getuid?.() } = {}) {
+  return readSecretFile(configured, { env: PASSWORD_FILE_ENV, what: 'a password file', home, uid });
 }
 
 // A readline interface whose output can be muted, so typed secrets are not echoed (public APIs only).

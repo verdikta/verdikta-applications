@@ -8,44 +8,9 @@
 const fs = require('fs').promises;
 const sharp = require('sharp');
 
-// Anthropic: "At least one of the image dimensions exceed max allowed size: 8000 pixels"
-const MAX_IMAGE_SIDE_PX = 8000;
-// OpenAI: "requires 30720 patches after processing, exceeding the limit of 30000"
-// (32 x 32 px patches: ceil(w/32) * ceil(h/32))
-const IMAGE_PATCH_PX = 32;
-const MAX_IMAGE_PATCHES = 30000;
-
-// Formats the arbiter sends to models and sharp can read from the header.
-function detectImageFormat(buffer) {
-  const b = buffer;
-  if (!b || b.length < 12) return null;
-  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47) return 'PNG';
-  if (b[0] === 0xFF && b[1] === 0xD8 && b[2] === 0xFF) return 'JPEG';
-  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'GIF';
-  if (b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP') return 'WebP';
-  return null;
-}
-
-function imagePatchCount(width, height) {
-  return Math.ceil(width / IMAGE_PATCH_PX) * Math.ceil(height / IMAGE_PATCH_PX);
-}
-
-/**
- * Reason string if an image of this size would be rejected by the jury models,
- * or null if it fits.
- * @param {string} filename
- * @param {number} width
- * @param {number} height
- * @returns {string|null}
- */
-function imageSizeProblem(filename, width, height) {
-  const patches = imagePatchCount(width, height);
-  const reasons = [];
-  if (Math.max(width, height) > MAX_IMAGE_SIDE_PX) reasons.push(`a side is longer than ${MAX_IMAGE_SIDE_PX} px`);
-  if (patches > MAX_IMAGE_PATCHES) reasons.push(`it is ${patches} image patches, over the ${MAX_IMAGE_PATCHES} limit`);
-  if (!reasons.length) return null;
-  return `${filename} is ${width} x ${height} px — too large for the AI models (${reasons.join('; ')}). Every model rejects it, so no oracle can score the submission (ORACLE_TIMEOUT)`;
-}
+const {
+  MAX_IMAGE_SIDE_PX, IMAGE_PATCH_PX, MAX_IMAGE_PATCHES, OVERSIZED_IMAGE_FIX, detectImageFormat, imagePatchCount, imageSizeProblem,
+} = require('../../shared/submissionPackage');
 
 /**
  * Flag image attachments the jury models would reject: oversized, or not decodable
@@ -82,8 +47,6 @@ async function findOversizedImages(files) {
   }
   return problems;
 }
-
-const OVERSIZED_IMAGE_FIX = `Split tall screenshots into several images (about 1920 x 1080 each works well) or scale them down. Each image needs every side at most ${MAX_IMAGE_SIDE_PX} px and at most ${MAX_IMAGE_PATCHES} patches of ${IMAGE_PATCH_PX} x ${IMAGE_PATCH_PX} px (roughly 30 megapixels). Splitting also keeps text readable: models shrink very large images before reading them.`;
 
 module.exports = {
   MAX_IMAGE_SIDE_PX,

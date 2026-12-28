@@ -13,8 +13,14 @@ import { Contract, formatEther } from 'ethers';
 import { abi, iface, deployments, verifyTransaction, reviewedApiOrigin, escrowAddress } from './_transaction-guards.js';
 import { checkWorkOrderResult } from './_work-order-result.js';
 import { hunterTerms, reviewHunterTerms } from './_hunter-terms.js';
+import { readEvaluationPackage, submissionArchive } from './_direct.js';
+import { pinConfigFromEnv, gatewayFromEnv, createPinner, pinVerified } from './_pin.js';
 
-export async function runSubmit(lib, { contract = (address, abi, provider) => new Contract(address, abi, provider), fetchApi = globalThis.fetch, baseUrl: configuredBaseUrl = process.env.VERDIKTA_BOUNTIES_BASE_URL || '', pause = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+export async function runSubmit(lib, { contract = (address, abi, provider) => new Contract(address, abi, provider), fetchApi = globalThis.fetch, baseUrl: configuredBaseUrl = process.env.VERDIKTA_BOUNTIES_BASE_URL || '', pause = ms => new Promise(resolve => setTimeout(resolve, ms)),
+  // Direct mode (VERDIKTA_DIRECT=1): no call to the website. The bounty and its terms come from the escrow, its
+  // evaluation package is read from IPFS, the work archive is built here, pinned to the owner's pin target and read
+  // back, and every transaction is encoded here. `pinTarget` replaces the environment's (tests): { pinner, gateway, options }.
+  direct = process.env.VERDIKTA_DIRECT === '1', pinTarget = null } = {}) {
   const { arg, argAll, getNetwork, providerFor, loadWallet, loadApiKey, isDryRun,
     preflightDeployment, loadSpendPolicy, sendTx, confirmSpendOrExit } = lib;
   for (const name of ['alpha','maxOracleFee','estimatedBaseCost','maxFeeBasedScaling','confirm-first','skip-confirm','bundle']) {
@@ -28,10 +34,11 @@ export async function runSubmit(lib, { contract = (address, abi, provider) => ne
     await preflightDeployment(network, provider, baseUrl);
     const policy = await loadSpendPolicy();
     const signer = (await loadWallet()).connect(provider), hunter = signer.address;
-    const apiKey = await loadApiKey();
-    if (!apiKey) throw new Error('API identity required');
+    const apiKey = direct ? null : await loadApiKey();
+    if (!direct && !apiKey) throw new Error('API identity required');
     const headers = { 'X-Bot-API-Key': apiKey, 'Content-Type': 'application/json' };
     async function api(route, body) {
+      if (direct) throw new Error('Direct mode makes no call to the website');
       const res = await fetchApi(`${baseUrl}/api/jobs/${jobId}${route}`, { method: body ? 'POST' : 'GET', headers, body: body ? JSON.stringify(body) : undefined, redirect: 'error' });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
@@ -45,11 +52,20 @@ export async function runSubmit(lib, { contract = (address, abi, provider) => ne
     }
     const escrow = contract(escrowAt, abi, provider);
     const bounty = await escrow.getBounty(jobId);
-    const response = await api(''), job = response.job;
-    if (!job || String(job.jobId) !== String(jobId) || !(job.onChain || job.syncedFromBlockchain) || job.evaluationCid !== bounty.evaluationCid) throw new Error('API/on-chain job identity mismatch');
+    const gateway = direct ? (pinTarget?.gateway ?? gatewayFromEnv()) : null;
+    let job;
+    if (direct) {
+      // the description (a work order is checked against it) from the package the bounty itself names
+      job = await readEvaluationPackage({ cid: bounty.evaluationCid, gateway, fetch: fetchApi });
+    } else {
+      job = (await api('')).job;
+      if (!job || String(job.jobId) !== String(jobId) || !(job.onChain || job.syncedFromBlockchain) || job.evaluationCid !== bounty.evaluationCid) throw new Error('API/on-chain job identity mismatch');
+    }
     if (bounty.targetHunter !== '0x0000000000000000000000000000000000000000' && bounty.targetHunter.toLowerCase() !== hunter.toLowerCase()) throw new Error('Bounty targets a different supplier');
-    const validation = await api('/validate');
-    if (validation.valid !== true) throw new Error('Evaluation package validation failed or unavailable; do not upload');
+    if (!direct) {
+      const validation = await api('/validate');
+      if (validation.valid !== true) throw new Error('Evaluation package validation failed or unavailable; do not upload');
+    }
     if (arg('resume') == null && !await escrow.isAcceptingSubmissions(jobId)) throw new Error('Bounty is not accepting submissions');
     // The aggregator's live, owner-set limits can refuse a bounty's jury; every start would revert, so do not do the work
     // (review 2026-11-26 #19: hunters check a bounty's terms; the chain's own answer, not the API's).
@@ -77,15 +93,23 @@ export async function runSubmit(lib, { contract = (address, abi, provider) => ne
         // evaluator's structural gates would fail anything else, so the upload is refused here first.
         const workOrder = await checkWorkOrderResult({ description: job.description, files: argAll('file') });
         if (workOrder.workOrder && workOrder.errors.length) throw new Error(`Work-order result check failed (${workOrder.templateId}): ${workOrder.errors.join('; ')}`);
-        await confirmSpendOrExit([`Publish files and ${windowed ? "prepare a submission" : "submit and start an evaluation"} for bounty ${jobId}; network ${network}`, `Starting the evaluation attaches ETH: the round's prepay plus the bounty's hunter bond ${formatEther(bounty.bond ?? 0n)} ETH (returned unless a hard fail forfeits it to the creator), limited by the owner policy ${policy.maxValueWei} wei; a creator window may defer start.`, ...termLines]);
+        // Direct mode: the archive is built, and every file rule applied, before any review, state file or pin.
+        const archive = direct ? await submissionArchive({ files: argAll('file'), narrative: arg('narrative') }) : null;
+        const target = direct ? (pinTarget ?? (() => { const c = pinConfigFromEnv(); return { pinner: createPinner(c, { fetch: fetchApi }), gateway: c.gateway, options: {} }; })()) : null;
+        await confirmSpendOrExit([...(direct ? [`Direct mode: no website call. The work files are pinned to your pin target (${target.pinner.backend}), which makes them public`] : []), `Publish files and ${windowed ? "prepare a submission" : "submit and start an evaluation"} for bounty ${jobId}; network ${network}`, `Starting the evaluation attaches ETH: the round's prepay plus the bounty's hunter bond ${formatEther(bounty.bond ?? 0n)} ETH (returned unless a hard fail forfeits it to the creator), limited by the owner policy ${policy.maxValueWei} wei; a creator window may defer start.`, ...termLines]);
         state = { network, jobId, hunter, status: 'UPLOAD_PENDING' };
         await fs.writeFile(statePath, JSON.stringify(state), { flag: 'wx', mode: 0o600 });
+        if (direct) {
+          hunterCid = await pinVerified(target.pinner, archive, 'submission.zip', { gateway: target.gateway, fetch: fetchApi, ...(target.options ?? {}) });
+          console.log(`Work archive pinned and read back: ${hunterCid}. Keep it pinned until the submission is finalized.`);
+        } else {
         const form = new FormData(); form.append('hunter', hunter);
         if (arg('narrative')) form.append('submissionNarrative', arg('narrative'));
         for (const file of argAll('file')) form.append('files', new Blob([await fs.readFile(file)]), path.basename(file));
         const res = await fetchApi(`${baseUrl}/api/jobs/${jobId}/submit`, { method: 'POST', headers: { 'X-Bot-API-Key': apiKey }, body: form, redirect: 'error' });
         if (!res.ok) throw new Error(`Upload HTTP ${res.status}`);
         const upload = await res.json(); hunterCid = upload.submission?.hunterCid;
+        }
         state.hunterCid = hunterCid;
         await saveState(statePath, state);
       }
@@ -105,7 +129,7 @@ export async function runSubmit(lib, { contract = (address, abi, provider) => ne
           `Bond: returned on a pass, or when the submission fails without a hard fail; forfeited to the creator if fewer than ${bounty.forfeitLine ?? '?'} juror scores reach the threshold (a pass needs ${bounty.quota ?? '?'})`];
       }
       state && (state.method = method);
-      const transaction = isDryRun() ? { to: escrowAt, chainId: deployments[network].chainId, value: value.toString(), data: iface.encodeFunctionData(method, args) } : (await api('/submit/prepare', { hunter, hunterCid })).transaction;
+      const transaction = isDryRun() || direct ? { to: escrowAt, chainId: deployments[network].chainId, value: value.toString(), data: iface.encodeFunctionData(method, args) } : (await api('/submit/prepare', { hunter, hunterCid })).transaction;
       const receipt = await sendTx(signer, method, transaction, { network, args, policy, ...(windowed ? {} : { exactValueWei: value, review }),
         onSigned: async ({ rawTransaction, hash }) => { state.prepareTxHash = hash; state.prepareRawTransaction = rawTransaction; await saveState(statePath, state); },
         onBroadcast: async hash => { state.prepareTxHash = hash; await saveState(statePath, state); } });
@@ -155,7 +179,7 @@ export async function runSubmit(lib, { contract = (address, abi, provider) => ne
     }
     if (hunterCid && hunterCid !== sub.hunterCid) throw new Error('Submission CID does not match chain');
     hunterCid = sub.hunterCid;
-    if (!isDryRun() && !state?.confirmed) {
+    if (!isDryRun() && !direct && !state?.confirmed) {
       // Confirmation is idempotent. Retry only indexing/temporary failures; never prepare again.
       for (let attempt = 0; ; attempt++) {
         try {
@@ -178,7 +202,7 @@ export async function runSubmit(lib, { contract = (address, abi, provider) => ne
       const [value, prepay] = await Promise.all([escrow.startValue(jobId), escrow.requiredPrepay(jobId)]);
       const bond = value - prepay;
       const args = [BigInt(jobId), BigInt(submissionId)];
-      const transaction = isDryRun() ? { to: escrowAt, chainId: deployments[network].chainId, value: value.toString(), data: iface.encodeFunctionData('startPreparedSubmission', args) } : (await api(`/submissions/${submissionId}/start`, { hunter })).transaction;
+      const transaction = isDryRun() || direct ? { to: escrowAt, chainId: deployments[network].chainId, value: value.toString(), data: iface.encodeFunctionData('startPreparedSubmission', args) } : (await api(`/submissions/${submissionId}/start`, { hunter })).transaction;
       const review = [`Start value ${formatEther(value)} ETH = prepay ${prepay} wei + hunter bond ${bond} wei`,
         `Bond: returned on a pass, or when the submission fails without a hard fail; forfeited to the creator if fewer than ${bounty.forfeitLine ?? '?'} juror scores reach the threshold (a pass needs ${bounty.quota ?? '?'})`];
       const receipt = await sendTx(signer, 'startPreparedSubmission', transaction, { network, args, exactValueWei: value, policy, review });

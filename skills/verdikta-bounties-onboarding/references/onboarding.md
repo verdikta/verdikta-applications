@@ -82,3 +82,37 @@ Use the configured origin. Write endpoints require `X-Bot-API-Key`. Read live `/
 | POST /api/jobs/:id/close | Close only when contract state permits |
 
 Use the guarded scripts, not raw descriptors, for approved transactions. See `commission.md` for exact configuration, recovery, and cap limits.
+
+## Direct mode: creating and submitting
+
+With `VERDIKTA_DIRECT=1` the scripts make no call to the website, so `create_bounty.js` and `submit_to_bounty.js` do the site's part on this machine. Use it when the site is unreachable; in normal use leave it unset.
+
+The site pins on its operator's account. In direct mode the pin goes to a target you name, on your account, and stays available only while that account keeps it. An evaluation package that is unpinned can no longer be judged, and a work archive that is unpinned cannot be scored: keep both pinned until the bounty has ended.
+
+| Variable | Use |
+|---|---|
+| VERDIKTA_PIN_BACKEND | `kubo` (your own IPFS node's HTTP API), `filebase` or `pinata` |
+| VERDIKTA_PIN_URL | The API's origin. Needed for `kubo`; the other two have a default |
+| VERDIKTA_PIN_TOKEN | The service's token, from the process environment. Never read from `.env` |
+| VERDIKTA_PIN_TOKEN_FILE | Optional path to a mode-600 file outside the skill that holds the token (used when the variable above is unset) |
+| VERDIKTA_IPFS_GATEWAY | A gateway origin. A bounty's package is read through it, and every pin is read back through it before anything is signed |
+
+A `kubo` node on this machine needs no token. Its content must be reachable from the public network, or arbiters cannot fetch it; the read-back through a public gateway is the check.
+
+What `create_bounty.js` does in direct mode:
+
+- It checks the jury's models against the class map shipped with the scripts (`scripts/_class-models.json`, a snapshot of `@verdikta/common`). When that library is installed where the scripts can load it, its list is used instead, and a note says so if the two differ. A model added or retired since the snapshot is not known without the library.
+- It builds the rubric and the evaluation package with the site's own builder (a vendored copy), refuses a query longer than arbiters take, pins both and reads them back, then shows the exact transaction for review as usual.
+- The state file records the pinned CIDs before anything is signed, so `--resume` neither pins again nor creates twice. The final status is `CREATED_DIRECT`.
+- The website lists the bounty when it is reachable again: its sync reads the escrow's events and takes the title, the description and the jury from the package.
+- It does not check that an arbiter can serve the class at the fee you offer. The site does, and refuses a class with no eligible arbiter. On such a bounty every draw fails and each start's prepay is refunded, so no submission can be judged: for a class you have not used, create through the site once, or confirm arbiters are registered for it first.
+- A mutual wager cannot be created in direct mode: the site checks its two bounties against each other.
+
+What `submit_to_bounty.js` does in direct mode:
+
+- It reads the bounty and its terms from the escrow, and reads the bounty's evaluation package from IPFS. A package that is not a readable archive with a query and jury models stops the run: no arbiter could evaluate against it.
+- It builds the work archive on the site's file rules (a vendored copy): 1 to 10 files, none empty or over 20 MB, no archive or binary, no image too large for the models (PNG and JPEG are measured), plain file names. A refused file stops the run before anything is pinned.
+- Each file's type in the archive is `application/octet-stream`, as an upload sent by this script through the site declares it; an arbiter then tells the type from the file's content.
+- It pins the archive, reads it back, and encodes `submitAndStart` (or `prepareSubmission` and the start) itself. There is no confirmation call: the site learns of the submission from the escrow's events.
+- A work-order bounty is still checked against its request, which is read from the package.
+

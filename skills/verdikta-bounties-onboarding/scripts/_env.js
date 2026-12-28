@@ -38,9 +38,11 @@ if (stableExists) {
     );
     process.exit(1);
   }
-  // Same precedence as dotenv: an exported variable wins. The password is never taken from the file.
+  // Same precedence as dotenv: an exported variable wins. The password is never taken from the file, and neither is
+  // the pin service's token (direct mode, _pin.js): a secret comes from the process environment or a mode-600 file.
+  if ('VERDIKTA_PIN_TOKEN' in values) console.warn(`\nNOTICE: Ignoring VERDIKTA_PIN_TOKEN in ${stableEnvPath}: a token is not read from this file. Export it from a secret store, or name a mode-600 file with VERDIKTA_PIN_TOKEN_FILE.\n`);
   for (const [key, value] of Object.entries(values)) {
-    if (key !== 'VERDIKTA_WALLET_PASSWORD' && process.env[key] === undefined) process.env[key] = value;
+    if (key !== 'VERDIKTA_WALLET_PASSWORD' && key !== 'VERDIKTA_PIN_TOKEN' && process.env[key] === undefined) process.env[key] = value;
   }
 }
 

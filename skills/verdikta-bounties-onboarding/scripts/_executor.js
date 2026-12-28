@@ -8,6 +8,15 @@ let reservedWei = 0n;
 // swallows it and the transaction fails with no revert reason, although estimateGas passed (the server sizes it the same
 // way: RESOLVE_GAS_LIMIT_FALLBACK). So its limit never drops below this floor; unused gas is not charged.
 export const MIN_GAS_LIMIT = Object.freeze({ closeFailedRound: 2_500_000n });
+// A call that starts a jury round can cost more by the time it is mined than its estimate says: the aggregator's
+// request first settles up to two of the requester's rounds that fell due in between (3.35M gas measured on 50-juror
+// rounds), and the escrow judges each sibling round that got a result meanwhile (about 160k each; four allowed for).
+// A quarter of a small estimate covers neither, so a start gets the estimate and a quarter more, plus this headroom,
+// never under the floor and never over the chain's per-transaction cap less some room. These are the server's rules
+// (example-bounty-program/server/utils/gasLimits.js), which a test holds them to, so a start sent with the site
+// unreachable is sized as the site would size it. Unused gas is not charged.
+export const START_GAS = Object.freeze({ headroom: 3_990_000n, floor: 6_000_000n, cap: 16_500_000n });
+export const START_METHODS = Object.freeze(['submitAndStart', 'startPreparedSubmission', 'rerunSubmission']);
 // The live value each payable call must attach: a first start takes the prepay plus the hunter bond, a re-run the prepay.
 const LIVE_VALUE = Object.freeze({ submitAndStart: 'startValue', startPreparedSubmission: 'startValue', rerunSubmission: 'requiredPrepay' });
 // Direct mode: with VERDIKTA_DIRECT=1 (or { direct: true }) the website is not contacted at all. The escrow is accepted
@@ -63,8 +72,13 @@ export async function execute(signer, method, tx, { network, args, exactValueWei
   const base = verifyTransaction(tx, { network, method, args, value: exactValueWei, maxValueWei: policy.maxValueWei, aggregator });
   const estimate = await signer.estimateGas(base);
   let gasLimit = (estimate * 125n + 99n) / 100n;
+  const start = START_METHODS.includes(method);
+  if (start) gasLimit = gasLimit + START_GAS.headroom < START_GAS.floor ? START_GAS.floor : gasLimit + START_GAS.headroom;
+  // what the API named stands when it is more
   if (tx.gasLimit != null && uint(tx.gasLimit, 'API gas') > gasLimit) gasLimit = BigInt(tx.gasLimit);
   if (MIN_GAS_LIMIT[method] && gasLimit < MIN_GAS_LIMIT[method]) gasLimit = MIN_GAS_LIMIT[method];
+  // a limit above the chain's per-transaction cap is refused by the node, whoever named it
+  if (start && gasLimit > START_GAS.cap) gasLimit = START_GAS.cap;
   // Name the limit this call needs and the file that caps it, so the owner can decide (an evaluation start on a
   // two-juror class used 3.26M gas on Base Sepolia, with a 4.15M limit).
   if (gasLimit > BigInt(policy.maxGasLimit)) throw new Error(`Gas limit exceeds owner cap: ${method} needs a gas limit of ${gasLimit}, and maxGasLimit is ${policy.maxGasLimit} in the spend policy ${process.env.VERDIKTA_SPEND_POLICY || '(VERDIKTA_SPEND_POLICY)'}. Nothing was signed. Ask the owner to raise maxGasLimit to at least ${gasLimit} (see references/commission.md, spend policy) or stop`);

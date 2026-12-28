@@ -69,6 +69,34 @@ export const ABSTAIN_BY_CLAIM = `A run that ends this way decides nothing: every
 export const ABSTAIN_BY_HOST = `No forecast: this machine's runner could not finish the run, which says nothing of your claim. Fix it and run check again. On the arbiters, an abstain costs this: ${ABSTAIN_COSTS}`;
 
 /**
+ * A first verdict is not the last word (owner, 2026-12-28): said before a commit is paid for, with the listing's own
+ * confirmation size (getListing's confirmAboveWei, fixed when it was listed). By the contract: a verdict of the dispute
+ * panel replaces the claim round's vector and outcome, in either direction, and is final (ClaimLogic.finalize); settle
+ * applies it, an INVALID's bond to the maker unless it is narrow; and appeal takes only an INVALID no panel round has
+ * judged. The panel judges a claim on a confirmation (a table award above the size; never a late claim's, which has no
+ * award), on the maker's dispute of a valid verdict and on the hunter's appeal, the last two before judgedAt +
+ * disputeWindow.
+ * @param {{ confirmAboveWei?: bigint|null, late?: boolean }} t
+ * @returns {string[]} two lines
+ */
+export function firstVerdictNotice(t = {}) {
+  if (t.late) {
+    return [
+      'A first verdict can change: when the dispute panel judges the claim a second time, its outcome replaces the first, up or down, and is final. An INVALID from the panel sends the bond to the maker unless that INVALID is narrow, and you cannot appeal it.',
+      'On a late claim that second judgement comes for any valid verdict the maker disputes inside the dispute window, and for a first INVALID you appeal inside the same window. No confirmation round follows: a late claim has no award.',
+    ];
+  }
+  const size = t.confirmAboveWei === undefined || t.confirmAboveWei === null ? null : BigInt(t.confirmAboveWei);
+  let confirmed = 'for an award above the listing\'s confirmation size';
+  if (size === 0n) confirmed = 'for every counted award on this listing (its confirmation size is 0)';
+  else if (size !== null) confirmed = `for an award above ${eth(size)}, this listing's confirmation size`;
+  return [
+    'A first verdict can change: when the dispute panel judges the claim a second time, its outcome replaces the first, up or down. It can be the same class, a higher or a lower one, DUPLICATE (bond back, no award) or INVALID (the bond goes to the maker unless that INVALID is narrow, and you cannot appeal it).',
+    `That second judgement comes ${confirmed}, for any valid verdict the maker disputes inside the dispute window, and for a first INVALID you appeal inside the same window.`,
+  ];
+}
+
+/**
  * Claims on a listing reveal in commit order (decision D5; ClaimLogic.revealDeadline): said before anyone pays, with the
  * listing's own count. A listing that takes commits holds no late claim, so its pendingClaims are the claims ahead.
  * @param {{ pendingClaims?: bigint, headClaim?: bigint }} t
@@ -137,6 +165,7 @@ export function lateClaimNotice(t) {
     ...(t.invited ? ['The listing is invited, which holds for its commits only: a late claim is open to every hunter.'] : []),
     `This late claim sends ${eth(t.priceWei)}: the bond ${eth(t.bondWei)} and the prepay ${eth(t.feeWei)}, the live maximum fee.`,
     `The fix window is ${t.fixWindow} s from your disclosure, the reveal window ${t.revealWindow} s, the dispute window ${t.disputeWindow} s.`,
+    ...firstVerdictNotice({ late: true }),
     lateQueueNotice(t),
     ...(t.disclosureRecipient ? [`Disclosure key: ${t.disclosureRecipient}, on-chain the bytes32 ${t.disclosureKey}. ${DISCLOSURE_KEY_NOTE}`] : []),
   ].join('\n');
@@ -164,6 +193,8 @@ export function commitNotice(t) {
     `Awards: ${awards}; lowest class counted: ${t.lowestClass}`,
     `This commit sends ${eth(t.priceWei)}: the bond ${eth(t.bondWei)} and the prepay ${eth(t.feeWei)}, the live maximum fee.`,
     `The fix window is ${t.fixWindow} s from your disclosure, the reveal window ${t.revealWindow} s, the dispute window ${t.disputeWindow} s.`,
+    // a commit's own terms, whatever else the caller's object carries: the size alone decides what is said
+    ...firstVerdictNotice({ confirmAboveWei: t.confirmAboveWei }),
     ...(queueNotice(t) ? [queueNotice(t)] : []),
     // node P35: the key in both its forms, the archive's and the chain's, and that they are one key
     ...(t.disclosureRecipient ? [`Disclosure key: ${t.disclosureRecipient}, on-chain the bytes32 ${t.disclosureKey}. ${DISCLOSURE_KEY_NOTE}`] : []),

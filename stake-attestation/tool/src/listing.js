@@ -153,6 +153,8 @@ export function termsForNotice(listing, priceWei) {
     fixWindow: l.fixWindow,
     revealWindow: l.revealWindow,
     disputeWindow: l.disputeWindow,
+    // erratum E9: the confirmation size list() copied onto the listing; an award above it waits for the dispute panel
+    confirmAboveWei: l.confirmAboveWei,
     invited: l.allowlist.length > 0,
     // the commit-order queue: the claims on this listing neither settled nor expired, and the earliest of them
     pendingClaims: l.pendingClaims,

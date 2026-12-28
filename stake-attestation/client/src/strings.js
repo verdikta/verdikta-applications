@@ -371,8 +371,18 @@ export const STRINGS = {
     // errata E8 and E9: the two values list() copied from the program when the listing was made
     band: 'Narrow INVALID band: an INVALID with at least {floor} of 1,000,000 ({points} points) of valid mass gets its bond back, with no award',
     bandEmpty: 'Narrow INVALID band: empty, so every INVALID forfeits its bond to the maker',
-    size: 'Confirmation size: an award above {size} ETH waits for the dispute panel to confirm it before it pays, the round paid from the escrow',
-    sizeAll: 'Confirmation size: 0, so every counted award waits for the dispute panel to confirm it before it pays, the round paid from the escrow',
+    size: 'Confirmation size: a claim whose award is above {size} ETH waits for a second judgement, by the dispute panel, before it pays; the escrow pays for that round',
+    sizeAll: 'Confirmation size: 0, so a claim with any counted award waits for a second judgement, by the dispute panel, before it pays; the escrow pays for that round',
+    // what a hunter reads before committing (owner, 2026-12-28): a first verdict is not the last word. By the
+    // contract: a dispute-panel verdict replaces the claim round's vector and outcome, in either direction, and is
+    // final (ClaimLogic.finalize); settle then applies it (an INVALID's bond to the maker unless it is narrow), and
+    // appeal takes only an INVALID no panel round has judged. The three ways to the panel: confirm, dispute, appeal.
+    firstVerdict:
+      'A first verdict can change. When the dispute panel judges a claim a second time, its outcome replaces the first, ' +
+      'up or down: the same class, a higher or a lower one, DUPLICATE (bond back, no award) or INVALID (bond to the ' +
+      'maker unless that INVALID is narrow, with no appeal). That second judgement comes for an award above the ' +
+      'confirmation size, for any valid verdict the maker disputes inside the dispute window, and for a first INVALID ' +
+      'the hunter appeals inside the same window.',
     mismatch: 'The server\'s list() arguments differ from what you entered ({fields}). Nothing was sent; validate again.',
     list: 'List on-chain',
     notTheMaker: 'Nothing was sent: this listing was built for {maker}, the wallet the project names, and your wallet is {account}. From another wallet it would not count. Switch back and list again.',
@@ -923,6 +933,48 @@ export const STRINGS = {
     revealedAt: 'Revealed',
     judgedAt: 'Judged',
     outcome: 'Outcome',
+    // A judged claim whose verdict the dispute panel may still replace (lib/claimActions.js firstVerdictView): the
+    // outcome row says so, and a box under the heading says why it is not final, what the panel's outcome can be
+    // and what happens with no second verdict. Each line is one of these, by the contract's rules (ClaimLogic
+    // dispute, confirm, appeal, finalize and settle).
+    firstVerdict: 'First verdict (not final)',
+    notFinal: {
+      // why: who can still send the claim to the dispute panel, and until when
+      dispute:
+        'This first verdict is not final. Until {until} the maker may dispute it, and the dispute panel then judges the claim a second time.',
+      disputeThenConfirmation:
+        'This first verdict is not final. Its award is above the listing\'s confirmation size, so the claim waits for a second judgement by the dispute panel before anything is paid: ' +
+        'on the maker\'s dispute, if one comes before {opensAt}, or else in a confirmation round, which may start from then until {deadline}.',
+      confirmation:
+        'This first verdict is not final. Its award is above the listing\'s confirmation size, so the claim waits for a second judgement by the dispute panel before anything is paid: ' +
+        'a confirmation round may start from {opensAt} until {deadline}.',
+      makerRound: 'This first verdict is not final. The maker disputed it, and the dispute panel is judging the claim a second time now.',
+      confirmationRound:
+        'This first verdict is not final. Its award is above the listing\'s confirmation size, and the dispute panel is judging the claim a second time now, in a confirmation round.',
+      appeal: 'This first verdict is not final. Until {until} the hunter may appeal the INVALID, and the dispute panel then judges the claim a second time.',
+      appealRound: 'This first verdict is not final. The hunter appealed the INVALID, and the dispute panel is judging the claim a second time now.',
+      appealRetrigger: 'This first verdict is not final. The appeal\'s round returned no verdict, and until {until} the hunter may send it once more.',
+      // what the panel's outcome can be, and what it does to the bond
+      replacesValid:
+        'The panel\'s outcome replaces this one, up or down, and is final. It can be the same class, a higher or a lower one (each pays its own award, or none below the listing\'s lowest counted class), ' +
+        'DUPLICATE (bond back, no award) or INVALID (bond to the maker unless that INVALID is narrow, and the hunter cannot appeal it).',
+      replacesValidLate:
+        'The panel\'s outcome replaces this one, up or down, and is final. It can be the same class, a higher or a lower one, DUPLICATE or INVALID. ' +
+        'A late claim pays no award in any class: the bond comes back unless the panel\'s outcome is an INVALID that is not narrow, and the hunter cannot appeal that.',
+      replacesInvalid:
+        'The panel\'s outcome replaces this one and is final: INVALID again (bond to the maker unless the panel\'s INVALID is narrow), DUPLICATE (bond back, no award) ' +
+        'or a valid class (bond back, with that class\'s award if the listing counts the class).',
+      replacesInvalidLate:
+        'The panel\'s outcome replaces this one and is final: INVALID again (bond to the maker unless the panel\'s INVALID is narrow), or DUPLICATE or a valid class (bond back; a late claim pays no award).',
+      // what happens with no second verdict
+      elseDispute: 'If the maker does not dispute it by then, this verdict stands.',
+      elseConfirmation: 'If no round of the panel returns a verdict, this first verdict pays, from {deadline}.',
+      elseMakerRound: 'If the round returns no verdict, this first verdict stands.',
+      elseMakerRoundConfirmation: 'If the round returns no verdict, this first verdict stands for now: a confirmation round may still follow until {deadline}, and with no verdict from one either, this first verdict pays from then.',
+      elseAppeal: 'If the hunter does not appeal by then, or settles the claim sooner, the INVALID stands.',
+      elseAppealRound: 'If no round of the appeal returns a verdict, the INVALID stands; a round with no verdict may be sent again once.',
+      elseAppealRetrigger: 'If the hunter does not, or that round returns no verdict either, the INVALID stands.',
+    },
     dispute: 'Dispute',
     settledAt: 'Settled',
     paid: 'Paid',
@@ -971,12 +1023,12 @@ export const STRINGS = {
       'From then on anyone may settle it, the site\'s keeper included, and nothing is waived.',
     confirmation: 'Confirmation',
     confirmationStates: {
-      awaiting: 'the award is above the listing\'s confirmation size: the dispute panel confirms it before it pays. A round may start from {opensAt}, the end of the dispute window; if none returns a verdict, the first verdict pays from {deadline}.',
-      open: 'awaits the dispute panel\'s confirmation: anyone may start a round until {deadline}, and the site\'s keeper does. If none returns a verdict, the first verdict pays from then.',
+      awaiting: 'the award is above the listing\'s confirmation size, so the claim waits for a second judgement by the dispute panel before it pays. A round may start from {opensAt}, the end of the dispute window; if none returns a verdict, the first verdict pays from {deadline}.',
+      open: 'due for its second judgement by the dispute panel: anyone may start a round until {deadline}, and the site\'s keeper does. If none returns a verdict, the first verdict pays from then.',
       pending: 'a round of the dispute panel is open; the confirmation deadline is {deadline}.',
       closed: 'the confirmation deadline, {deadline}, has passed: with no round open, the first verdict pays.',
-      held: 'the dispute panel confirmed the outcome.',
-      overturned: 'the dispute panel replaced the outcome: the panel\'s outcome is the one settle applies.',
+      held: 'the dispute panel judged the claim a second time and gave the same outcome.',
+      overturned: 'the dispute panel judged the claim a second time and replaced the outcome: the panel\'s outcome is the one settle applies.',
       noVerdict: 'no round of the dispute panel returned a verdict before the deadline, so the first verdict paid.',
     },
     narrow: 'Narrow INVALID',

@@ -1788,6 +1788,7 @@ verdikta-attest status ./claim --wait              # polls the evaluation, up to
 verdikta-attest reveal ./claim --retrigger --yes   # a failed round again, for the live top-up; asks for --yes after saying what it costs
 verdikta-attest claim  ./claim                     # finalize, settle, withdraw: whatever is due
 verdikta-attest appeal ./claim --yes               # an INVALID to the dispute panel, for the live dispute fee
+verdikta-attest keep expire ./claim                # one of the calls anyone may send, when the site's keeper does not
 ```
 
 On a listing that takes no commit any more, a late claim takes the place of the `commit` line. It has a folder and a
@@ -1936,8 +1937,17 @@ never its value.
   another in commit order has no reveal deadline on-chain until it heads the listing's queue: `status` names the claim it
   waits for (`waitsFor`, the listing's `headClaim` when it is another claim), in its fix window and after a release, and
   prints no deadline until the chain has one. It also says that an abandoned claim ahead leaves the queue only when
-  someone calls `expire` on it: the tool has no verb for that, and the site's keeper expires claims unless
-  `SA_KEEPER_EXPIRE=off`.
+  someone calls `expire` on it: `keep expire <claim>` sends it (since 2026-12-28), and the site's keeper expires
+  claims unless `SA_KEEPER_EXPIRE=off`.
+- **`keep <verb> [<claim>]`** (2026-12-28; `tool/src/keep.js`) sends one of the calls anyone may send to move a claim
+  on. They are what the site's keeper sends, so with the site away a hunter, a maker or anyone else can send them:
+  `expire`, `confirm` and `recover` (`recoverLeftoverEth` for each of the claim's round wallets that has something
+  to give back) on the contract; `close-commits`, `promote` and `settle-round` on the aggregator the contract names
+  (`verdikta()`), for the round the lens's `openRound` says the claim has open; and `withdraw-rewards`, which takes
+  no claim and collects this wallet's credit at the aggregator (`promote` pays its caller there). Each is sent only
+  when a dry run from the wallet passes at the latest block; a call that is not due is `NOT_READY`, with the
+  contract's reason or the aggregator's error by name, and costs nothing. None moves funds by its caller except
+  `promote`'s reward. `finalize`, the claim's `settle` and the draw stay with `claim`.
 - **`status`** reads a judged claim's reason from the first block of its justification only (`Execution evidence v1`); jury text
   after it can say anything, and is not read. It shows the settlement safeguards (errata E7-E9), each from the lens: the appeal
   window (`appealDeadline`), the dispute-panel round's kind and result, a confirmation's window (`confirmWindow`), an appeal's

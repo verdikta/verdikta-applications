@@ -5,6 +5,7 @@ import { runCheck } from './check.js';
 import { runClaim, runDraw, runFinalize, runSettle, runWithdraw } from './claim.js';
 import { runCommit } from './commit.js';
 import { fail } from './errors.js';
+import { runKeep } from './keep.js';
 import { inspectListing } from './listing.js';
 import { makeContext } from './context.js';
 import { runReveal } from './reveal.js';
@@ -13,7 +14,7 @@ import { runStatus } from './status.js';
 /**
  * @param {object} options
  * @param {import('ethers').Provider} [options.provider]
- * @param {import('ethers').Signer} [options.signer] - needed by commit, reveal, finalize, settle, withdraw, claim, appeal
+ * @param {import('ethers').Signer} [options.signer] - needed by commit, reveal, finalize, settle, withdraw, claim, appeal, keep
  * @param {string} [options.contract] - the StakeAttestation address
  * @param {string} [options.gateway] - an IPFS gateway's base URL
  * @param {{ pin: (bytes: Buffer, o?: { name?: string }) => Promise<string> }} [options.pinner] - createPinner's
@@ -63,6 +64,13 @@ export function createHunter(options = {}) {
      * @param {{ claimId?: bigint, claimDir?: string, acknowledge?: boolean }} o
      */
     appeal: (o) => runAppeal(ctx, o),
+    /**
+     * A call anyone may send to move a claim on, as the site's keeper does (keep.js): 'expire', 'confirm', 'recover',
+     * 'close-commits', 'promote', 'settle-round' on a claim, and 'withdraw-rewards', which takes none. Sent only when
+     * its dry run passes; NOT_READY otherwise.
+     * @param {string} verb @param {{ claimId?: bigint, claimDir?: string }} [o]
+     */
+    keep: (verb, o) => runKeep(ctx, verb, o),
     readListing: async (listingId) => {
       await ctx.ensureChain();
       const listing = await inspectListing(ctx, listingId);

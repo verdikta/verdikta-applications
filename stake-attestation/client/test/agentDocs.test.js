@@ -1569,7 +1569,8 @@ test('node P41: the command lines agents.txt had are as they were, node P43\'s a
   // review 2026-12-21: M8's two, the newest block's time and the finalized block's, whose difference is the wait
   assert.deepEqual(casts.filter((l) => /^cast block /.test(l)), ['latest', 'finalized'].map((tag) => `cast block ${tag} --field timestamp --rpc-url https://sepolia.base.org`));
   assert.equal(casts.length, 9, 'the six the guide had, the hold\'s, and the two that read how far behind the finalized block is');
-  assert.equal(lines(text).filter((l) => /^ {4,}verdikta-attest /.test(l)).length, 10, 'and the tool\'s command lines are the ten it had');
+  // 2026-12-28: one more, keep's, which stands apart from the commands block
+  assert.equal(lines(text).filter((l) => /^ {4,}verdikta-attest /.test(l)).length, 11, 'and the tool\'s command lines are the ten it had and keep\'s');
 });
 
 // ------------------------------------------------------------------------------------- review 2026-12-09, M17
@@ -2364,7 +2365,7 @@ test('node P49: each step says whether a tool verb does it, and "none" is found 
   const noneAt = (n) => agents().replace(makerSteps(agents()).get(n).raw, makerSteps(agents()).get(n).raw.replace(/ {4}Tool: .+$/, '    Tool: none yet.'));
   assert.deepEqual(toolProblems(noneAt(16)).filter((p) => p.startsWith('M16')), ['M16 says no tool does it, and the tool sends renew', 'M16 says no tool does it, and the tool sends fund']);
   assert.deepEqual(toolProblems(noneAt(13)).filter((p) => p.startsWith('M13')), ['M13 says no tool does it, and the tool sends hold', 'M13 says no tool does it, and the tool sends rollForward']);
-  assert.deepEqual(toolProblems(noneAt(17)).filter((p) => p.startsWith('M17')), ['M17 says no tool does it, and the tool sends close', 'M17 says no tool does it, and the tool sends withdraw']);
+  assert.deepEqual(toolProblems(noneAt(17)).filter((p) => p.startsWith('M17')), ['M17 says no tool does it, and the tool sends close', 'M17 says no tool does it, and the tool sends expire', 'M17 says no tool does it, and the tool sends withdraw']);   // expire: keep's, 2026-12-28
   // and the claim verbs (node P52) are M10's to M14's: a read decrypts, the three calls are sent, the statement pinned
   for (const fn of ['flagBadDisclosure', 'release', 'dispute']) assert.equal(sendsIn(toolSrc('maker/claims.js'), fn), 1, fn);
   assert.deepEqual(toolProblems(noneAt(10)).filter((p) => p.startsWith('M10')), ['M10 says no tool does it, and the tool\'s source has /decryptDisclosure/']);

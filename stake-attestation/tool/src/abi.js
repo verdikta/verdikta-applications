@@ -18,6 +18,17 @@ export const AGGREGATOR_ABI = Object.freeze([
   'function getEvaluation(bytes32) view returns (uint256[] aggregated, string justifications, bool valid)',
   'function getRoundInfo(bytes32) view returns (uint8 phase, uint256 requestBlock, bytes32 sealedHash, uint256 closeBlock, uint256 received, uint256 baseFees, uint256 bonuses, uint256 rewards, uint256 deadline, uint256 windowEnd, uint256 commits, uint256 requestTime)',
   'function getJury(bytes32) view returns (uint8 K, uint8 M, uint8 N, uint8 P, uint40 timeout)',
+  // a round's steps anyone may send, and the caller's credit (keep.js)
+  'function closeCommits(bytes32)',
+  'function promote(bytes32)',
+  'function settle(bytes32)',
+  'function withdrawEth()',
+  'function ethOwed(address) view returns (uint256)',
+  'error NotDue()',
+  'error WrongPhase()',
+  'error TooEarly()',
+  'error NothingOwed()',
+  'error UnknownRequest()',
   'event RequesterRefunded(bytes32 indexed aggRequestId, address indexed requester, uint256 amount)',
   'event CommitPayment(bytes32 indexed aggRequestId, address indexed payee, uint256 amount)',
 ]);

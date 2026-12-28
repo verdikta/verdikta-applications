@@ -10,6 +10,7 @@ import { STAKE_DOCUMENTS_NOTE } from '@verdikta/stake-attestation-shared/stake-d
 import { DEFAULT_RPC_URL } from './context.js';
 import { fail, ToolError } from './errors.js';
 import { createHunter } from './hunter.js';
+import { KEEP_VERBS, KEEP_WITHOUT_CLAIM } from './keep.js';
 import { withoutProofText } from './forecast.js';
 import { createPinner } from './ipfs.js';
 import { createMaker } from './maker/index.js';
@@ -41,6 +42,7 @@ export const TAKES = Object.freeze({
   status: { flags: ['--wait'], values: ['--max-wait-ms'] },
   claim: { flags: ['--waive-appeal'], values: [] },
   appeal: { flags: ['--yes'], values: [] },
+  keep: { flags: [], values: [] },
   maker: { flags: ['--yes', '--wait', '--send-again'], values: ['--max-wait-ms', '--site', '--escrow-wei', '--expect-paid-until', '--amount-wei', '--nth', '--successor', '--claim', '--expect-head', '--statement', '--max-fee-wei'] },
 });
 
@@ -467,7 +469,7 @@ function claimTarget(positional) {
 
 async function dispatch(verb, args, io, env, write) {
   const { options, positional } = parseArgs(verb, args);
-  if (positional.length > (verb === 'maker' ? 2 : 1)) throw usageError('too many arguments');
+  if (positional.length > (verb === 'maker' || verb === 'keep' ? 2 : 1)) throw usageError('too many arguments');
   const out = (text) => write(io.stdout, `${text}\n`);
   const json = options['--json'] === true;
   const scrub = write.scrub;
@@ -597,6 +599,27 @@ async function dispatch(verb, args, io, env, write) {
         out(`Sent ${r.action === 'retrigger' ? 'the appeal\'s re-trigger' : 'the appeal'}: ${r.tx}`);
         out(`Paid ${eth(r.valueWei)} for the dispute panel's round. Claim ${r.claimId}: ${r.state}${r.disputeKind !== 'None' ? `, ${r.disputeKind} (${r.dispute})` : ''}.`);
         out(r.next);
+      }
+      return 0;
+    }
+    case 'keep': {
+      const [sub, target] = positional;
+      const verbs = Object.keys(KEEP_VERBS);
+      if (!Object.hasOwn(KEEP_VERBS, sub ?? '')) throw usageError(`keep needs a verb: ${verbs.slice(0, -1).join(', ')} or ${verbs.at(-1)}`);
+      const alone = KEEP_WITHOUT_CLAIM.includes(sub);
+      if (alone && target !== undefined) throw usageError(`keep ${sub} takes no claim`);
+      const o = alone ? {} : claimTarget([target]);
+      const hunter = createHunter({ ...shared, ...(await walletOptions()) });
+      const r = await hunter.keep(sub, o);
+      if (json) write(io.stdout, asJson(r));
+      else if (r.action === 'recover') for (const s of r.sent) out(`Sent recoverLeftoverEth for wallet ${s.wallet}: ${s.tx}`);
+      else {
+        out(`Sent ${KEEP_VERBS[r.action]}: ${r.tx}`);
+        if (r.action === 'expire') out(`Claim ${r.claimId}: ${r.state}${r.expiry ? ` (${r.expiry})` : ''}.`);
+        if (r.action === 'confirm') out(`Claim ${r.claimId}: ${r.state}, ${r.disputeKind} (${r.dispute}).`);
+        if (r.phase) out(`Claim ${r.claimId}: its round at the aggregator is now ${r.phase}.`);
+        if (r.rewardsWei !== undefined) out(`This wallet's credit at the aggregator is ${eth(r.rewardsWei)}: keep withdraw-rewards collects it.`);
+        if (r.action === 'withdraw-rewards') out(`Withdrew ${eth(r.amountWei)} from the aggregator.`);
       }
       return 0;
     }

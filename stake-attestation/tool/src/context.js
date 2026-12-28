@@ -201,9 +201,11 @@ export function makeContext(options = {}) {
     return ctx.provider.call({ from, to: ctx.contract, data, value, ...(gasLimit ? { gasLimit } : {}) });
   });
 
-  ctx.estimate = ({ data, value = 0n }) => ctx.rpc(async () => {
+  // `to`: the contract, or for the keep verbs' round steps its aggregator (the contract's verdikta(), keep.js).
+  // No other address is ever passed.
+  ctx.estimate = ({ data, value = 0n, to = ctx.contract }) => ctx.rpc(async () => {
     const from = await ctx.hunterAddress();
-    return ctx.provider.estimateGas({ from, to: ctx.contract, data, value });
+    return ctx.provider.estimateGas({ from, to, data, value });
   });
 
   /**
@@ -224,7 +226,7 @@ export function makeContext(options = {}) {
    * it read before that check, so no read comes between the check and the signature.
    * @throws {ToolError} GAS_LIMIT_ABOVE_MAXIMUM, FEE_ABOVE_CEILING: nothing is signed
    */
-  ctx.sign = async ({ data, value = 0n, gasLimit, nonce: given, fee: read }) => {
+  ctx.sign = async ({ data, value = 0n, gasLimit, nonce: given, fee: read, to = ctx.contract }) => {
     if (typeof gasLimit !== 'bigint' || gasLimit <= 0n) throw fail('INTERNAL', 'A transaction is signed with a gas limit.');
     if (gasLimit > MAX_GAS_LIMIT) throw fail('GAS_LIMIT_ABOVE_MAXIMUM', `The gas limit would be ${gasLimit}; the most this tool signs is ${MAX_GAS_LIMIT}.`);
     const from = await ctx.hunterAddress();
@@ -238,7 +240,7 @@ export function makeContext(options = {}) {
     ctx.feeNotice(`Network fee: at most ${formatEther(feeWei)} ETH for this transaction (gas limit ${gasLimit}, at most ${gwei(fee.maxFeePerGas)} per gas; the ceiling is ${gwei(ctx.feeCeiling())}, VERDIKTA_MAX_FEE_GWEI).${value > 0n ? ` With the ${formatEther(value)} ETH it sends, at most ${formatEther(feeWei + value)} ETH leaves the wallet.` : ''}`);
     let raw;
     try {
-      raw = await ctx.signer.signTransaction({ type: 2, chainId, nonce, to: ctx.contract, data, value, gasLimit, ...fee });
+      raw = await ctx.signer.signTransaction({ type: 2, chainId, nonce, to, data, value, gasLimit, ...fee });
     } catch {
       throw fail('INTERNAL', 'The transaction could not be signed.');
     }
@@ -305,9 +307,9 @@ export function makeContext(options = {}) {
   };
 
   /** For calls with nothing to lose on a crash (finalize, settle, withdraw): the chain's state is the resume. */
-  ctx.sendSimple = async ({ data, value = 0n, maxGasLimit = MAX_ESTIMATED_GAS_LIMIT }) => {
-    const estimate = await ctx.estimate({ data, value });
-    const rec = await ctx.sign({ data, value, gasLimit: ctx.gasLimitFor(estimate, maxGasLimit) });
+  ctx.sendSimple = async ({ data, value = 0n, maxGasLimit = MAX_ESTIMATED_GAS_LIMIT, to = ctx.contract }) => {
+    const estimate = await ctx.estimate({ data, value, to });
+    const rec = await ctx.sign({ data, value, to, gasLimit: ctx.gasLimitFor(estimate, maxGasLimit) });
     await ctx.broadcast(rec);
     const { receipt, gone } = await ctx.waitMined(rec);
     if (gone) throw fail('RPC_UNAVAILABLE', 'The transaction was replaced before it was mined.');

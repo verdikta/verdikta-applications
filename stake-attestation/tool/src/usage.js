@@ -18,6 +18,7 @@ export const COMMANDS = {
   status: 'Show a claim\'s state and its pending evaluation',
   claim: 'Finalize, settle and withdraw a claim\'s payout',
   appeal: 'Appeal an INVALID to the dispute panel, or re-trigger the appeal\'s round',
+  keep: 'Send a call anyone may send to move a claim on, as the site\'s keeper does',
   maker: 'A maker\'s verbs, on a listing folder: keygen, request, open, status, renew, top-up, hold, roll-forward, close, withdraw, read, flag, release, dispute, due',
 };
 
@@ -71,6 +72,16 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      address or another), its transaction and block, and what its Settled event paid and left owed
   appeal <claim-dir|claim-id> [--yes]
                      pays the live dispute fee for one round of the dispute panel; prints it, and sends only with --yes
+  keep <verb> [<claim-dir|claim-id>]
+                     one call, sent only when its dry run passes now; anyone may send each, and none of them
+                     moves funds by its caller. They are what the site's keeper sends, for when it does not:
+                       keep expire <claim-dir|claim-id>        expires a claim nobody can advance any more
+                       keep confirm <claim-dir|claim-id>       starts the dispute panel's confirmation, from the escrow
+                       keep recover <claim-dir|claim-id>       returns a finished round's unspent prepay to its funder
+                       keep close-commits <claim-dir|claim-id> closes the open round's commit phase at the aggregator
+                       keep promote <claim-dir|claim-id>       promotes the open round; the aggregator pays its caller
+                       keep settle-round <claim-dir|claim-id>  settles the open round at the aggregator, past its deadline
+                       keep withdraw-rewards                   collects this wallet's credit at the aggregator
   maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--max-wait-ms <n>] [--site <url>] [--escrow-wei <n>] [--expect-paid-until <s>] [--amount-wei <n>] [--nth <n>] [--successor <listing-dir>] [--claim <id>] [--expect-head <id>] [--statement <file>] [--max-fee-wei <n>]
                      a maker's verbs. Another verb's option is a usage error; of the options every command
                      takes (below), keygen reads only --json, since it needs no wallet, chain or site:

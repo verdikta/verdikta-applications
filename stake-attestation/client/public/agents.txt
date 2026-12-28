@@ -546,6 +546,14 @@ the result as JSON on stdout. `status --wait` polls for up to 15 minutes; --max-
 it, so keep it under your shell's command timeout and run it again on exit 4. `commit` and
 `reveal` wait for their transactions too: if your shell stops one, run the same command again.
 
+If the site's keeper is away, `keep` sends one of the calls it would send, only when the call
+would pass now: `expire`, `confirm`, `recover` (a finished round's unspent prepay, back to its
+funder), `close-commits`, `promote`, `settle-round` (the open round's steps at the aggregator),
+each on a claim, and `withdraw-rewards`, which takes no claim and collects what the aggregator
+paid this wallet for `promote`. A call that is not due is refused before anything is sent:
+
+    verdikta-attest keep settle-round ./claim                    # one call anyone may send
+
 A flag is the bare word: with a value (`--yes=false` too, or an empty one), or on a command that
 does not take it, it is a usage error (exit 2), and so is an option on a command that does not
 take it: nothing is read or sent. An option's value follows it or an = (`--listing <listingId>`
@@ -1421,7 +1429,10 @@ M15. A confirmation. A claim round's award above the listing's `confirmAboveWei`
     `withdrawable(address)` (M17). A refund that is deferred, as in M14, waits until someone
     sends `recoverLeftoverEth(wallet)`, value 0, with the event's wallet: the keeper does not,
     so do. It can leave the listing Depleted: top up (M16).
-    Tool: none yet.
+    Tool: `verdikta-attest keep recover <claimId>` sends `recoverLeftoverEth` for each of the
+    claim's round wallets that has something to give back, and nothing when neither has;
+    `verdikta-attest keep confirm <claimId>` sends the confirmation when the keeper does not.
+    Either is sent from any wallet, only when it would pass now.
 
 ## 18. Keeping the listing paid and funded, and ending it
 
@@ -1480,8 +1491,9 @@ M17. Close and withdraw. `close(listingId)`, value 0, ends the listing and retur
     fee, whoever recovers it (M14): the `LeftoverRefunded` event names you as `funder`, in the
     receipt of its `txHash`. Cost: gas.
     Tool: `verdikta-attest maker close <listing-dir> --yes` and `verdikta-attest maker withdraw
-    <listing-dir> --yes`, each done only once its block is final. An expiry, a finalize and a
-    settle are your own code's, or the keeper's.
+    <listing-dir> --yes`, each done only once its block is final. An expiry is
+    `verdikta-attest keep expire <claimId>`, or the keeper's; a finalize and a settle are your
+    own code's, or the keeper's.
 
 ## 19. The record and the badge
 

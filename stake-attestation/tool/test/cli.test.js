@@ -38,7 +38,8 @@ test('--help prints usage and the hunter commands, exit 0', async () => {
     assert.match(res.stdout, new RegExp(`^  ${name}\\s`, 'm'), name);
   }
   // node P18 adds appeal, the hunter's appeal of an INVALID (erratum E7); node P50 adds maker, one word for a maker's verbs
-  assert.deepEqual(Object.keys(COMMANDS), ['check', 'commit', 'reveal', 'status', 'claim', 'appeal', 'maker']);
+  // keep (2026-12-28) is the calls anyone may send, which only the site's keeper sent before
+  assert.deepEqual(Object.keys(COMMANDS), ['check', 'commit', 'reveal', 'status', 'claim', 'appeal', 'keep', 'maker']);
   assert.equal((await capture(['-h'])).code, 0);
 });
 
@@ -83,7 +84,7 @@ const VERBS = Object.keys(COMMANDS);
 const allOf = (kind) => [...new Set(Object.values(TAKES).flatMap((row) => row[kind]))];
 const takes = (verb, kind, name) => TAKES[verb][kind].includes(name) || TAKES['*'][kind].includes(name);
 /** A line of each command that is whole without the argument under test. */
-const WHOLE = { check: ['--listing', '7'], commit: ['--listing', '7', '--yes'], reveal: ['--yes'], status: ['--wait'], claim: [], appeal: ['--yes'], maker: ['--yes'] };
+const WHOLE = { check: ['--listing', '7'], commit: ['--listing', '7', '--yes'], reveal: ['--yes'], status: ['--wait'], claim: [], appeal: ['--yes'], keep: [], maker: ['--yes'] };
 const TYPED = 'TYPED-BY-MISTAKE-91c2';
 
 /** A server that counts what reaches it: the RPC, the gateway, the pin target and the runner of a run that must reach none. */
@@ -217,7 +218,7 @@ test('a flag written with = and a value, an empty one too, is a usage error (exi
     await world.refused('commit', ['--restart=false'], '--restart takes no value');
     for (const verb of VERBS) {
       const flags = [...TAKES[verb].flags, ...TAKES['*'].flags];
-      assert.ok(flags.length >= 2, verb);
+      assert.ok(flags.length >= (verb === 'keep' ? 1 : 2), verb);   // keep has no flag of its own
       for (const flag of flags) {
         for (const value of ['false', 'true', '0', 'no', '', TYPED]) await world.refused(verb, [`${flag}=${value}`], `${flag} takes no value`);
         // on a line that is whole without it, last and first, and beside the bare flag
@@ -374,7 +375,7 @@ test('every command line the help, the README and the agent guide show is one th
       let parsed;
       assert.doesNotThrow(() => { parsed = parseArgs(verb, args); }, at);
       // a hunter's command takes one claim folder or id; maker takes its verb and a listing folder
-      assert.ok(parsed.positional.length <= (verb === 'maker' ? 2 : 1), `${at}: one claim folder or id at most`);
+      assert.ok(parsed.positional.length <= (verb === 'maker' || verb === 'keep' ? 2 : 1), `${at}: one claim folder or id at most`);
       // each option on the line is read as itself, none as another's value
       const named = [...new Set(args.filter((a) => a.startsWith('-')).map((a) => a.split('=')[0]))];
       assert.deepEqual(Object.keys(parsed.options).sort(), named.sort(), at);

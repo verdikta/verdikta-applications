@@ -160,6 +160,8 @@ export function termsForNotice(listing, priceWei) {
     fixWindow: l.fixWindow,
     revealWindow: l.revealWindow,
     disputeWindow: l.disputeWindow,
+    // erratum E9: the confirmation size list() copied onto the listing; an award above it waits for the dispute panel
+    confirmAboveWei: l.confirmAboveWei,
     // the listing's jury (OracleParams.jury), sent with every round of it, claim round and dispute panel alike
     jury: juryOf(l.oracle),
     invited: l.allowlist.length > 0,

@@ -186,6 +186,8 @@ export function FundPage({ listingId }) {
           <li data-testid="listing-jury">{juryLine(l.oracle)}</li>
           <li data-testid="listing-band">{terms.band.empty ? STRINGS.chain.bandEmpty : fill(STRINGS.chain.band, { floor: formatWhole(terms.band.floor), points: terms.band.points })}</li>
           <li data-testid="listing-size">{terms.size.all ? STRINGS.chain.sizeAll : fill(STRINGS.chain.size, { size: formatEth(terms.size.wei) })}</li>
+          {/* said before a hunter commits: the dispute panel's second judgement replaces a first verdict, up or down */}
+          <li data-testid="listing-first-verdict">{STRINGS.chain.firstVerdict}</li>
         </ul>
       </section>
       {notice}

@@ -201,10 +201,13 @@ test('status: the appeal window, the round kind, a narrow INVALID with its bond,
     assert.equal(s.disputeKind, 'None');
     assert.match(s.next, /appeal/);
     assert.match(s.next, /bond comes back/);
+    // a first INVALID stands unless its hunter appeals, and the panel's outcome then replaces it
+    assert.match(s.next, /This first verdict stands unless you appeal: you may appeal it to the dispute panel until \d+ on the chain's clock, and the panel's outcome then replaces it and is final\./);
     const cli = await runCli(w, ['status', String(narrow.claimId)], { keyVia: 'none' });
     assert.equal(cli.code, 0, cli.stderr);
     assert.match(cli.stdout, /Appeal before/);
     assert.match(cli.stdout, /narrow INVALID/);
+    assert.match(cli.stdout, new RegExp(`^Claim ${narrow.claimId} on listing \\d+: Judged INVALID, a first verdict, not final$`, 'm'));
     await w.increase(s.times.appealDeadline - s.chainTime);
     await (await w.sa.settle(narrow.claimId)).wait();
     s = await w.hunter({ signer: undefined }).status({ claimId: narrow.claimId });
@@ -219,6 +222,7 @@ test('status: the appeal window, the round kind, a narrow INVALID with its bond,
     s = await w.hunter({ signer: undefined }).status({ claimId: deep.claimId });
     assert.equal(s.narrow, false);
     assert.equal(s.bond, 'forfeited');
+    assert.doesNotMatch(s.next, /not final/, 'a settled claim');
 
     const high = await judged(vectorOf('HIGH'));
     s = await w.hunter({ signer: undefined }).status({ claimId: high.claimId });
@@ -229,14 +233,22 @@ test('status: the appeal window, the round kind, a narrow INVALID with its bond,
     assert.equal(s.narrow, null);
     assert.equal(s.times.appealDeadline, 0n);
     assert.match(s.next, /confirm/);
+    // a first HIGH above the size, the moment it is judged: not final, what the panel's outcome can be, and until when
+    assert.match(s.next, /^Judged HIGH\. This first verdict is not final\. The award is above the listing's confirmation size, so the claim waits for a second judgement by the dispute panel before it pays: on the maker's dispute, if one comes before /);
+    assert.ok(s.next.includes(`or else in a confirmation round, which may start from then until ${deadline}`), s.next);
+    assert.match(s.next, /The panel's outcome replaces this one, up or down, and is final: the same class, a higher or a lower one \(each pays its own award, or none below the listing's lowest counted class\), DUPLICATE \(bond back, no award\) or INVALID \(the bond goes to the maker unless that INVALID is narrow, and you cannot appeal it\)\./);
+    assert.ok(s.next.endsWith(`If no round returns a verdict, this first verdict pays from ${deadline}.`), s.next);
     const cliHigh = await runCli(w, ['status', String(high.claimId)], { keyVia: 'none' });
     assert.match(cliHigh.stdout, /Confirmation/);
+    assert.match(cliHigh.stdout, new RegExp(`^Claim ${high.claimId} on listing \\d+: Judged HIGH, a first verdict, not final$`, 'm'));
     await w.increase(opensAt - (await w.chainNow()));
     await (await w.sa.confirm(high.claimId, { gasLimit: 12_000_000 })).wait();
     s = await w.hunter({ signer: undefined }).status({ claimId: high.claimId });
     assert.equal(s.state, 'Disputed');
     assert.equal(s.disputeKind, 'Confirmation');
     assert.match(s.next, /confirmation/);
+    // while the panel's round is open the first verdict is still the claim's outcome, and is not final
+    assert.match(s.next, / The first verdict, HIGH, is not final\. The panel's outcome replaces this one, up or down, and is final: /);
     const cliKind = await runCli(w, ['status', String(high.claimId)], { keyVia: 'none' });
     assert.match(cliKind.stdout, /Round kind: Confirmation/);
   } finally {

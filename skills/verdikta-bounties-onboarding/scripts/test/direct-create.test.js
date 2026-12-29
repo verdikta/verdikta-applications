@@ -310,3 +310,60 @@ test('the pin and the read-back over real HTTP: a stand-in IPFS node receives th
   assert.equal(cid, rawCid(bytes));
   assert.ok(stored.get(cid).equals(bytes));
 });
+
+// ---- class coverage, from the keeper ----
+
+function keeperWorld({ eligible = 8n, slots = 10n, listed = 10n, maxScan = 400n, fail = null } = {}) {
+  const asked = [];
+  const contract = (address, abi) => {
+    const text = abi.join(' ');
+    if (text.includes('keeper()')) return { keeper: async () => { if (fail === 'keeper') throw new Error('no keeper'); return '0x' + '77'.repeat(20); } };
+    return {
+      eligibleCount: async (cls, fee) => { asked.push([cls, fee]); if (fail === 'eligibleCount') throw Object.assign(new Error('long'), { shortMessage: 'execution reverted' }); return eligible; },
+      classStats: async () => { if (fail === 'classStats') throw new Error('x'); return { slots, listed, ghosts: 0n }; },
+      maxScan: async () => maxScan,
+    };
+  };
+  return { contract, asked };
+}
+
+test('class coverage is the keeper\'s own count: none eligible is a refusal, fewer than the jury a warning, an unreadable keeper is said and passed', async () => {
+  const { classCoverage } = await import('../_direct.js');
+  const ask = (world, K = 6) => classCoverage({ provider: {}, aggregatorAddress: '0x' + '66'.repeat(20), classId: 128, maxOracleFee: 100n, K, contract: world.contract });
+  const fine = keeperWorld();
+  assert.deepEqual(await ask(fine), { checked: true, eligible: 8, slots: 10, listed: 10, maxScan: 400, refusal: null, warnings: [] });
+  assert.deepEqual(fine.asked, [[128n, 100n]], 'asked for the class at the bounty\'s fee ceiling');
+  const none = await ask(keeperWorld({ eligible: 0n }));
+  assert.match(none.refusal, /No arbiter registered for class 128 is selectable and priced at or below this bounty's fee ceiling \(100 wei\)\. Every draw would fail/);
+  const few = await ask(keeperWorld({ eligible: 3n }));
+  assert.equal(few.refusal, null);
+  assert.match(few.warnings[0], /Only 3 arbiter\(s\) in class 128 .* this jury draws 6: the draw repeats arbiters/);
+  const long = await ask(keeperWorld({ slots: 900n, maxScan: 400n }));
+  assert.match(long.warnings[0], /list has 900 slots and a draw visits at most 400 of them/);
+  for (const fail of ['keeper', 'eligibleCount']) {
+    const unread = await ask(keeperWorld({ fail }));
+    assert.deepEqual([unread.checked, unread.refusal, unread.eligible], [false, null, null]);
+    assert.match(unread.warnings[0], /Could not check that an arbiter can serve class 128 at this fee/);
+  }
+  // the list's health is extra: the count stands without it
+  assert.deepEqual(await ask(keeperWorld({ fail: 'classStats' })), { checked: true, eligible: 8, slots: null, listed: null, maxScan: null, refusal: null, warnings: [] });
+});
+
+test('direct creation refuses a class no arbiter can serve, before any review, state file or pin; with arbiters it goes on', async (t) => {
+  const withKeeper = (f, world) => {
+    const inner = f.env.contract;
+    f.env.contract = (address, abi, provider) => (Array.isArray(abi) && abi.some((x) => /keeper\(\)|eligibleCount/.test(x)) ? world.contract(address, abi) : inner(address, abi, provider));
+  };
+  const empty = await fixture(t);
+  withKeeper(empty, keeperWorld({ eligible: 0n }));
+  await assert.rejects(runCreate(empty.lib, empty.env), /No arbiter registered for class 128 is selectable/);
+  assert.deepEqual(empty.sent, []); assert.deepEqual(empty.reviews, []); assert.deepEqual(empty.ipfs.counts(), { pins: 0, reads: 0 });
+  await assert.rejects(empty.state(), /ENOENT/);
+  const served = await fixture(t);
+  const world = keeperWorld();
+  withKeeper(served, world);
+  await runCreate(served.lib, served.env);
+  assert.deepEqual(served.sent, ['createBounty']);
+  assert.equal(world.asked.length, 1);
+  assert.equal(world.asked[0][1], served.created().oracle.maxOracleFee, 'the count is asked at the fee ceiling the bounty stores');
+});

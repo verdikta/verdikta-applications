@@ -177,3 +177,17 @@ test('a direct dry run with a given work CID pins nothing and signs nothing', as
   await runSubmit(f.lib, f.env);
   assert.deepEqual(f.sent, []); assert.equal(f.ipfs.pins(), 0); assert.equal(f.apiCalls(), 0);
 });
+
+test('a bounty for preflight, from the escrow and IPFS alone: the job fields, and a package that cannot be read is said', async () => {
+  const { directJob } = await import('../_direct.js');
+  const pkg = evaluationPackage('Write a short note.');
+  const ipfs = memoryIpfs([pkg.bytes]);
+  const escrow = { getBounty: async (id) => { assert.equal(id, 7n); return { evaluationCid: pkg.cid, requestedClass: 128n, threshold: 85n, submissionDeadline: 1_900_000_000n }; } };
+  const good = await directJob({ escrow, jobId: '7', gateway: ipfs.gateway, fetch: ipfs.fetch });
+  assert.deepEqual(good, { job: { jobId: '7', status: 'OPEN', onChain: true, evaluationCid: pkg.cid, classId: 128, threshold: 85, submissionCloseTime: 1_900_000_000, title: 'Note - Evaluation for Payment Release', description: 'Write a short note.' }, packageProblem: null });   // the title as the package's manifest names it
+  ipfs.files.clear();
+  const gone = await directJob({ escrow, jobId: '7', gateway: ipfs.gateway, fetch: ipfs.fetch });
+  assert.match(gone.packageProblem, /The gateway answered HTTP 404/);
+  assert.equal(gone.job.evaluationCid, pkg.cid);
+  await assert.rejects(directJob({ escrow: { getBounty: async () => { throw new Error('bad bountyId'); } }, jobId: '9', gateway: ipfs.gateway, fetch: ipfs.fetch }), /bad bountyId/);
+});

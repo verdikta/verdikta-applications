@@ -15,6 +15,10 @@
 //   6. Bot has sufficient ETH for gas
 //   7. Bot has sufficient ETH for the live startValue (oracle prepay + hunter bond)
 //
+// With VERDIKTA_DIRECT=1 (the website unreachable) it makes no call to the site: the bounty is read from the escrow,
+// its evaluation package from IPFS (VERDIKTA_IPFS_GATEWAY), and two checks are added from the chain: the jury can run
+// under the aggregator's limits, and an arbiter can serve the class at the bounty's fee.
+//
 // Prints a clear GO / NO-GO verdict.
 
 import { untrustedLine } from './_untrusted.js';
@@ -22,6 +26,8 @@ import { hunterTerms } from './_hunter-terms.js';
 import './_env.js';
 import { ethers } from 'ethers';
 import { getNetwork, providerFor, loadWallet, escrowContract, preflightDeployment, arg, hasFlag, loadApiKey, reviewedApiOrigin } from './_lib.js';
+import { directJob, classCoverage } from './_direct.js';
+import { gatewayFromEnv } from './_pin.js';
 
 const jobId = arg('jobId');
 const minBufferMin = Number(arg('minBuffer', '30')); // minutes before deadline
@@ -34,6 +40,7 @@ if (!jobId) {
 
 // ---- Setup ----
 
+const direct = process.env.VERDIKTA_DIRECT === '1';
 const network = getNetwork();
 const baseUrl = reviewedApiOrigin(network, process.env.VERDIKTA_BOUNTIES_BASE_URL);
 
@@ -42,18 +49,18 @@ const wallet = await loadWallet();
 const signer = wallet.connect(provider);
 const botAddress = signer.address;
 
-const apiKey = await loadApiKey();
-if (!apiKey) {
+const apiKey = direct ? null : await loadApiKey();
+if (!direct && !apiKey) {
   console.error('Missing API key. Run onboard.js first.');
   process.exit(1);
 }
 
-const headers = { 'X-Bot-API-Key': apiKey };
+const headers = direct ? {} : { 'X-Bot-API-Key': apiKey };
 
 console.log(`\nPre-flight check for bounty #${jobId}`);
 console.log(`Network:  ${network}`);
 console.log(`Bot:      ${botAddress}`);
-console.log(`API:      ${baseUrl}`);
+console.log(direct ? 'API:      none (direct mode: the escrow and IPFS only)' : `API:      ${baseUrl}`);
 console.log(`Buffer:   ${minBufferMin} min before deadline\n`);
 
 // ---- Run checks ----
@@ -68,7 +75,18 @@ function check(name, pass, detail) {
 
 // 1. API job exists and is OPEN
 let job = null;
-try {
+if (direct) {
+  // the escrow is checked first (address and code hash), then the bounty and its package are read without the site
+  try {
+    await preflightDeployment(network, provider, baseUrl);
+    const read = await directJob({ escrow: escrowContract(network, provider), jobId, gateway: gatewayFromEnv() });
+    job = read.job;
+    check('Bounty on the escrow', true, `class ${job.classId}, threshold ${job.threshold}`);
+    check('Evaluation package', !read.packageProblem, read.packageProblem ? untrustedLine(read.packageProblem, 300) : 'read from IPFS: a query and jury models');
+  } catch (err) {
+    check('Bounty on the escrow', false, untrustedLine(err.shortMessage ?? err.message, 200));
+  }
+} else try {
   const res = await fetch(`${baseUrl}/api/jobs/${jobId}`, { headers, redirect: 'error' });
   if (!res.ok) {
     check('API job exists', false, `HTTP ${res.status}`);
@@ -83,7 +101,7 @@ try {
 }
 
 // 2. Evaluation package valid
-if (job) {
+if (job && !direct) {
   try {
     const res = await fetch(`${baseUrl}/api/jobs/${jobId}/validate`, { headers, redirect: 'error' });
     if (res.ok) {
@@ -164,6 +182,16 @@ if (onChainBountyId != null) {
     // isAcceptingSubmissions
     const accepting = await readContract.isAcceptingSubmissions(BigInt(onChainBountyId));
     check('Accepting submissions', accepting, accepting ? 'yes' : 'no (closed or deadline passed)');
+
+    if (direct) {
+      // what the site answers from its own reads: the jury against the aggregator's live limits, and the class's arbiters
+      const juryProblem = await readContract.juryProblem(BigInt(onChainBountyId));
+      check('Jury can run', !juryProblem, juryProblem ? `every start would revert (${untrustedLine(juryProblem, 120)})` : 'within the aggregator\'s limits');
+      const [aggregatorAddress, oracle] = await Promise.all([readContract.aggregator(), readContract.effectiveOracleParams(BigInt(onChainBountyId))]);
+      const coverage = await classCoverage({ provider, aggregatorAddress, classId: chainClass, maxOracleFee: oracle.maxOracleFee ?? oracle[0], K: onChain.juryK, contract: (address, abi, p) => new ethers.Contract(address, abi, p) });
+      check('Arbiters for the class', !coverage.refusal, coverage.refusal ?? (coverage.checked ? `${coverage.eligible} eligible at this bounty's fee` : 'not checked'));
+      for (const warning of coverage.warnings) console.log(`      Warning: ${warning}`);
+    }
 
   } catch (err) {
     check('On-chain verification', false, err.message);

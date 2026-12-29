@@ -9,7 +9,7 @@ import { Contract, formatEther } from 'ethers';
 import { creationTerms, bindCreation, verifyTransaction, iface, abi, verifyCreatedBounty, verifySignedTransaction, reviewedApiOrigin, escrowAddress, decisionBody } from './_transaction-guards.js';
 import { validateRubric } from './rubric.cjs';
 import { applyWorkOrder } from './_work-order.js';
-import { supportedModels, directCreation, evaluationFiles } from './_direct.js';
+import { supportedModels, directCreation, evaluationFiles, classCoverage } from './_direct.js';
 import { pinConfigFromEnv, createPinner } from './_pin.js';
 
 // beforeBroadcast (optional): awaited right before any createBounty is signed or a saved signed transaction is
@@ -144,7 +144,11 @@ export async function runCreate(lib, { contract = (address, abi, provider) => ne
     } else if (direct) {
       const known = supportedModels(config.classId, classLibrary === undefined ? {} : { library: classLibrary });
       for (const note of known.notes) console.log(note);
-      console.log(`Not checked in direct mode: that an arbiter can serve class ${config.classId} at this fee (the website refuses a class with no eligible arbiter). On a class no arbiter serves, no submission can be judged.`);
+      // the site's coverage check, from the keeper itself: no eligible arbiter is a refusal, as the site's is
+      const coverage = await classCoverage({ provider, aggregatorAddress, classId: config.classId, maxOracleFee: terms.params.oracle.maxOracleFee, K: jury.K, contract });
+      if (coverage.refusal) throw new Error(coverage.refusal);
+      for (const warning of coverage.warnings) console.log(`Warning: ${warning}`);
+      if (coverage.checked) console.log(`Class ${config.classId}: ${coverage.eligible} arbiter(s) eligible at this fee, read from the keeper.${terms.decision.withBeacons ? ' Not checked: the beacon quorum of a beacon bounty.' : ''}`);
       const juryNodes = validateAndNormalizeJuryNodes({ classId: config.classId, juryNodes: config.juryNodes, supported: known.supported })
         .map((node, i) => ({ ...node, provider: String(config.juryNodes[i].provider).trim() }));
       if (config.iterations != null && (!Number.isInteger(config.iterations) || config.iterations < 1 || config.iterations > 10)) throw new Error('iterations must be an integer from 1 to 10');

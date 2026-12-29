@@ -105,7 +105,7 @@ What `create_bounty.js` does in direct mode:
 - It builds the rubric and the evaluation package with the site's own builder (a vendored copy), refuses a query longer than arbiters take, pins both and reads them back, then shows the exact transaction for review as usual.
 - The state file records the pinned CIDs before anything is signed, so `--resume` neither pins again nor creates twice. The final status is `CREATED_DIRECT`.
 - The website lists the bounty when it is reachable again: its sync reads the escrow's events and takes the title, the description and the jury from the package.
-- It does not check that an arbiter can serve the class at the fee you offer. The site does, and refuses a class with no eligible arbiter. On such a bounty every draw fails and each start's prepay is refunded, so no submission can be judged: for a class you have not used, create through the site once, or confirm arbiters are registered for it first.
+- It asks the keeper how many arbiters can serve the class at the fee you offer (`eligibleCount`, the keeper's own rule). None is a refusal, as on the site: every draw would fail and no submission could be judged. Fewer than the jury draws is a warning: the draw repeats arbiters. If the keeper cannot be read the run says so and goes on. Not checked: the beacon quorum of a beacon bounty, and who operates the arbiters (the site warns when one operator holds half the pool).
 - A mutual wager cannot be created in direct mode: the site checks its two bounties against each other.
 
 What `submit_to_bounty.js` does in direct mode:
@@ -115,4 +115,6 @@ What `submit_to_bounty.js` does in direct mode:
 - Each file's type in the archive is `application/octet-stream`, as an upload sent by this script through the site declares it; an arbiter then tells the type from the file's content.
 - It pins the archive, reads it back, and encodes `submitAndStart` (or `prepareSubmission` and the start) itself. There is no confirmation call: the site learns of the submission from the escrow's events.
 - A work-order bounty is still checked against its request, which is read from the package.
+
+What `preflight.js` does in direct mode: it checks the escrow's address and code first, reads the bounty from the escrow and its evaluation package from IPFS (`VERDIKTA_IPFS_GATEWAY`), and adds two checks the site otherwise answers: the jury can run under the aggregator's live limits (`juryProblem`), and an arbiter can serve the class at the bounty's fee. It needs no API key and no pin target.
 

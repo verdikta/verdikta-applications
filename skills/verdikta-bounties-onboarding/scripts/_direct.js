@@ -189,3 +189,60 @@ export async function submissionArchive({ files, narrative = null, read = readFi
   if (archive.length > MAX_ARCHIVE_BYTES) throw new Error(`The submission archive is ${archive.length} bytes; the most is ${MAX_ARCHIVE_BYTES}, which an arbiter downloads. Nothing was pinned.`);
   return archive;
 }
+
+// ---- Direct mode's class coverage: what the site's checkClassCoverage answers from its registry walk ----
+
+const KEEPER_VIEWS = ['function eligibleCount(uint64 cls, uint256 maxFee) view returns (uint256)', 'function classStats(uint64 cls) view returns (uint256 slots, uint256 listed, uint256 ghosts)', 'function maxScan() view returns (uint16)'];
+
+/**
+ * Whether any arbiter can serve a class at a fee ceiling, from the keeper itself: eligibleCount(cls, maxFee) is the
+ * keeper's own rule in one call (registered, selectable, not frozen or blocked, posting a fee at or below the
+ * ceiling). `refusal` is set only when none is eligible, as the site refuses: every draw would then fail. Fewer than
+ * the jury's K is a warning (the keeper repeats arbiters), and so is a class list longer than one selection walk.
+ * A keeper that cannot be read gives checked: false and a warning, and the caller goes on, as the site does. Not
+ * checked here: the beacon quorum of a beacon bounty.
+ * @param {{ provider: object, aggregatorAddress: string, classId: number|bigint, maxOracleFee: bigint, K: number|bigint, contract: Function }} o
+ * @returns {Promise<{ checked: boolean, eligible: number|null, slots: number|null, listed: number|null, maxScan: number|null, refusal: string|null, warnings: string[] }>}
+ */
+export async function classCoverage({ provider, aggregatorAddress, classId, maxOracleFee, K, contract }) {
+  const cls = BigInt(classId), need = Number(K);
+  const out = { checked: false, eligible: null, slots: null, listed: null, maxScan: null, refusal: null, warnings: [] };
+  let keeper;
+  try {
+    const keeperAddress = await contract(aggregatorAddress, ['function keeper() view returns (address)'], provider).keeper();
+    keeper = contract(keeperAddress, KEEPER_VIEWS, provider);
+    out.eligible = Number(await keeper.eligibleCount(cls, BigInt(maxOracleFee)));
+    out.checked = true;
+  } catch (error) {
+    out.warnings.push(`Could not check that an arbiter can serve class ${cls} at this fee (${String(error.shortMessage ?? error.message).slice(0, 120)}). On a class no arbiter serves, no submission can be judged.`);
+    return out;
+  }
+  if (out.eligible === 0) {
+    out.refusal = `No arbiter registered for class ${cls} is selectable and priced at or below this bounty's fee ceiling (${maxOracleFee} wei). Every draw would fail, so no submission could be judged. Raise oracle.maxOracleFee, choose another class, or wait for arbiters to join.`;
+    return out;
+  }
+  if (out.eligible < need) out.warnings.push(`Only ${out.eligible} arbiter(s) in class ${cls} are selectable and priced at or below the fee ceiling, but this jury draws ${need}: the draw repeats arbiters, so fewer independent jurors score each submission.`);
+  // the list's health is extra: its failure leaves the count standing
+  try {
+    const [stats, maxScan] = await Promise.all([keeper.classStats(cls), keeper.maxScan()]);
+    out.slots = Number(stats.slots ?? stats[0]); out.listed = Number(stats.listed ?? stats[1]); out.maxScan = Number(maxScan);
+    if (out.slots > out.maxScan) out.warnings.push(`Class ${cls}'s list has ${out.slots} slots and a draw visits at most ${out.maxScan} of them: it finds only part of the class's eligible arbiters, and a jury larger than what it finds repeats arbiters.`);
+  } catch { /* unknown */ }
+  return out;
+}
+
+/**
+ * A bounty as preflight.js needs it, from the escrow and IPFS alone: the job fields the site's API would give, and
+ * the evaluation package's problem if it cannot be evaluated against (null when it can).
+ * @returns {Promise<{ job: object, packageProblem: string|null }>}
+ */
+export async function directJob({ escrow, jobId, gateway, fetch: fetchImpl = globalThis.fetch }) {
+  const b = await escrow.getBounty(BigInt(jobId));
+  const job = { jobId: String(jobId), status: 'OPEN', onChain: true, evaluationCid: b.evaluationCid, classId: Number(b.requestedClass), threshold: Number(b.threshold), submissionCloseTime: Number(b.submissionDeadline) };
+  let packageProblem = null;
+  try {
+    const pkg = await readEvaluationPackage({ cid: b.evaluationCid, gateway, fetch: fetchImpl });
+    job.title = pkg.title; job.description = pkg.description;
+  } catch (error) { packageProblem = error.message; }
+  return { job, packageProblem };
+}

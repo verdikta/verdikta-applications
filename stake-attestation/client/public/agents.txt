@@ -1026,7 +1026,10 @@ the tool does for a dispute (1.75 million for a reveal and an appeal). `drawJury
 grows with the jury, measured at about 1.8 million gas for 6 seats, 2.8 million for 12 and up
 to 10.7 million for 50: estimate it and add a quarter. The tool signs nothing above 15 million
 gas. Only the gas used is paid, so a limit that is too high costs nothing; one that is too low
-loses the call's fee and, for a draw that then comes too late, the round's prepay.
+loses the call's fee and, for a draw that then comes too late, the round's prepay. The contract
+answers the same figures itself: `gasFor(selector)`, with the call's four-byte selector, gives
+its `floor`, `headroom` and `cap`. Send the estimate and a quarter more plus the headroom, at
+least the floor, and send nothing that would need more than the cap.
 
 ## 12. The maker's sign-in
 

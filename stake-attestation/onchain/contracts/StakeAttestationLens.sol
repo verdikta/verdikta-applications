@@ -73,6 +73,23 @@ contract StakeAttestationLens {
         assembly ("memory-safe") { excluded := sload(slot) }
     }
 
+    /// @notice The gas limit to send one of the contract's calls with, for a caller that sizes it
+    ///         without the website or the tool: max(floor, estimate + estimate / 4 + headroom),
+    ///         where `estimate` is the node's eth_estimateGas for the call, and never above `cap`
+    ///         (a call that needs more is not sent). `selector` is the function's four bytes. A
+    ///         call that starts a round gets a floor, the contract's SUBMISSION_GAS_NEEDED and its
+    ///         own work; drawJury, whose gas grows with the jury, gets the larger cap. The figures
+    ///         are the tool's own.
+    function gasFor(bytes4 selector) external pure returns (uint256 floor, uint256 headroom, uint256 cap) {
+        (headroom, cap) = (ClaimRules.ESTIMATE_HEADROOM, ClaimRules.ROUND_GAS_CAP);
+        if (
+            selector == StakeAttestation.reveal.selector || selector == StakeAttestation.retrigger.selector
+                || selector == StakeAttestation.appeal.selector || selector == StakeAttestation.confirm.selector
+        ) floor = ClaimRules.SUBMISSION_GAS_NEEDED + ClaimRules.START_OWN_GAS;
+        else if (selector == StakeAttestation.dispute.selector) floor = ClaimRules.SUBMISSION_GAS_NEEDED + ClaimRules.DISPUTE_OWN_GAS;
+        else if (selector != StakeAttestation.drawJury.selector) cap = ClaimRules.LIGHT_GAS_CAP;
+    }
+
     /// @notice How long after setVerdikta a new aggregator starts taking new listings.
     uint256 public constant VERDIKTA_DELAY = ClaimRules.VERDIKTA_DELAY;
 

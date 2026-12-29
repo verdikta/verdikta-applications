@@ -520,7 +520,9 @@ describe("StakeAttestation: the maker's hold (P39)", function () {
       "function nextVerdikta() view returns (address)",
       "function nextVerdiktaFrom() view returns (uint256)",
       "function aggregatorOf(uint256 listingId) view returns (address)",
-      "function VERDIKTA_DELAY() view returns (uint256)"];
+      "function VERDIKTA_DELAY() view returns (uint256)",
+      // the gas to send a call with, for a caller without the site or the tool (dispatcher TODO item 15)
+      "function gasFor(bytes4 selector) pure returns (uint256 floor, uint256 headroom, uint256 cap)"];
 
     it("additive: every fragment the merged ABI had before the hold is unchanged, and the additions are hold, heldAt and Held", function () {
       const lines = mergedAbi(hre.artifacts).map((x) => ethers.Fragment.from(x).format("full"));

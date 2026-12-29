@@ -55,28 +55,14 @@ contract StakeAttestationClaimHarness is StakeAttestation {
         uint256 listingFeeWei_
     ) StakeAttestation(verdikta_, initialOwner, feeRecipient_, listingFeeWei_) {}
 
-    function harnessSetState(uint256 listingId, ListingState s) external {
-        _mustListing(listingId).state = s;
-    }
-
-    /// @dev Takes `amount` out of the listing's escrow figure (the ETH stays in the contract), so
-    ///      a test can put a listing below its top award. The listing harness's
-    ///      harnessPayFromEscrow also credits a pull balance; this one does not, for the size limit.
-    function harnessCutEscrow(uint256 listingId, uint256 amount) external {
-        unchecked { _mustListing(listingId).escrowWei -= amount; }
-    }
-
     /// @dev Stand-in for settle: the claim is Settled and leaves the commit-order queue through
-    ///      the same ClaimLogic.resolve hook settle uses. Moves no funds.
-    function harnessResolve(uint256 claimId) external {
+    ///      the same ClaimLogic.resolve hook settle uses. With `valid`, it is also recorded as a
+    ///      valid finding, which later requests carry (§13.3). Moves no funds.
+    function harnessResolve(uint256 claimId, bool valid) external {
         Claim storage c = _mustClaim(claimId);
         // No guard against resolving twice: the harness sits at the size limit, and no test does it.
         c.state = ClaimState.Settled;
         ClaimLogic.resolve(_claims, c, _listings[c.listingId]);
-    }
-
-    /// @dev Stand-in for settle recording a valid finding, which later requests carry (§13.3).
-    function harnessAddValidFinding(uint256 listingId, uint256 claimId) external {
-        _validFindings[listingId].push(claimId);
+        if (valid) _validFindings[c.listingId].push(claimId);
     }
 }

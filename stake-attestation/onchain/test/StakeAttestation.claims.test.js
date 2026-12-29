@@ -116,6 +116,15 @@ async function deploy() {
   return { owner, maker, other, feeRecipient, hunters, hunter: hunters[0], aggregator, sa, harness };
 }
 
+// The claim harness holds one setter (harnessResolve): beside the contract it wraps it sits at the
+// initcode limit (EIP-3860). A test that puts a LISTING in a state uses the listing tests' harness,
+// which has those setters; nothing in such a test needs harnessResolve.
+async function deployListingHarness() {
+  const d = await deploy();
+  const deployed = await (await linkedFactory("StakeAttestationHarness")).deploy(d.aggregator.target, d.owner.address, d.feeRecipient.address, LISTING_FEE);
+  return { ...d, harness: new ethers.Contract(deployed.target, mergedAbi("StakeAttestationHarness"), d.owner) };
+}
+
 function eventsOf(contract, receipt, name) {
   const address = contract.target.toLowerCase();
   return receipt.logs
@@ -213,7 +222,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
     });
 
     it("requires acceptsCommits(): Listed, lapsed, below the top award, Depleted, Rolled or Closed refuse", async function () {
-      const { harness, maker, hunter } = await loadFixture(deploy);
+      const { harness, maker, hunter } = await loadFixture(deployListingHarness);
       const listed = await listAs(harness, maker);
       await expect(harness.connect(hunter).commit(listed, ARCHIVE, CT, { value: BOND + FEE }))
         .to.be.revertedWith("not accepting commits");
@@ -225,7 +234,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
           .to.be.revertedWith("not accepting commits");
       }
       await harness.harnessSetState(id, ListingState.Open);
-      await harness.harnessCutEscrow(id, 1n); // Open, escrow one wei below the top award
+      await harness.harnessPayFromEscrow(id, maker.address, 1n); // Open, escrow one wei below the top award
       await expect(harness.connect(hunter).commit(id, ARCHIVE, CT, { value: BOND + FEE }))
         .to.be.revertedWith("not accepting commits");
       await harness.connect(maker).fund(id, 0n, { value: 1n });
@@ -610,7 +619,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
     });
 
     it("maker-only, to a listed and funded successor of the same maker, from an Open or Depleted listing, once", async function () {
-      const { harness, maker, owner, other } = await loadFixture(deploy);
+      const { harness, maker, owner, other } = await loadFixture(deployListingHarness);
       const id = await openListing(harness, maker);
       const listedOnly = await listAs(harness, maker, params({ artifact: atCommit(COMMIT_FIXED) }));
       const othersListing = await openListing(harness, other, params({ artifact: atCommit(COMMIT_FIXED) }));
@@ -899,14 +908,13 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
       for (let i = 1; i <= 10; i++) {
         const { claimId } = await claimAs(harness, hunter, id);
         await revealAs(harness, hunter, claimId, { bcid: priorCid(i) });
-        await harness.harnessResolve(claimId); // P2c: settled
-        await harness.harnessAddValidFinding(id, claimId); // P2c: valid
+        await harness.harnessResolve(claimId, true); // P2c: settled and valid
         priors.push(priorCid(i));
         if (i === 3) {
           const probe = await claimAs(harness, hunter, id);
           const { requestId } = await revealAs(harness, hunter, probe.claimId);
           expect([...(await aggregator.getRequestCids(requestId))]).to.deep.equal([LISTING_CID, BCID, ...priors]);
-          await harness.harnessResolve(probe.claimId); // settled, not valid
+          await harness.harnessResolve(probe.claimId, false); // settled, not valid
         }
       }
       const { claimId } = await claimAs(harness, hunter, id);
@@ -1026,7 +1034,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
       await revealAs(harness, hunters[0], a.claimId); // Revealed is not resolved
       await expect(revealTx(harness, hunters[1], b.claimId)).to.be.revertedWith("earlier claim unresolved");
       expect((await harness.claimTimes(b.claimId)).revealDeadline).to.equal(0n); // its clock has not started
-      await harness.harnessResolve(a.claimId); // P2c: settled
+      await harness.harnessResolve(a.claimId, false); // P2c: settled
       await expect(revealTx(harness, hunters[1], b.claimId)).to.emit(harness, "Revealed");
     });
 
@@ -1057,7 +1065,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
       // a resolves before b is revealable: b's clock starts at its revealableAt.
       await time.increaseTo(a.disclosedAt + FIX);
       await revealAs(harness, hunters[0], a.claimId);
-      await harness.harnessResolve(a.claimId);
+      await harness.harnessResolve(a.claimId, false);
       let t = await harness.claimTimes(b.claimId);
       expect(t.revealableAt).to.equal(b.disclosedAt + FIX);
       expect(t.revealDeadline).to.equal(b.disclosedAt + FIX + REVEAL);
@@ -1068,7 +1076,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
       await time.increaseTo(b.disclosedAt + FIX);
       await revealAs(harness, hunters[1], b.claimId);
       await time.increaseTo(c.disclosedAt + FIX + REVEAL + DAY); // c's own window would be over
-      const rc = await (await harness.harnessResolve(b.claimId)).wait();
+      const rc = await (await harness.harnessResolve(b.claimId, false)).wait();
       const resolvedAt = await blockTime(rc);
       t = await harness.claimTimes(c.claimId);
       expect(t.revealDeadline).to.equal(resolvedAt + REVEAL);
@@ -1085,7 +1093,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
       await revealAs(harness, hunters[0], a.claimId); // a is being judged
       await time.increaseTo(b.disclosedAt + FIX + REVEAL + 30n * DAY);
       await expect(harness.expire(b.claimId)).to.be.revertedWith("earlier claim unresolved");
-      const rc = await (await harness.harnessResolve(a.claimId)).wait();
+      const rc = await (await harness.harnessResolve(a.claimId, false)).wait();
       const resolvedAt = await blockTime(rc);
       await time.setNextBlockTimestamp(resolvedAt + REVEAL - 1n);
       await expect(harness.expire(b.claimId)).to.be.revertedWith("reveal window open");
@@ -1121,7 +1129,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
           await expect(harness.expire(claims[3].claimId)).to.be.revertedWith("earlier claim unresolved");
           await time.setNextBlockTimestamp(turn + HOUR + DISPUTE + HOUR + 1n);
         }
-        turn = await blockTime(await (await harness.harnessResolve(claimId)).wait());
+        turn = await blockTime(await (await harness.harnessResolve(claimId, false)).wait());
       }
       expect(turn).to.be.greaterThan(rolledAt + REVEAL);
       expect((await harness.getClaim(claims[3].claimId)).state).to.equal(ClaimState.Revealed);

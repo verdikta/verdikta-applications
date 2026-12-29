@@ -126,6 +126,19 @@ library ClaimRules {
         return keccak256(abi.encode(keccak256("verdikta.stakeAttestation.claimRetriggered"), claimId));
     }
 
+    // ---- Gas guidance (the lens's gasFor): what a caller without the website sends a call with ----
+    /// @notice The most gas a call that starts a round, or draws its jury, is sent with (the
+    ///         chain's per-transaction cap is 2^24, EIP-7825), and the most for every other call.
+    uint256 internal constant ROUND_GAS_CAP = 15_000_000;
+    uint256 internal constant LIGHT_GAS_CAP = 3_000_000;
+    /// @notice What a call that starts a round needs on top of SUBMISSION_GAS_NEEDED for its own
+    ///         work (reveal, retrigger, appeal, confirm), and the maker's dispute, which also
+    ///         records its statement.
+    uint256 internal constant START_OWN_GAS = 1_750_000;
+    uint256 internal constant DISPUTE_OWN_GAS = 2_000_000;
+    /// @notice What is added to an estimate and its quarter.
+    uint256 internal constant ESTIMATE_HEADROOM = 10_000;
+
     /// @notice How long after setVerdikta a new aggregator starts taking new listings: time for
     ///         makers and hunters to see the change before a listing can be made on it.
     uint256 internal constant VERDIKTA_DELAY = 2 days;

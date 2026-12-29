@@ -288,4 +288,36 @@ describe("StakeAttestation: the owner-set aggregator", function () {
     await time.increase(DELAY);
     expect((await sa.getListing(id)).toObject(true)).to.deep.equal(before.toObject(true));
   });
+
+  // The gas guidance beside it (dispatcher TODO item 15): what a caller without the site or the tool
+  // sends a call with. The figures are the tool's own (tool/test/gasFor.test.js holds it to them).
+  describe("gasFor(selector)", function () {
+    it("a call that starts a round gets the contract's SUBMISSION_GAS_NEEDED and its own work as a floor; drawJury the larger cap; every other call the light one", async function () {
+      const { sa } = await loadFixture(two);
+      const of = async (name) => [...(await sa.gasFor(sa.interface.getFunction(name).selector))];
+      const needed = await sa.SUBMISSION_GAS_NEEDED();
+      expect(needed).to.equal(10_258_730n);
+      for (const name of ["reveal", "retrigger", "appeal", "confirm"]) {
+        expect(await of(name), name).to.deep.equal([needed + 1_750_000n, 10_000n, 15_000_000n]);
+      }
+      expect(await of("dispute")).to.deep.equal([needed + 2_000_000n, 10_000n, 15_000_000n]);
+      expect(await of("drawJury")).to.deep.equal([0n, 10_000n, 15_000_000n]);
+      for (const name of ["commit", "lateClaim", "disclose", "finalize", "settle", "expire", "recoverLeftoverEth", "list", "fund", "withdraw", "setVerdikta"]) {
+        expect(await of(name), name).to.deep.equal([0n, 10_000n, 3_000_000n]);
+      }
+      expect([...(await sa.gasFor("0x12345678"))]).to.deep.equal([0n, 10_000n, 3_000_000n]);
+      // every floor is under its cap, and the cap under the chain's per-transaction limit (2^24)
+      expect(needed + 2_000_000n).to.be.lessThan(15_000_000n);
+      expect(15_000_000n).to.be.lessThan(2n ** 24n);
+    });
+
+    it("a reveal sent with exactly its floor succeeds", async function () {
+      const { sa, maker, hunter } = await loadFixture(two);
+      const id = await openListing(sa, maker, fresh());
+      const { claimId } = await claimAs(sa, hunter, id);
+      const [floor] = await sa.gasFor(sa.interface.getFunction("reveal").selector);
+      const top = await sa.revealTopUp(claimId);
+      await expect(sa.connect(hunter).reveal(claimId, H.BCID, H.CK, H.EK, { value: top, gasLimit: floor })).to.emit(sa, "EvaluationRequested");
+    });
+  });
 });

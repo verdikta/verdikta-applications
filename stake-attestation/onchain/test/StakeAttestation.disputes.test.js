@@ -252,8 +252,7 @@ describe("StakeAttestation: disputes, failed rounds, re-trigger and leftover rec
       for (let i = 1; i <= 9; i++) {
         const { claimId } = await claimAs(sa, hunter, id);
         await revealAs(sa, hunter, claimId, { bcid: cidOf(i) });
-        await sa.harnessResolve(claimId); // P2c: settled
-        await sa.harnessAddValidFinding(id, claimId); // P2c: valid
+        await sa.harnessResolve(claimId, true); // P2c: settled and valid
         priors.push(cidOf(i));
       }
       const { claimId, requestId: claimRequest } = await judgedClaim(sa, aggregator, hunter, id, V.HIGH, { archive: ARCHIVE });

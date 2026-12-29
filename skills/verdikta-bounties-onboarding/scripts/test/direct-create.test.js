@@ -422,7 +422,7 @@ test('a beacon bounty\'s quorum: enough selectable arbiters at any fee, or a war
   assert.deepEqual(fine.asked, [[128n, 100n], [128n, NO_CAP]], 'beacons have no fee cap: counted at no ceiling');
   const short = await ask(keeperWorld({ quorum: 5, selectable: 4 }));
   assert.equal(short.refusal, null, 'a warning only, as on the site');
-  assert.match(short.warnings[0], /the beacon stage needs 5 selectable arbiter\(s\) in class 128 \(beacons have no fee cap\), but only 4 are\. The draw would fail at the beacon stage/);
+  assert.match(short.warnings[0], /the beacon stage needs 5 selectable arbiter\(s\) in class 128 \(beacons have no fee cap\), but only 4 are\. A beacon contract with the thin-pool rule \(in the source since 2026-12-29\) repeats the ones there are to fill the stage, so the draw's seed rests on those alone; an earlier one fails the draw at the beacon stage \(refunded\)\./);
   const unread = await ask(keeperWorld({ fail: 'beacons' }));
   assert.equal(unread.beacons.quorum, null);
   assert.match(unread.warnings[0], /uses beacons, but the beacon quorum could not be read/);

@@ -213,7 +213,7 @@ async function checkClassCoverage(classId, oracleSettings, { creator, jury = nul
   }
   if (!refusal && r.beaconsServable === false) {
     warnings.push(`This bounty uses beacons: the beacon stage needs ${r.beaconQuorum} selectable arbiter(s) in class ${cls} ` +
-      `(beacons have no fee cap), but only ${r.beaconSelectableCount ?? r.activeInClass} are, so until more are, its draw fails at the beacon stage (refunded).`);
+      `(beacons have no fee cap), but only ${r.beaconSelectableCount ?? r.activeInClass} are. A beacon contract with the thin-pool rule (in the source since 2026-12-29) repeats the ones there are to fill the stage, so the draw's seed rests on those alone; an earlier one fails the draw at the beacon stage (refunded).`);
   }
 
   if (!refusal) {

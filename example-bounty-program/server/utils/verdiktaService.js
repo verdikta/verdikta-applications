@@ -519,7 +519,7 @@ class VerdiktaService {
       if (beaconQuorum == null) {
         warnings.push(`This bounty uses beacons, but the beacon quorum could not be read; the beacon stage needs that many selectable arbiters in class ${cls} (any fee).`);
       } else if (!beaconsServable) {
-        warnings.push(`This bounty uses beacons: the beacon stage needs ${beaconQuorum} selectable arbiter(s) in class ${cls} (beacons have no fee cap), but only ${beaconSelectable.length} are. The draw would fail at the beacon stage (pool shortage; the prepay is refunded).`);
+        warnings.push(`This bounty uses beacons: the beacon stage needs ${beaconQuorum} selectable arbiter(s) in class ${cls} (beacons have no fee cap), but only ${beaconSelectable.length} are. A beacon contract with the thin-pool rule (in the source since 2026-12-29) repeats the ones there are to fill the stage, so the draw's seed rests on those alone; an earlier one fails the draw at the beacon stage (refunded).`);
       }
       if (scansAll === false) {
         warnings.push(`Class ${cls} is longer than one selection walk covers, so how many eligible arbiters a draw finds depends on the seed. After a beacon stage a draw that finds none sends the unspent prepay to the arbiter pool, not back to the requester.`);

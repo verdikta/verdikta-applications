@@ -49,6 +49,22 @@ library BountyRules {
     ///      funder, never on the gas limit a caller picks (as stake attestation's ClaimRules).
     uint256 internal constant INLINE_REFUND_GAS_NEEDED =
         INLINE_REFUND_GAS_LIMIT + INLINE_REFUND_GAS_LIMIT / 63 + PAYOUT_GAS_LIMIT + PAYOUT_GAS_LIMIT / 63 + 50_000;
+    // ---- Gas guidance (the lens's gasFor): what a caller without the website sends a call with ----
+    /// @dev The most gas one transaction is sent with: the chain's per-transaction cap (2^24,
+    ///      EIP-7825) less headroom. A node refuses a limit above the cap.
+    uint256 internal constant TX_GAS_CAP = 16_500_000;
+    /// @dev A call that starts a jury round (submitAndStart, startPreparedSubmission,
+    ///      rerunSubmission): the least to send, and what is added to its estimate. Between the
+    ///      estimate and the block, the request may first settle up to two of the requester's
+    ///      rounds that fell due (3.35M measured on 50-juror rounds), and the start judges every
+    ///      sibling round that got a result meanwhile (about 160k each; four allowed for).
+    uint256 internal constant START_GAS_FLOOR = 6_000_000;
+    uint256 internal constant START_GAS_HEADROOM = 3_350_000 + 4 * 160_000;
+    /// @dev closeFailedRound settles the round on the aggregator inside a try/catch (one outcome
+    ///      per juror, 2.38M measured at K = 50): below what that needs the inner call runs out,
+    ///      the catch swallows it and the transaction fails although its estimate passed.
+    uint256 internal constant CLOSE_FAILED_ROUND_GAS_FLOOR = 2_500_000;
+
     /// @dev The version of the escrow and its lens, as `version()` answers at the escrow's address.
     ///      Changed by hand before a deployment whose rules or interface differ from the last one's.
     string internal constant VERSION = "2.1.0";

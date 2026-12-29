@@ -109,6 +109,20 @@ test('a start is sized as the server sizes it: the estimate and a quarter more p
   assert.equal(START_GAS.floor, server.START_GAS_LIMIT);
   assert.equal(START_GAS.cap, server.TX_GAS_CAP);
   assert.deepEqual([...START_METHODS], ['submitAndStart', 'startPreparedSubmission', 'rerunSubmission']);
+  // and the escrow's own: its lens answers them on chain (gasFor(selector)) from BountyRules.sol's constants
+  const { readFileSync } = await import('node:fs');
+  const contracts = new URL('../../../../example-bounty-program/onchain/contracts/', import.meta.url);
+  const rules = readFileSync(new URL('BountyRules.sol', contracts), 'utf8');
+  const constant = (name) => { const m = new RegExp(`uint256 internal constant ${name} =\\s*([^;]+);`).exec(rules); assert.ok(m, name); return BigInt(Function(`return (${m[1].replace(/\b(\d[\d_]*)\b/g, (n) => `${n.replace(/_/g, '')}n`)});`)()); };
+  assert.deepEqual([constant('START_GAS_FLOOR'), constant('START_GAS_HEADROOM'), constant('TX_GAS_CAP')], [START_GAS.floor, START_GAS.headroom, START_GAS.cap]);
+  const { MIN_GAS_LIMIT } = await import('../_executor.js');
+  assert.deepEqual({ ...MIN_GAS_LIMIT }, { closeFailedRound: constant('CLOSE_FAILED_ROUND_GAS_FLOOR') });
+  const lens = readFileSync(new URL('BountyEscrowLens.sol', contracts), 'utf8');
+  const gasFor = /function gasFor\(bytes4 selector\)[\s\S]*?\n    \}/.exec(lens)[0];
+  const started = /([\s\S]*?)\(floor, headroom\) =/.exec(gasFor)[1];
+  assert.deepEqual([...started.matchAll(/BountyEscrow\.(\w+)\.selector/g)].map((m) => m[1]), [...START_METHODS], 'the calls the lens gives the start\'s floor and headroom');
+  const abi = JSON.parse(readFileSync(new URL('../bounty-escrow.abi.json', import.meta.url), 'utf8'));
+  assert.ok(abi.some((f) => f.name === 'gasFor'), 'the packaged ABI has gasFor');
 
   process.env.VERDIKTA_DIRECT = '1';
   const oldLog = console.log;

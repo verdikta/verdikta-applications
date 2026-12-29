@@ -1773,6 +1773,33 @@
   },
   {
     "type": "function",
+    "name": "gasFor",
+    "constant": true,
+    "stateMutability": "pure",
+    "payable": false,
+    "inputs": [
+      {
+        "type": "bytes4",
+        "name": "selector"
+      }
+    ],
+    "outputs": [
+      {
+        "type": "uint256",
+        "name": "floor"
+      },
+      {
+        "type": "uint256",
+        "name": "headroom"
+      },
+      {
+        "type": "uint256",
+        "name": "cap"
+      }
+    ]
+  },
+  {
+    "type": "function",
     "name": "getBounties",
     "constant": true,
     "stateMutability": "view",

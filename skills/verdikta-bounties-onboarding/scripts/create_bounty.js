@@ -145,10 +145,10 @@ export async function runCreate(lib, { contract = (address, abi, provider) => ne
       const known = supportedModels(config.classId, classLibrary === undefined ? {} : { library: classLibrary });
       for (const note of known.notes) console.log(note);
       // the site's coverage check, from the keeper itself: no eligible arbiter is a refusal, as the site's is
-      const coverage = await classCoverage({ provider, aggregatorAddress, classId: config.classId, maxOracleFee: terms.params.oracle.maxOracleFee, K: jury.K, contract });
+      const coverage = await classCoverage({ provider, aggregatorAddress, classId: config.classId, maxOracleFee: terms.params.oracle.maxOracleFee, K: jury.K, contract, withBeacons: Boolean(terms.decision.withBeacons), creator: wallet.address });
       if (coverage.refusal) throw new Error(coverage.refusal);
       for (const warning of coverage.warnings) console.log(`Warning: ${warning}`);
-      if (coverage.checked) console.log(`Class ${config.classId}: ${coverage.eligible} arbiter(s) eligible at this fee, read from the keeper.${terms.decision.withBeacons ? ' Not checked: the beacon quorum of a beacon bounty.' : ''}`);
+      if (coverage.checked) console.log(`Class ${config.classId}: ${coverage.eligible} arbiter(s) eligible at this fee, read from the keeper${coverage.operators?.checked ? `, run by ${coverage.operators.distinct} operator(s)` : ''}.${coverage.beacons?.quorum != null && coverage.beacons.selectable != null ? ` Beacons: ${coverage.beacons.selectable} selectable for a quorum of ${coverage.beacons.quorum}.` : ''}`);
       const juryNodes = validateAndNormalizeJuryNodes({ classId: config.classId, juryNodes: config.juryNodes, supported: known.supported })
         .map((node, i) => ({ ...node, provider: String(config.juryNodes[i].provider).trim() }));
       if (config.iterations != null && (!Number.isInteger(config.iterations) || config.iterations < 1 || config.iterations > 10)) throw new Error('iterations must be an integer from 1 to 10');

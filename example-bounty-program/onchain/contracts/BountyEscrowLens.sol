@@ -67,6 +67,23 @@ contract BountyEscrowLens {
     ///         hold when it reaches the inline recovery of the unspent prepay; below it the call
     ///         reverts with "gas below INLINE_REFUND_GAS_NEEDED". A gas estimate allows for it.
     uint256 public constant INLINE_REFUND_GAS_NEEDED = BountyRules.INLINE_REFUND_GAS_NEEDED;
+    /// @notice The gas limit to send one of the escrow's calls with, for a caller that sizes it
+    ///         without the website: min(cap, max(floor, estimate + estimate / 4 + headroom)), where
+    ///         `estimate` is the node's eth_estimateGas for the call. `selector` is the function's
+    ///         four bytes. A call that starts a jury round gets a floor and a headroom, because
+    ///         what it costs can grow between the estimate and the block; closeFailedRound gets a
+    ///         floor, because its estimate can pass with too little gas for the settle inside it.
+    ///         Every other call: its estimate and a quarter, under the cap. Unused gas is not
+    ///         charged. The figures are the website's and the agent scripts' own.
+    function gasFor(bytes4 selector) external pure returns (uint256 floor, uint256 headroom, uint256 cap) {
+        cap = BountyRules.TX_GAS_CAP;
+        if (
+            selector == BountyEscrow.submitAndStart.selector || selector == BountyEscrow.startPreparedSubmission.selector
+                || selector == BountyEscrow.rerunSubmission.selector
+        ) (floor, headroom) = (BountyRules.START_GAS_FLOOR, BountyRules.START_GAS_HEADROOM);
+        else if (selector == BountyEscrow.closeFailedRound.selector) floor = BountyRules.CLOSE_FAILED_ROUND_GAS_FLOOR;
+    }
+
     /// @notice The version of the escrow and this lens (BountyRules.VERSION).
     string public constant version = BountyRules.VERSION;
     uint256 public constant SCORE_SCALE = BountyRules.SCORE_SCALE;

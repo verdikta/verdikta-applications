@@ -313,29 +313,48 @@ test('the pin and the read-back over real HTTP: a stand-in IPFS node receives th
 
 // ---- class coverage, from the keeper ----
 
-function keeperWorld({ eligible = 8n, slots = 10n, listed = 10n, maxScan = 400n, fail = null } = {}) {
+// A keeper with `arbiters` in the class ({ key, operator, owner, eligible }): by default eight eligible ones, each with
+// an operator contract of its own and an owner of its own. `eligible` overrides the keeper's count at the fee ceiling.
+const ARBITER = (n, over = {}) => ({ key: '0x' + String(n).padStart(64, '0'), operator: '0x' + String(n).padStart(40, 'a'), owner: '0x' + String(n).padStart(40, 'b'), eligible: true, ...over });
+const EIGHT = Array.from({ length: 8 }, (_, i) => ARBITER(i + 1));
+const NO_CAP = (1n << 256n) - 1n;
+function keeperWorld({ eligible, arbiters = EIGHT, slots = 10n, listed = 10n, maxScan = 400n, fail = null, quorum = 3, selectable, scansAll = true } = {}) {
   const asked = [];
+  const count = () => eligible ?? BigInt(arbiters.filter((a) => a.eligible).length);
   const contract = (address, abi) => {
     const text = abi.join(' ');
     if (text.includes('keeper()')) return { keeper: async () => { if (fail === 'keeper') throw new Error('no keeper'); return '0x' + '77'.repeat(20); } };
+    if (text.includes('beacons()')) return { beacons: async () => { if (fail === 'beacons') throw new Error('x'); return '0x' + '88'.repeat(20); } };
+    if (text.includes('quorum()')) return { quorum: async () => BigInt(quorum) };
+    if (text.includes('owner()')) return { owner: async () => { const a = arbiters.find((x) => x.operator === address); if (!a || a.owner === null) throw new Error('no owner'); return a.owner; } };
     return {
-      eligibleCount: async (cls, fee) => { asked.push([cls, fee]); if (fail === 'eligibleCount') throw Object.assign(new Error('long'), { shortMessage: 'execution reverted' }); return eligible; },
-      classStats: async () => { if (fail === 'classStats') throw new Error('x'); return { slots, listed, ghosts: 0n }; },
+      eligibleCount: async (cls, fee) => {
+        asked.push([cls, fee]);
+        if (fail === 'eligibleCount') throw Object.assign(new Error('long'), { shortMessage: 'execution reverted' });
+        return fee === NO_CAP ? BigInt(selectable ?? arbiters.length) : count();
+      },
+      classStats: async () => { if (fail === 'classStats') throw new Error('x'); return { slots, listed, ghosts: 0n, 0: slots }; },
       maxScan: async () => maxScan,
+      scansAll: async () => scansAll,
+      classKeys: async (cls, offset, limit) => { if (fail === 'classKeys') throw Object.assign(new Error('long'), { shortMessage: 'unknown function' }); return arbiters.slice(Number(offset), Number(offset + limit)).map((a) => a.key); },
+      isEligible: async (key) => arbiters.find((a) => a.key === key).eligible,
+      getArbiter: async (key) => ({ oracle: arbiters.find((a) => a.key === key).operator }),
     };
   };
   return { contract, asked };
 }
+const OPERATORS_8 = { checked: true, eligible: 8, distinct: 8, dominant: EIGHT[0].owner, dominantCount: 1, creatorOperated: null }; // the first of eight equals
 
 test('class coverage is the keeper\'s own count: none eligible is a refusal, fewer than the jury a warning, an unreadable keeper is said and passed', async () => {
   const { classCoverage } = await import('../_direct.js');
   const ask = (world, K = 6) => classCoverage({ provider: {}, aggregatorAddress: '0x' + '66'.repeat(20), classId: 128, maxOracleFee: 100n, K, contract: world.contract });
   const fine = keeperWorld();
-  assert.deepEqual(await ask(fine), { checked: true, eligible: 8, slots: 10, listed: 10, maxScan: 400, refusal: null, warnings: [] });
+  assert.deepEqual(await ask(fine), { checked: true, eligible: 8, slots: 10, listed: 10, maxScan: 400, beacons: null, operators: OPERATORS_8, refusal: null, warnings: [] });
   assert.deepEqual(fine.asked, [[128n, 100n]], 'asked for the class at the bounty\'s fee ceiling');
   const none = await ask(keeperWorld({ eligible: 0n }));
   assert.match(none.refusal, /No arbiter registered for class 128 is selectable and priced at or below this bounty's fee ceiling \(100 wei\)\. Every draw would fail/);
-  const few = await ask(keeperWorld({ eligible: 3n }));
+  assert.equal(none.operators, null, 'a refusal reads no further');
+  const few = await ask(keeperWorld({ arbiters: EIGHT.slice(0, 3) }));
   assert.equal(few.refusal, null);
   assert.match(few.warnings[0], /Only 3 arbiter\(s\) in class 128 .* this jury draws 6: the draw repeats arbiters/);
   const long = await ask(keeperWorld({ slots: 900n, maxScan: 400n }));
@@ -345,8 +364,75 @@ test('class coverage is the keeper\'s own count: none eligible is a refusal, few
     assert.deepEqual([unread.checked, unread.refusal, unread.eligible], [false, null, null]);
     assert.match(unread.warnings[0], /Could not check that an arbiter can serve class 128 at this fee/);
   }
-  // the list's health is extra: the count stands without it
-  assert.deepEqual(await ask(keeperWorld({ fail: 'classStats' })), { checked: true, eligible: 8, slots: null, listed: null, maxScan: null, refusal: null, warnings: [] });
+  // the list's health is extra: the count stands without it, and so do the operators
+  const noStats = await ask(keeperWorld({ fail: 'classStats' }));
+  assert.deepEqual([noStats.checked, noStats.eligible, noStats.slots, noStats.listed, noStats.maxScan, noStats.refusal], [true, 8, null, null, null, null]);
+  assert.equal(noStats.operators.checked, false);
+  assert.match(noStats.warnings[0], /Not checked: whether one operator holds most of class 128's eligible arbiters/);
+});
+
+test('operator concentration: one owner with half the eligible pool is a warning, unknown owners count apart, and the creator\'s own arbiters are said', async () => {
+  const { classCoverage, MAX_OPERATOR_READS } = await import('../_direct.js');
+  const ask = (world, extra = {}) => classCoverage({ provider: {}, aggregatorAddress: '0x' + '66'.repeat(20), classId: 128, maxOracleFee: 100n, K: 6, contract: world.contract, ...extra });
+  const BIG = '0x' + 'c'.repeat(40);
+  // one owner behind four operator contracts of eight eligible: half the pool
+  const half = await ask(keeperWorld({ arbiters: EIGHT.map((a, i) => (i < 4 ? { ...a, owner: BIG } : a)) }));
+  assert.deepEqual(half.operators, { checked: true, eligible: 8, distinct: 5, dominant: BIG, dominantCount: 4, creatorOperated: null });
+  assert.deepEqual(half.warnings, [`${BIG} controls 4 of the 8 eligible arbiter(s), at least half the pool. A single party could dominate the jury.`]);
+  assert.equal(half.refusal, null, 'a warning only, as on the site');
+  // three of eight is under half: no warning
+  const under = await ask(keeperWorld({ arbiters: EIGHT.map((a, i) => (i < 3 ? { ...a, owner: BIG } : a)) }));
+  assert.deepEqual([under.operators.dominantCount, under.warnings], [3, []]);
+  // one operator contract holding several arbiters is one party, whoever owns it
+  const shared = await ask(keeperWorld({ arbiters: EIGHT.map((a, i) => (i < 5 ? { ...a, operator: EIGHT[0].operator, owner: EIGHT[0].owner } : a)) }));
+  assert.deepEqual([shared.operators.distinct, shared.operators.dominantCount], [4, 5]);
+  // only eligible arbiters count: the owner's four priced-out ones do not make it dominant
+  const priced = await ask(keeperWorld({ arbiters: EIGHT.map((a, i) => (i < 4 ? { ...a, owner: BIG, eligible: false } : a)) }));
+  assert.deepEqual([priced.eligible, priced.operators.eligible, priced.operators.dominantCount], [4, 4, 1]);
+  assert.match(priced.warnings[0], /Only 4 arbiter\(s\)/);
+  assert.equal(priced.warnings.length, 1);
+  // an operator whose owner cannot be read is its own party, and is not named
+  const unknown = await ask(keeperWorld({ arbiters: [ARBITER(1, { owner: null }), ARBITER(2, { owner: null })] }));
+  assert.deepEqual(unknown.operators, { checked: true, eligible: 2, distinct: 2, dominant: null, dominantCount: 1, creatorOperated: null });
+  assert.match(unknown.warnings.at(-1), /^One operator controls 1 of the 2 eligible arbiter\(s\), at least half the pool/);
+  // the creator's own: as the owner of an operator, or as the operator itself (any letter case)
+  const mine = await ask(keeperWorld({ arbiters: EIGHT.map((a, i) => (i === 0 ? { ...a, owner: BIG } : a)) }), { creator: BIG.toUpperCase().replace('0X', '0x') });
+  assert.equal(mine.operators.creatorOperated, 1);
+  assert.deepEqual(mine.warnings, ['The bounty\'s creator operates 1 of the 8 arbiter(s) that can be drawn.']);
+  assert.equal((await ask(keeperWorld(), { creator: EIGHT[2].operator })).operators.creatorOperated, 1);
+  assert.equal((await ask(keeperWorld(), { creator: BIG })).operators.creatorOperated, 0);
+  // a keeper from before classKeys: not checked, and said; the count stands
+  const old = await ask(keeperWorld({ fail: 'classKeys' }));
+  assert.deepEqual([old.checked, old.eligible, old.refusal, old.operators.checked], [true, 8, null, false]);
+  assert.deepEqual(old.warnings, ['Not checked: whether one operator holds most of class 128\'s eligible arbiters (this keeper does not list a class\'s arbiters: unknown function).']);
+  // a class too long to read is said, never half read
+  const many = Array.from({ length: MAX_OPERATOR_READS + 1 }, (_, i) => ARBITER(i + 1));
+  const big = await ask(keeperWorld({ arbiters: many, slots: BigInt(many.length), listed: BigInt(many.length), maxScan: 2000n }));
+  assert.equal(big.operators.checked, false);
+  assert.match(big.warnings[0], new RegExp(`the class lists ${many.length} arbiters, more than the ${MAX_OPERATOR_READS} this reads`));
+});
+
+test('a beacon bounty\'s quorum: enough selectable arbiters at any fee, or a warning; nothing is read for a bounty without beacons', async () => {
+  const { classCoverage } = await import('../_direct.js');
+  const ask = (world, withBeacons = true) => classCoverage({ provider: {}, aggregatorAddress: '0x' + '66'.repeat(20), classId: 128, maxOracleFee: 100n, K: 6, contract: world.contract, withBeacons });
+  const fine = keeperWorld({ quorum: 3 });
+  const ok = await ask(fine);
+  assert.deepEqual(ok.beacons, { quorum: 3, selectable: 8, scansAll: true });
+  assert.deepEqual(ok.warnings, []);
+  assert.deepEqual(fine.asked, [[128n, 100n], [128n, NO_CAP]], 'beacons have no fee cap: counted at no ceiling');
+  const short = await ask(keeperWorld({ quorum: 5, selectable: 4 }));
+  assert.equal(short.refusal, null, 'a warning only, as on the site');
+  assert.match(short.warnings[0], /the beacon stage needs 5 selectable arbiter\(s\) in class 128 \(beacons have no fee cap\), but only 4 are\. The draw would fail at the beacon stage/);
+  const unread = await ask(keeperWorld({ fail: 'beacons' }));
+  assert.equal(unread.beacons.quorum, null);
+  assert.match(unread.warnings[0], /uses beacons, but the beacon quorum could not be read/);
+  const long = await ask(keeperWorld({ scansAll: false }));
+  assert.match(long.warnings[0], /Class 128 is longer than one selection walk covers.*After a beacon stage a draw that finds none sends the unspent prepay to the arbiter pool/);
+  const without = keeperWorld({ quorum: 99 });
+  const plain = await ask(without, false);
+  assert.equal(plain.beacons, null);
+  assert.deepEqual(plain.warnings, []);
+  assert.deepEqual(without.asked, [[128n, 100n]]);
 });
 
 test('direct creation refuses a class no arbiter can serve, before any review, state file or pin; with arbiters it goes on', async (t) => {

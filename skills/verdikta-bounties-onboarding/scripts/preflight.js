@@ -188,8 +188,8 @@ if (onChainBountyId != null) {
       const juryProblem = await readContract.juryProblem(BigInt(onChainBountyId));
       check('Jury can run', !juryProblem, juryProblem ? `every start would revert (${untrustedLine(juryProblem, 120)})` : 'within the aggregator\'s limits');
       const [aggregatorAddress, oracle] = await Promise.all([readContract.aggregator(), readContract.effectiveOracleParams(BigInt(onChainBountyId))]);
-      const coverage = await classCoverage({ provider, aggregatorAddress, classId: chainClass, maxOracleFee: oracle.maxOracleFee ?? oracle[0], K: onChain.juryK, contract: (address, abi, p) => new ethers.Contract(address, abi, p) });
-      check('Arbiters for the class', !coverage.refusal, coverage.refusal ?? (coverage.checked ? `${coverage.eligible} eligible at this bounty's fee` : 'not checked'));
+      const coverage = await classCoverage({ provider, aggregatorAddress, classId: chainClass, maxOracleFee: oracle.maxOracleFee ?? oracle[0], K: onChain.juryK, withBeacons: Boolean(oracle.withBeacons), creator: onChain.creator ?? null, contract: (address, abi, p) => new ethers.Contract(address, abi, p) });
+      check('Arbiters for the class', !coverage.refusal, coverage.refusal ?? (coverage.checked ? `${coverage.eligible} eligible at this bounty's fee${coverage.operators?.checked ? `, run by ${coverage.operators.distinct} operator(s)` : ''}${coverage.beacons?.quorum != null && coverage.beacons.selectable != null ? `; beacons: ${coverage.beacons.selectable} selectable for a quorum of ${coverage.beacons.quorum}` : ''}` : 'not checked'));
       for (const warning of coverage.warnings) console.log(`      Warning: ${warning}`);
     }
 

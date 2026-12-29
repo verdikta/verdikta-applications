@@ -1590,6 +1590,26 @@ describe("BountyEscrow", function () {
         .and.to.not.emit(bountyEscrow, "RefundDeferred");
     });
 
+    it("gasFor(selector) gives each call's floor, headroom and cap: the website's and the agent scripts' own figures", async function () {
+      const { bountyEscrow } = await loadFixture(deployBountyEscrowFixture);
+      const of = async (name) => [...(await bountyEscrow.gasFor(bountyEscrow.interface.getFunction(name).selector))];
+      const CAP = 16_500_000n;
+      // a call that starts a round: at least 6M, and 3.35M + 4 x 160k on top of its estimate
+      for (const name of ["submitAndStart", "startPreparedSubmission", "rerunSubmission"]) {
+        expect(await of(name), name).to.deep.equal([6_000_000n, 3_990_000n, CAP]);
+      }
+      // closeFailedRound: its estimate can pass with too little for the settle inside it
+      expect(await of("closeFailedRound")).to.deep.equal([2_500_000n, 0n, CAP]);
+      // every other call: its estimate and a quarter, under the cap
+      for (const name of ["drawJury", "finalizeSubmission", "createBounty", "prepareSubmission", "withdraw", "recoverLeftoverEth", "closeExpiredBounty", "expireRerun"]) {
+        expect(await of(name), name).to.deep.equal([0n, 0n, CAP]);
+      }
+      expect([...(await bountyEscrow.gasFor("0x12345678"))]).to.deep.equal([0n, 0n, CAP]);
+      // the website's own constants (server/utils/gasLimits.js) are these
+      const server = require("../../server/utils/gasLimits");
+      expect([server.START_GAS_LIMIT, server.START_GAS_HEADROOM, server.TX_GAS_CAP]).to.deep.equal([6_000_000n, 3_990_000n, CAP]);
+    });
+
     it("version() answers at the escrow's address", async function () {
       const { bountyEscrow } = await loadFixture(deployBountyEscrowFixture);
       expect(await bountyEscrow.version()).to.equal("2.1.0");

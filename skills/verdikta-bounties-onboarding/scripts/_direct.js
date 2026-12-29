@@ -192,21 +192,100 @@ export async function submissionArchive({ files, narrative = null, read = readFi
 
 // ---- Direct mode's class coverage: what the site's checkClassCoverage answers from its registry walk ----
 
-const KEEPER_VIEWS = ['function eligibleCount(uint64 cls, uint256 maxFee) view returns (uint256)', 'function classStats(uint64 cls) view returns (uint256 slots, uint256 listed, uint256 ghosts)', 'function maxScan() view returns (uint16)'];
+const KEEPER_VIEWS = [
+  'function eligibleCount(uint64 cls, uint256 maxFee) view returns (uint256)',
+  'function classStats(uint64 cls) view returns (uint256 slots, uint256 listed, uint256 ghosts)',
+  'function maxScan() view returns (uint16)',
+  'function scansAll(uint64 cls) view returns (bool)',
+  'function classKeys(uint64 cls, uint256 offset, uint256 limit) view returns (bytes32[])',
+  'function isEligible(bytes32 key, uint256 maxFee) view returns (bool)',
+  'function getArbiter(bytes32 key) view returns (tuple(address oracle, uint256 quality, uint256 timeliness, uint256 offenses, uint256 flags, uint256 blockedUntil, uint256 fee, uint256 callSentAt, uint256 callAnsweredAt, uint256 stake, uint256 checkpoints, uint256 exitAt))',
+];
+const NO_FEE_CAP = (1n << 256n) - 1n;
+const KEYS_PAGE = 200;
+/** The most arbiters of one class whose operators are read: past it the operators are not checked, and that is said. */
+export const MAX_OPERATOR_READS = 600;
+const short = (error) => String(error?.shortMessage ?? error?.message ?? error).slice(0, 120);
+const inBatches = async (items, size, fn) => {
+  const out = [];
+  for (let i = 0; i < items.length; i += size) out.push(...await Promise.all(items.slice(i, i + size).map(fn)));
+  return out;
+};
+
+/**
+ * A beacon bounty's beacon stage, as the site checks it: it needs the beacon contract's quorum of selectable arbiters
+ * in the class. Beacons have no fee cap, so the count is eligibleCount at no ceiling. A list longer than one selection
+ * walk is said too: after a beacon stage a draw that finds no arbiter does not refund.
+ */
+async function beaconCoverage({ provider, aggregatorAddress, keeper, cls, contract }) {
+  const out = { quorum: null, selectable: null, scansAll: null, warnings: [] };
+  try {
+    const beacons = await contract(aggregatorAddress, ['function beacons() view returns (address)'], provider).beacons();
+    if (beacons && !/^0x0{40}$/i.test(beacons)) out.quorum = Number(await contract(beacons, ['function quorum() view returns (uint8)'], provider).quorum());
+  } catch { /* unknown */ }
+  try { out.selectable = Number(await keeper.eligibleCount(cls, NO_FEE_CAP)); } catch { /* unknown */ }
+  try { out.scansAll = Boolean(await keeper.scansAll(cls)); } catch { /* unknown */ }
+  if (out.quorum === null) out.warnings.push(`This bounty uses beacons, but the beacon quorum could not be read; the beacon stage needs that many selectable arbiters in class ${cls} (any fee).`);
+  else if (out.selectable !== null && out.selectable < out.quorum) out.warnings.push(`This bounty uses beacons: the beacon stage needs ${out.quorum} selectable arbiter(s) in class ${cls} (beacons have no fee cap), but only ${out.selectable} are. The draw would fail at the beacon stage: the beacons that answered are paid and the rest of the prepay goes to the arbiter pool.`);
+  else if (out.selectable === null) out.warnings.push(`This bounty uses beacons: the beacon stage needs ${out.quorum} selectable arbiter(s) in class ${cls}, and how many there are could not be read.`);
+  if (out.scansAll === false) out.warnings.push(`Class ${cls} is longer than one selection walk covers, so how many eligible arbiters a draw finds depends on the seed. After a beacon stage a draw that finds none sends the unspent prepay to the arbiter pool instead of refunding it.`);
+  return out;
+}
+
+/**
+ * Who operates the arbiters a jury could be drawn from: the class's arbiters from the keeper's classKeys, each one's
+ * eligibility at the fee ceiling, and the owner of each eligible arbiter's operator contract. One operator with half
+ * the pool or more is a warning, as on the site. A keeper without classKeys (one deployed before it) cannot list a
+ * class without its logs, which the site reads and this does not: `checked` is false and that is said.
+ */
+async function operatorConcentration({ provider, keeper, cls, maxOracleFee, slots, creator, contract }) {
+  const out = { checked: false, eligible: null, distinct: null, dominant: null, dominantCount: null, creatorOperated: null, warnings: [] };
+  const notChecked = (why) => { out.warnings.push(`Not checked: whether one operator holds most of class ${cls}'s eligible arbiters (${why}).`); return out; };
+  let keys = [];
+  try {
+    const size = slots ?? Number((await keeper.classStats(cls))[0]);
+    for (let offset = 0; offset < size; offset += KEYS_PAGE) keys.push(...await keeper.classKeys(cls, BigInt(offset), BigInt(KEYS_PAGE)));
+  } catch (error) { return notChecked(`this keeper does not list a class's arbiters: ${short(error)}`); }
+  keys = [...new Set(keys.map(String))];
+  if (keys.length > MAX_OPERATOR_READS) return notChecked(`the class lists ${keys.length} arbiters, more than the ${MAX_OPERATOR_READS} this reads`);
+  try {
+    const flags = await inBatches(keys, 8, (key) => keeper.isEligible(key, BigInt(maxOracleFee)));
+    const eligible = keys.filter((_, i) => flags[i]);
+    const operators = await inBatches(eligible, 8, async (key) => { const v = await keeper.getArbiter(key); return String(v.oracle ?? v[0]).toLowerCase(); });
+    // an operator contract whose owner cannot be read counts as its own party, as on the site
+    const distinctOperators = [...new Set(operators)];
+    const owners = new Map(await inBatches(distinctOperators, 8, async (operator) => {
+      try { return [operator, String(await contract(operator, ['function owner() view returns (address)'], provider).owner()).toLowerCase()]; } catch { return [operator, null]; }
+    }));
+    const counts = new Map();
+    for (const operator of operators) { const who = owners.get(operator) ?? `unknown:${operator}`; counts.set(who, (counts.get(who) ?? 0) + 1); }
+    const [dominant, dominantCount] = [...counts.entries()].reduce((best, entry) => (entry[1] > best[1] ? entry : best), [null, 0]);
+    const mine = creator ? String(creator).toLowerCase() : null;
+    Object.assign(out, {
+      checked: true, eligible: eligible.length, distinct: counts.size,
+      dominant: dominant && !dominant.startsWith('unknown:') ? dominant : null, dominantCount,
+      creatorOperated: mine ? operators.filter((operator) => operator === mine || owners.get(operator) === mine).length : null,
+    });
+    if (eligible.length > 0 && dominantCount * 2 >= eligible.length) out.warnings.push(`${out.dominant ?? 'One operator'} controls ${dominantCount} of the ${eligible.length} eligible arbiter(s), at least half the pool. A single party could dominate the jury.`);
+    if (out.creatorOperated > 0) out.warnings.push(`The bounty's creator operates ${out.creatorOperated} of the ${eligible.length} arbiter(s) that can be drawn.`);
+  } catch (error) { return notChecked(`the keeper could not be read: ${short(error)}`); }
+  return out;
+}
 
 /**
  * Whether any arbiter can serve a class at a fee ceiling, from the keeper itself: eligibleCount(cls, maxFee) is the
  * keeper's own rule in one call (registered, selectable, not frozen or blocked, posting a fee at or below the
  * ceiling). `refusal` is set only when none is eligible, as the site refuses: every draw would then fail. Fewer than
  * the jury's K is a warning (the keeper repeats arbiters), and so is a class list longer than one selection walk.
- * A keeper that cannot be read gives checked: false and a warning, and the caller goes on, as the site does. Not
- * checked here: the beacon quorum of a beacon bounty.
- * @param {{ provider: object, aggregatorAddress: string, classId: number|bigint, maxOracleFee: bigint, K: number|bigint, contract: Function }} o
- * @returns {Promise<{ checked: boolean, eligible: number|null, slots: number|null, listed: number|null, maxScan: number|null, refusal: string|null, warnings: string[] }>}
+ * A keeper that cannot be read gives checked: false and a warning, and the caller goes on, as the site does. With
+ * `withBeacons`, the beacon stage's quorum is checked (`beacons`); the operators of the eligible arbiters always are
+ * (`operators`), `creator` being the bounty's creator. Both give warnings only, as on the site.
+ * @param {{ provider: object, aggregatorAddress: string, classId: number|bigint, maxOracleFee: bigint, K: number|bigint, contract: Function, withBeacons?: boolean, creator?: string|null }} o
+ * @returns {Promise<{ checked: boolean, eligible: number|null, slots: number|null, listed: number|null, maxScan: number|null, beacons: object|null, operators: object|null, refusal: string|null, warnings: string[] }>}
  */
-export async function classCoverage({ provider, aggregatorAddress, classId, maxOracleFee, K, contract }) {
+export async function classCoverage({ provider, aggregatorAddress, classId, maxOracleFee, K, contract, withBeacons = false, creator = null }) {
   const cls = BigInt(classId), need = Number(K);
-  const out = { checked: false, eligible: null, slots: null, listed: null, maxScan: null, refusal: null, warnings: [] };
+  const out = { checked: false, eligible: null, slots: null, listed: null, maxScan: null, beacons: null, operators: null, refusal: null, warnings: [] };
   let keeper;
   try {
     const keeperAddress = await contract(aggregatorAddress, ['function keeper() view returns (address)'], provider).keeper();
@@ -214,7 +293,7 @@ export async function classCoverage({ provider, aggregatorAddress, classId, maxO
     out.eligible = Number(await keeper.eligibleCount(cls, BigInt(maxOracleFee)));
     out.checked = true;
   } catch (error) {
-    out.warnings.push(`Could not check that an arbiter can serve class ${cls} at this fee (${String(error.shortMessage ?? error.message).slice(0, 120)}). On a class no arbiter serves, no submission can be judged.`);
+    out.warnings.push(`Could not check that an arbiter can serve class ${cls} at this fee (${short(error)}). On a class no arbiter serves, no submission can be judged.`);
     return out;
   }
   if (out.eligible === 0) {
@@ -228,6 +307,12 @@ export async function classCoverage({ provider, aggregatorAddress, classId, maxO
     out.slots = Number(stats.slots ?? stats[0]); out.listed = Number(stats.listed ?? stats[1]); out.maxScan = Number(maxScan);
     if (out.slots > out.maxScan) out.warnings.push(`Class ${cls}'s list has ${out.slots} slots and a draw visits at most ${out.maxScan} of them: it finds only part of the class's eligible arbiters, and a jury larger than what it finds repeats arbiters.`);
   } catch { /* unknown */ }
+  if (withBeacons) {
+    out.beacons = await beaconCoverage({ provider, aggregatorAddress, keeper, cls, contract });
+    out.warnings.push(...out.beacons.warnings); delete out.beacons.warnings;
+  }
+  out.operators = await operatorConcentration({ provider, keeper, cls, maxOracleFee, slots: out.slots, creator, contract });
+  out.warnings.push(...out.operators.warnings); delete out.operators.warnings;
   return out;
 }
 

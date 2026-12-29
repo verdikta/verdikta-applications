@@ -230,7 +230,13 @@ the one-line disclosure addendum of erratum E1.
   (`aggregatorOf(listingId)`): its claims, re-triggers, disputes, appeals and
   confirmations run there, the fee and round views read there, and a keeper sends a
   round's steps there. One wallet implementation serves every aggregator: a clone is
-  given its aggregator when its round starts. A listing's
+  given its aggregator when its round starts. What a keeper sends next on a claim is
+  one read: `StakeAttestationGuide.nextStep(claimId)` gives the call due now as a
+  transaction (target, calldata, value, deadline), or what the claim waits for. The
+  guide is a view-only contract of its own, deployed after the contract and given its
+  address (the lens has no room: the contract's constructor creates it, and its
+  creation code is 425 bytes under the limit); `gasFor(selector)` at the contract
+  gives the gas to send each call with. A listing's
   oracle terms add its fee floor (`minOracleFee`: every juror of every round is paid at
   least it), its beacon flag (`withBeacons`) and its own jury (`jury`: K drawn, M
   promoted, N counted, P clustered, and the round timeout from the draw), which every

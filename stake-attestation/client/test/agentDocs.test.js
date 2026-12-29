@@ -193,7 +193,16 @@ const routeMatches = (route, doc) => {
 
 // ------------------------------------------------------------------------------------------- the contract
 
-const ABI = JSON.parse(read('tool', 'src', 'abi', 'StakeAttestation.json')).filter((x) => x.type === 'function');
+// The guide (StakeAttestationGuide, a view-only contract of its own) has one function, read from its source: the
+// documents name it beside the contract's, and its action words beside the contract's constants.
+const GUIDE_SOURCE = read('onchain', 'contracts', 'StakeAttestationGuide.sol');
+const GUIDE_FUNCTIONS = [...GUIDE_SOURCE.slice(GUIDE_SOURCE.indexOf('\ncontract StakeAttestationGuide')).matchAll(/\n    function ([a-z][A-Za-z0-9]*)\(([^()]*)\)\s+external/g)].map((m) => ({
+  type: 'function', name: m[1], inputs: m[2].split(',').map((x) => x.trim()).filter(Boolean).map((x) => ({ type: x.split(/\s+/)[0], name: x.split(/\s+/).pop() })),
+}));
+assert.deepEqual(GUIDE_FUNCTIONS.map((f) => `${f.name}(${f.inputs.map((x) => `${x.type} ${x.name}`).join(', ')})`), ['nextStep(uint256 claimId)']);
+/** The actions nextStep answers with: every word its source returns. */
+const GUIDE_ACTIONS = new Set([...GUIDE_SOURCE.matchAll(/\("([A-Z]+(?:_[A-Z]+)*)"/g)].map((m) => m[1]));
+const ABI = [...JSON.parse(read('tool', 'src', 'abi', 'StakeAttestation.json')).filter((x) => x.type === 'function'), ...GUIDE_FUNCTIONS];
 const EVENTS = new Map(JSON.parse(read('tool', 'src', 'abi', 'StakeAttestation.json')).filter((x) => x.type === 'event').map((x) => [x.name, x]));
 const SOL_TYPE = /^(?:u?int\d*|address|bool|string|bytes\d*)(?:\[\d*\])*$/;
 
@@ -602,7 +611,7 @@ test('every CODE they name is an error code of the tool, a variable it reads or 
     for (const m of text.matchAll(/\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b(?!\.[a-z])/g)) { // not a file's name
       // or, in the maker's part alone, a code the server answers a maker with, each tied to the file that answers it
       // (node P49: MAKER_CODES, below)
-      assert.ok(Object.hasOwn(ERROR_TEXTS, m[0]) || env.has(m[0]) || raw.has(m[0]) || (MAKER_CODES.has(m[0]) && inMakerPart(name, text, m.index)), `${name}: ${m[0]} is no error code, variable or constant of the code`);
+      assert.ok(Object.hasOwn(ERROR_TEXTS, m[0]) || env.has(m[0]) || raw.has(m[0]) || GUIDE_ACTIONS.has(m[0]) || (MAKER_CODES.has(m[0]) && inMakerPart(name, text, m.index)), `${name}: ${m[0]} is no error code, variable or constant of the code`);
     }
   }
 });
@@ -2808,4 +2817,19 @@ test('2026-12-28: the round\'s own steps and the gas rule for a call sent withou
   assert.ok(text.includes('add 2 million, as the tool does for a dispute (1.75 million for a reveal and an appeal)'));
   assert.match(flatOf(ctx), /6 seats 1\.8M, 12 seats 2\.8M, 50 seats 9\.7M to 10\.7M/);
   assert.ok(text.includes('about 1.8 million gas for 6 seats, 2.8 million for 12 and up to 10.7 million for 50'));
+});
+
+test('the guide\'s part names its actions as the guide\'s source returns them, calls and waits apart', () => {
+  const text = agents().replace(/\s+/g, ' ');
+  const part = /What to send next, from the chain alone\.(.*?)the contract decides\./.exec(text)?.[1];
+  assert.ok(part, 'agents.txt has the guide\'s part');
+  const words = (re) => [...(re.exec(part)?.[1] ?? '').matchAll(/\b[A-Z]+(?:_[A-Z]+)*\b/g)].map((m) => m[0]);
+  const calls = words(/The actions that are calls are (.*?): the calls the site's keeper sends\./);
+  const waits = words(/The others are waits: (.*?) It never names/);
+  assert.deepEqual([...calls, ...waits].sort(), [...GUIDE_ACTIONS].sort(), 'every action of the guide, and no other');
+  // a call is an action the source gives a selector; a wait is one it returns with the zero address
+  for (const a of calls) assert.ok(new RegExp(`"${a}"\\)\\) (?:sel = |\\{)|\\("${a}", StakeAttestation\\.`).test(GUIDE_SOURCE) || /CLOSE_COMMITS|PROMOTE|FINALIZE|DRAW/.test(a), `${a} is a call`);
+  for (const a of waits) assert.ok(GUIDE_SOURCE.includes(`("${a}", address(0)`) || a === 'AWAIT_ORACLE', `${a} is a wait`);
+  assert.match(part, /`nextStep\(claimId\)` returns `action`, `target`, `data`, `value` and `deadline`/);
+  assert.match(GUIDE_SOURCE, /returns \(string memory action, address target, bytes memory data, uint256 value, uint256 deadline\)/);
 });

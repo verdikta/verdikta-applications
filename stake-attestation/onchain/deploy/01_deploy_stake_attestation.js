@@ -19,7 +19,9 @@
 // fee recipient.
 //
 // Order: the linked libraries first, ClaimLogic then RecordLogic, then StakeAttestation linked
-// to them; its constructor creates the lens and the EvaluationWallet implementation. Writes
+// to them; its constructor creates the lens and the EvaluationWallet implementation. Last, the
+// StakeAttestationGuide (nextStep: the call due on a claim), a view-only contract of its own that
+// is given the contract's address; nothing depends on it, and anyone can deploy another. Writes
 // deployments/<chainId>-<network>.json and deployments/StakeAttestation.abi.json (untracked).
 const { ethers } = require("ethers");
 const { saveDeployment, writeMergedAbi, readWithRetry, DEFAULT_DIR } = require("./helpers");
@@ -131,6 +133,12 @@ async function deployStakeAttestation(hre, cfg, { log = console.log } = {}) {
   log(`StakeAttestation: ${address} (block ${rc.blockNumber})`);
   log(`StakeAttestationLens (created by StakeAttestation): ${lens}`);
   log(`EvaluationWallet implementation (created by StakeAttestation): ${walletImplementation}`);
+  // The guide: views only, bound to this deployment. Deployed after it, by the same account.
+  const guide = await (await hEthers.getContractFactory("StakeAttestationGuide")).deploy(address);
+  await guide.waitForDeployment();
+  const guideAddress = await guide.getAddress();
+  transactions.StakeAttestationGuide = guide.deploymentTransaction().hash;
+  log(`StakeAttestationGuide: ${guideAddress}`);
 
   return {
     network: hre.network.name,
@@ -147,6 +155,7 @@ async function deployStakeAttestation(hre, cfg, { log = console.log } = {}) {
       StakeAttestation: address,
       StakeAttestationLens: lens,
       EvaluationWalletImplementation: walletImplementation,
+      StakeAttestationGuide: guideAddress,
       VerdiktaAggregator: cfg.aggregator,
     },
   };
@@ -165,6 +174,10 @@ async function verifyDeployment(hre, out, { log = console.log, attempts = 4, del
     { name: "StakeAttestationLens", address: out.contracts.StakeAttestationLens, contract: "contracts/StakeAttestationLens.sol:StakeAttestationLens", constructorArguments: [] },
     {
       name: "EvaluationWallet", address: out.contracts.EvaluationWalletImplementation, contract: "contracts/EvaluationWallet.sol:EvaluationWallet",
+      constructorArguments: [out.contracts.StakeAttestation],
+    },
+    {
+      name: "StakeAttestationGuide", address: out.contracts.StakeAttestationGuide, contract: "contracts/StakeAttestationGuide.sol:StakeAttestationGuide",
       constructorArguments: [out.contracts.StakeAttestation],
     },
   ];

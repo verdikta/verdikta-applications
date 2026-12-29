@@ -1031,6 +1031,21 @@ answers the same figures itself: `gasFor(selector)`, with the call's four-byte s
 its `floor`, `headroom` and `cap`. Send the estimate and a quarter more plus the headroom, at
 least the floor, and send nothing that would need more than the cap.
 
+What to send next, from the chain alone. A separate view-only contract, StakeAttestationGuide,
+answers for one claim: `nextStep(claimId)` returns `action`, `target`, `data`, `value` and
+`deadline`. When `target` is not the zero address, the answer is a call anyone may send now:
+send `data` to `target` (the contract, or the claim's listing's aggregator for CLOSE_COMMITS and
+PROMOTE) with `value`, which is 0 for every step it names. The actions that are calls are
+FINALIZE, DRAW, CLOSE_COMMITS, PROMOTE, CONFIRM, SETTLE and EXPIRE: the calls the site's keeper
+sends. The others are waits: AWAIT_HUNTER (a disclosure, a reveal or a re-trigger is the
+hunter's; `deadline` is when the claim can be expired instead), AWAIT_WINDOW (a judged claim
+whose dispute, appeal or confirmation window is open; `deadline` is when anyone may settle),
+AWAIT_ORACLE (the round is in progress) and DONE. It never names a party's own move. The guide
+holds no state and no funds and reads only the contract's public views, so anyone may deploy one
+for a deployment, with the contract's address as its one constructor argument; the deployment
+record lists the one deployed with the contract. Dry-run its call before sending it: where the
+guide and the contract differ, the contract decides.
+
 ## 12. The maker's sign-in
 
 The API does three things for one wallet only: it takes a listing request (M5), gives out the

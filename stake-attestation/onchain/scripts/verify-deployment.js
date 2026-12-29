@@ -131,6 +131,11 @@ async function main() {
   say(eq(await sa.listingFeeWei(), fee), `listing fee ${fee} wei`);
   say(eq(await sa.lens(), dep.contracts.StakeAttestationLens), `lens ${dep.contracts.StakeAttestationLens}`);
   say(eq(await sa.walletImplementation(), dep.contracts.EvaluationWalletImplementation), `wallet implementation ${dep.contracts.EvaluationWalletImplementation}`);
+  // the guide (nextStep) is a contract of its own: a record from before it has none, which is said and is no failure
+  if (dep.contracts.StakeAttestationGuide) {
+    const guide = new Contract(dep.contracts.StakeAttestationGuide, ["function host() view returns (address)"], provider);
+    say(eq(await guide.host(), dep.contracts.StakeAttestation), `guide ${dep.contracts.StakeAttestationGuide} is bound to this contract`);
+  } else console.log("  (no StakeAttestationGuide in this record: deployed before the guide existed)");
   say(eq(getAddress(aggregator), dep.contracts.VerdiktaAggregator), "the record's aggregator is the constructor's");
   say((await sa.listingCount()) === 0n, "no listing yet");
   say((await sa.claimCount()) === 0n, "no claim yet");

@@ -283,7 +283,7 @@ contract BountyEscrowLens {
 
     /// @notice What submitAndStart and startPreparedSubmission take RIGHT NOW: requiredPrepay plus
     ///         the hunter bond.
-    function startValue(uint256 bountyId) external view returns (uint256) {
+    function startValue(uint256 bountyId) public view returns (uint256) {
         return escrow.requiredPrepay(bountyId) + escrow.getBounty(bountyId).bond;
     }
 
@@ -389,7 +389,7 @@ contract BountyEscrowLens {
     ///   "DEAD"           — cannot be started (any more): deadline passed, bounty not open, an
     ///                      in-flight round already passes (that one, or an earlier one, will be paid),
     ///                      or the aggregator refuses the bounty's jury under its live limits (juryProblem)
-    function nextAction(uint256 bountyId, uint256 submissionId) external view returns (string memory) {
+    function nextAction(uint256 bountyId, uint256 submissionId) public view returns (string memory) {
         BountyEscrow.Bounty memory b = escrow.getBounty(bountyId);
         BountyEscrow.Submission memory s = escrow.getSubmission(bountyId, submissionId);
         BountyEscrow.SubmissionStatus st = s.status;
@@ -435,6 +435,54 @@ contract BountyEscrowLens {
             return "RECOVER_REFUND";
         }
         return "DONE";
+    }
+
+    /// @notice nextAction as a transaction to send: the label, and for a label that is a call, the
+    ///         contract to send it to, its calldata, the ETH to attach and the time by which it
+    ///         must be mined (0: none). For a caller with nothing but an RPC: send `data` to
+    ///         `target` with `value`, with the gas limit gasFor(first four bytes of data) gives
+    ///         (a call to the aggregator: its estimate and a quarter more).
+    /// @dev `target` is zero for a label that is no call (AWAIT_*, DONE, DEAD). It is the
+    ///      aggregator for CLOSE_COMMITS and PROMOTE and the escrow for the rest. Anyone may send
+    ///      every call but RERUN, which is the hunter's or the bond funder's. `deadline`: START the
+    ///      bounty's submission deadline; RERUN the re-run window's end, or the submission deadline
+    ///      if sooner; DRAW a day after the round's request; CLOSE_COMMITS and PROMOTE the round's
+    ///      deadline (PROMOTE also lapses 8,191 blocks after the commits closed). The label is
+    ///      what succeeds now, so there is no earliest time: ask again when it says to wait.
+    function nextStep(uint256 bountyId, uint256 submissionId)
+        external
+        view
+        returns (string memory action, address target, bytes memory data, uint256 value, uint256 deadline)
+    {
+        action = nextAction(bountyId, submissionId);
+        bytes32 h = keccak256(bytes(action));
+        BountyEscrow.Submission memory s = escrow.getSubmission(bountyId, submissionId);
+        bytes4 sel;
+        if (h == keccak256("CLOSE_COMMITS") || h == keccak256("PROMOTE") || h == keccak256("DRAW")) {
+            IVerdiktaAggregator agg = escrow.aggregator();
+            (, , , , , , , , uint256 roundDeadline, , , uint256 reqTime) = agg.getRoundInfo(s.verdiktaAggId);
+            if (h != keccak256("DRAW")) {
+                sel = h == keccak256("PROMOTE") ? IVerdiktaAggregator.promote.selector : IVerdiktaAggregator.closeCommits.selector;
+                return (action, address(agg), abi.encodeWithSelector(sel, s.verdiktaAggId), 0, roundDeadline);
+            }
+            (sel, deadline) = (BountyEscrow.drawJury.selector, reqTime + 1 days);
+        } else if (h == keccak256("START")) {
+            (sel, value, deadline) = (BountyEscrow.startPreparedSubmission.selector, startValue(bountyId), escrow.getBounty(bountyId).submissionDeadline);
+        } else if (h == keccak256("RERUN")) {
+            uint256 d = escrow.getBounty(bountyId).submissionDeadline;
+            (sel, value, deadline) = (BountyEscrow.rerunSubmission.selector, escrow.requiredPrepay(bountyId), s.rerunDeadline < d ? s.rerunDeadline : d);
+        } else if (h == keccak256("FINALIZE")) {
+            sel = BountyEscrow.finalizeSubmission.selector;
+        } else if (h == keccak256("CLOSE_FAILED")) {
+            sel = BountyEscrow.closeFailedRound.selector;
+        } else if (h == keccak256("EXPIRE_RERUN")) {
+            sel = BountyEscrow.expireRerun.selector;
+        } else if (h == keccak256("RECOVER_REFUND")) {
+            sel = BountyEscrow.recoverLeftoverEth.selector;
+        } else {
+            return (action, address(0), "", 0, 0);
+        }
+        (target, data) = (address(escrow), abi.encodeWithSelector(sel, bountyId, submissionId));
     }
 
     /// @dev The call that moves a round without a result forward right now (see nextAction).

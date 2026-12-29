@@ -112,6 +112,8 @@ What `create_bounty.js` does in direct mode:
 
 Gas without the site. The scripts size every call themselves, as the site does. A caller with neither can ask the escrow: `gasFor(selector)`, with a call's four-byte selector, returns its `floor`, `headroom` and `cap`, and the limit to send is the node's estimate and a quarter more plus the headroom, at least the floor and at most the cap. A call that starts a jury round has a floor and a headroom, because its cost can grow between the estimate and the block; `closeFailedRound` has a floor, because its estimate can pass with too little gas for the settle inside it.
 
+What to send next without the site. `nextStep(bountyId, submissionId)` on the escrow returns `action`, `target`, `data`, `value` and `deadline`. When `target` is not the zero address the answer is a call that passes now: send `data` to `target` (the escrow, or the aggregator for CLOSE_COMMITS and PROMOTE) with `value`. Anyone may send every such call except RERUN, which is the hunter's or the bond funder's. A zero `target` is a wait (AWAIT_*), DONE or DEAD. The scripts do not use it: they keep their own reviewed checks before signing.
+
 What `submit_to_bounty.js` does in direct mode:
 
 - It reads the bounty and its terms from the escrow, and reads the bounty's evaluation package from IPFS. A package that is not a readable archive with a query and jury models stops the run: no arbiter could evaluate against it.

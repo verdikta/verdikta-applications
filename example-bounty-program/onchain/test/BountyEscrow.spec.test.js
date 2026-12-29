@@ -96,6 +96,18 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
       default: return null;   // AWAIT_*, DONE, DEAD: nothing to send
     }
   }
+  /** Who sends nextStep's call: anyone, but a re-run is the hunter's and a start in the creator window is not the creator's. */
+  function stepSender(f, s, label) {
+    const hunter = f.actors.find((a) => a.address === s.hunter);
+    if (label === "RERUN") return hunter;
+    if (label === "START") return s.status === BigInt(S.PendingCreatorApproval) ? f.other : hunter;
+    return f.other;
+  }
+  /** nextStep's transaction, sent as it stands. */
+  async function stepSend(f, b, sid) {
+    const st = await f.escrow.nextStep(b, sid);
+    return stepSender(f, await f.escrow.getSubmission(b, sid), st.action).sendTransaction({ to: st.target, data: st.data, value: st.value });
+  }
   async function labelSend(f, b, sid, label) {
     const s = await f.escrow.getSubmission(b, sid);
     const hunter = f.actors.find((a) => a.address === s.hunter);
@@ -139,6 +151,25 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
         if (p === null) continue;
         const r = await ok(p);
         if (r !== true) log.push(`step ${step}: P2 ${b.id}/${i} nextAction ${label} but the call reverts: ${reason(r)}`);
+      }
+    }
+    // P2b: nextStep is that label as a transaction: sent as it stands, it succeeds now
+    for (const b of bounties) {
+      const n = await f.escrow.submissionCount(b.id);
+      for (let i = 0n; i < n; i++) {
+        const label = await f.escrow.nextAction(b.id, i);
+        const st = await f.escrow.nextStep(b.id, i);
+        const isCall = (await labelCall(f, b.id, i, label)) !== null;
+        if (st.action !== label) log.push(`step ${step}: P2b ${b.id}/${i} nextStep says ${st.action}, nextAction ${label}`);
+        if ((st.target !== ethers.ZeroAddress) !== isCall) log.push(`step ${step}: P2b ${b.id}/${i} ${label}: target ${st.target}`);
+        if (!isCall) {
+          if (st.data !== "0x" || st.value !== 0n || st.deadline !== 0n) log.push(`step ${step}: P2b ${b.id}/${i} ${label}: a wait with a call`);
+          continue;
+        }
+        const r = await ok(stepSender(f, await f.escrow.getSubmission(b.id, i), label).call({ to: st.target, data: st.data, value: st.value }));
+        if (r !== true) log.push(`step ${step}: P2b ${b.id}/${i} nextStep ${label} reverts as sent: ${reason(r)}`);
+        if (st.deadline !== 0n && st.deadline < BigInt(await time.latest())) log.push(`step ${step}: P2b ${b.id}/${i} ${label}: deadline ${st.deadline} has passed`);
+        if (["START", "RERUN", "DRAW", "CLOSE_COMMITS", "PROMOTE"].includes(label) !== (st.deadline !== 0n)) log.push(`step ${step}: P2b ${b.id}/${i} ${label}: deadline ${st.deadline}`);
       }
     }
   }
@@ -308,7 +339,8 @@ describe("BountyEscrow: documented promises as properties (seeded random walk)",
             const label = await f.escrow.nextAction(b.id, i);
             if (["DONE", "DEAD"].includes(label)) continue;
             if (label === "AWAIT_ORACLE" || label === "AWAIT_EARLIER" || label === "AWAIT_EXPIRY" || label === "AWAIT_SLOT" || label === "AWAIT_CREATOR") continue;
-            const res = await ok(labelSend(f, b.id, i, label));
+            // every other pass sends nextStep's transaction as it stands, with no ABI but nextStep's
+            const res = await ok(pass % 2 ? labelSend(f, b.id, i, label) : stepSend(f, b.id, i));
             if (res !== true) log.push(`liveness: ${b.id}/${i} ${label} reverts: ${reason(res)}`);
             else moved = true;
           }

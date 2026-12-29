@@ -1057,6 +1057,32 @@ describe("BountyEscrow", function () {
         return { bountyId, deadline, A: { ...A, aggId: (await bountyEscrow.getSubmission(bountyId, A.submissionId)).verdiktaAggId }, B };
       }
 
+      it("nextStep gives the label as a transaction: target, calldata, value and deadline; a wait has none", async function () {
+        const f = await loadFixture(deployBountyEscrowFixture);
+        const { bountyEscrow, verdiktaAggregator, hunter2 } = f;
+        const { bountyId, deadline, A, B } = await expiredWindowPair(f);
+        const I = bountyEscrow.interface;
+        // START: the escrow's call, with the prepay and the bond, by the bounty's submission deadline
+        const start = await bountyEscrow.nextStep(bountyId, B.submissionId);
+        expect([...start]).to.deep.equal(["START", bountyEscrow.target,
+          I.encodeFunctionData("startPreparedSubmission", [bountyId, B.submissionId]), await bountyEscrow.startValue(bountyId), BigInt(deadline)]);
+        expect(await bountyEscrow.nextAction(bountyId, B.submissionId)).to.equal("START");
+        // sent as it stands, it starts the round
+        await hunter2.sendTransaction({ to: start.target, data: start.data, value: start.value });
+        expect((await bountyEscrow.getSubmission(bountyId, B.submissionId)).status)
+          .to.equal((await bountyEscrow.getSubmission(bountyId, A.submissionId)).status); // started, as A is
+        // a round in progress: a wait, with nothing to send
+        const label = await bountyEscrow.nextAction(bountyId, A.submissionId);
+        if (label.startsWith("AWAIT")) {
+          expect([...(await bountyEscrow.nextStep(bountyId, A.submissionId))]).to.deep.equal([label, ethers.ZeroAddress, "0x", 0n, 0n]);
+        }
+        // FINALIZE: the escrow's call, no value, no deadline
+        await verdiktaAggregator.setEvaluation(A.aggId, FAILING_SCORES, JUST_CIDS, true);
+        expect([...(await bountyEscrow.nextStep(bountyId, A.submissionId))]).to.deep.equal(["FINALIZE", bountyEscrow.target,
+          I.encodeFunctionData("finalizeSubmission", [bountyId, A.submissionId]), 0n, 0n]);
+        await expect(bountyEscrow.nextStep(bountyId, 99)).to.be.revertedWith("bad submissionId");
+      });
+
       it("Expired window, unstarted: DEAD (not START) once an in-flight sibling already has a passing result", async function () {
         const f = await loadFixture(deployBountyEscrowFixture);
         const { bountyEscrow, verdiktaAggregator, hunter2 } = f;

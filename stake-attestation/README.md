@@ -1789,6 +1789,7 @@ verdikta-attest reveal ./claim --retrigger --yes   # a failed round again, for t
 verdikta-attest claim  ./claim                     # finalize, settle, withdraw: whatever is due
 verdikta-attest appeal ./claim --yes               # an INVALID to the dispute panel, for the live dispute fee
 verdikta-attest keep expire ./claim                # one of the calls anyone may send, when the site's keeper does not
+verdikta-attest keep watch --listing 7              # the site's keeper, run by you: every due call, until Ctrl-C
 ```
 
 On a listing that takes no commit any more, a late claim takes the place of the `commit` line. It has a folder and a
@@ -1948,6 +1949,19 @@ never its value.
   when a dry run from the wallet passes at the latest block; a call that is not due is `NOT_READY`, with the
   contract's reason or the aggregator's error by name, and costs nothing. None moves funds by its caller except
   `promote`'s reward. `finalize`, the claim's `settle` and the draw stay with `claim`.
+- **`keep watch [--once] [--listing <id>] [--interval-ms <n>]`** (2026-12-28; `tool/src/keepWatch.js`) is the loop:
+  the site's keeper, run by anyone from the chain alone, so a listing's claims go on moving with the site away. Each
+  look reads every claim that is not over (ids 1..`claimCount`; a Settled or Expired one is never read again;
+  `--listing` keeps it to one listing) and sends the call due on each, one a claim a look, in the site keeper's order
+  and on its conditions (`server/src/site/keeper.js`): `finalize`; `confirm` inside the lens's `confirmWindow` and not
+  in its last 300 s; `settle` only from the lens's `settleableAt`, so an appeal is never waived, the appeal of the
+  wallet that runs it included; `expire`; `drawJury`; and the aggregator's `closeCommits`, `promote` and `settle` (the
+  last only past the round's deadline). Every call is simulated first and one that would revert is not sent. A step
+  that passed its simulation and was then refused lost a race to another sender; after four of those the step is left
+  alone. Nothing is sent while a transaction of the wallet is not mined. `promote`'s reward stays as the wallet's
+  credit at the aggregator (`keep withdraw-rewards` collects it). It sends nothing that is a party's to decide, and
+  keeps no file. Unlike the site's keeper it does not replace a stuck transaction at its nonce: it waits for it.
+  A node's failure is said and the next look goes on; Ctrl-C or a TERM stops it after the look in hand.
 - **`status`** reads a judged claim's reason from the first block of its justification only (`Execution evidence v1`); jury text
   after it can say anything, and is not read. It shows the settlement safeguards (errata E7-E9), each from the lens: the appeal
   window (`appealDeadline`), the dispute-panel round's kind and result, a confirmation's window (`confirmWindow`), an appeal's

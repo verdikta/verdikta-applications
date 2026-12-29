@@ -72,7 +72,7 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                      address or another), its transaction and block, and what its Settled event paid and left owed
   appeal <claim-dir|claim-id> [--yes]
                      pays the live dispute fee for one round of the dispute panel; prints it, and sends only with --yes
-  keep <verb> [<claim-dir|claim-id>]
+  keep <verb> [<claim-dir|claim-id>] [--once] [--listing <id>] [--interval-ms <n>]
                      one call, sent only when its dry run passes now; anyone may send each, and none of them
                      moves funds by its caller. They are what the site's keeper sends, for when it does not:
                        keep expire <claim-dir|claim-id>        expires a claim nobody can advance any more
@@ -82,6 +82,14 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                        keep promote <claim-dir|claim-id>       promotes the open round; the aggregator pays its caller
                        keep settle-round <claim-dir|claim-id>  settles the open round at the aggregator, past its deadline
                        keep withdraw-rewards                   collects this wallet's credit at the aggregator
+                       keep watch [--once] [--listing <id>] [--interval-ms <n>]
+                     keep watch is the site's keeper, run by you from the chain alone: it looks at every claim
+                     that is not over, sends the call due on each when its dry run passes (finalize, confirm,
+                     settle, expire, the jury's draw, and the round's close-commits, promote and settle-round),
+                     and looks again every 15 s (--interval-ms) until Ctrl-C. --once looks one time; --listing
+                     keeps it to one listing's claims. It settles a claim only from the time anyone may, so it
+                     never waives an appeal, your own included, and it sends nothing that is a party's to
+                     decide (no reveal, appeal, dispute, payment or withdrawal). It keeps no file
   maker <verb> <listing-dir> [--yes] [--wait] [--send-again] [--own-keeper] [--max-wait-ms <n>] [--site <url>] [--escrow-wei <n>] [--expect-paid-until <s>] [--amount-wei <n>] [--nth <n>] [--successor <listing-dir>] [--claim <id>] [--expect-head <id>] [--statement <file>] [--max-fee-wei <n>]
                      a maker's verbs. Another verb's option is a usage error; of the options every command
                      takes (below), keygen reads only --json, since it needs no wallet, chain or site:

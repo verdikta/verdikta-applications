@@ -582,6 +582,17 @@ paid this wallet for `promote`. A call that is not due is refused before anythin
 
     verdikta-attest keep settle-round ./claim                    # one call anyone may send
 
+`keep watch` is the loop: the site's keeper, run by you from the chain alone. It looks at every
+claim that is not over (`--listing <id>` keeps it to one listing), sends the call due on each
+when a dry run passes, one a claim a look, and looks again (every 15 s; `--interval-ms`) until
+it is stopped; `--once` looks one time. It sends what the keeper sends, on the keeper's
+conditions: the draw, the round's three steps at the aggregator, the finalize, a confirmation
+inside its window, an expiry, and a settle only from the time anyone may settle, so it never
+waives an appeal, the appeal of the wallet that runs it included. It sends nothing that is a
+party's to decide: no reveal, appeal, dispute, payment or withdrawal. A step that passed its
+dry run and was then refused four times is left alone: another keeper is sending it. It keeps
+no file, so it can be stopped and started at any time.
+
 A flag is the bare word: with a value (`--yes=false` too, or an empty one), or on a command that
 does not take it, it is a usage error (exit 2), and so is an option on a command that does not
 take it: nothing is read or sent. An option's value follows it or an = (`--listing <listingId>`

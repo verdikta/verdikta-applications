@@ -249,7 +249,7 @@ test('a flag or an option on a command that does not take it is a usage error (e
     await world.refused('status', ['--restart'], '--restart is commit\'s flag: no other command takes it');
     await world.refused('claim', ['--yes'], '--yes is commit\'s, reveal\'s, appeal\'s and maker\'s flag: no other command takes it');
     await world.refused('appeal', ['--max-wait-ms', '5000'], '--max-wait-ms is status\'s and maker\'s option: no other command takes it');
-    await world.refused('claim', ['--listing', '7'], '--listing is check\'s and commit\'s option: no other command takes it');
+    await world.refused('claim', ['--listing', '7'], '--listing is check\'s, commit\'s and keep\'s option: no other command takes it');
     for (const verb of VERBS) {
       for (const [kind, word] of [['flags', 'flag'], ['values', 'option']]) {
         for (const name of allOf(kind).filter((n) => !takes(verb, kind, n))) {
@@ -395,7 +395,7 @@ test('the help and the README say the rule once, for every flag, and nothing of 
   assert.match(section, /A flag is the bare word: written with a value \(`--yes=false` too, or an empty one\) it is a usage error \(exit 2\), and so is a flag or an option on a command that does not take it, as the arguments are read: before the wallet key, the chain or the claim folder\./);
   assert.match(section, /one table says what each command takes \(`TAKES`, `tool\/src\/cli\.js`\)/);
   // what the parser says is the tool's own text, and passes the wording check
-  for (const text of ['--yes takes no value', '--yes is commit\'s, reveal\'s, appeal\'s and maker\'s flag: no other command takes it', '--listing is check\'s and commit\'s option: no other command takes it']) assert.deepEqual(wordingProblems(text), [], text);
+  for (const text of ['--yes takes no value', '--yes is commit\'s, reveal\'s, appeal\'s and maker\'s flag: no other command takes it', '--listing is check\'s, commit\'s and keep\'s option: no other command takes it']) assert.deepEqual(wordingProblems(text), [], text);
 });
 
 test('the two lines of issue #241 on a live listing: `commit --yes=false` signs and pays nothing, and `commit --restart=false` leaves a prepared folder as it is', async () => {

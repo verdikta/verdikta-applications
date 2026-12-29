@@ -11,6 +11,7 @@ import { DEFAULT_RPC_URL } from './context.js';
 import { fail, ToolError } from './errors.js';
 import { createHunter } from './hunter.js';
 import { KEEP_VERBS, KEEP_WITHOUT_CLAIM } from './keep.js';
+import { WATCH_INTERVAL_MAX_MS, WATCH_INTERVAL_MIN_MS, WATCH_INTERVAL_MS } from './keepWatch.js';
 import { withoutProofText } from './forecast.js';
 import { createPinner } from './ipfs.js';
 import { createMaker } from './maker/index.js';
@@ -42,7 +43,7 @@ export const TAKES = Object.freeze({
   status: { flags: ['--wait'], values: ['--max-wait-ms'] },
   claim: { flags: ['--waive-appeal'], values: [] },
   appeal: { flags: ['--yes'], values: [] },
-  keep: { flags: [], values: [] },
+  keep: { flags: ['--once'], values: ['--listing', '--interval-ms'] },
   maker: { flags: ['--yes', '--wait', '--send-again', '--own-keeper'], values: ['--max-wait-ms', '--site', '--escrow-wei', '--expect-paid-until', '--amount-wei', '--nth', '--successor', '--claim', '--expect-head', '--statement', '--max-fee-wei'] },
 });
 
@@ -606,7 +607,54 @@ async function dispatch(verb, args, io, env, write) {
     }
     case 'keep': {
       const [sub, target] = positional;
-      const verbs = Object.keys(KEEP_VERBS);
+      const verbs = [...Object.keys(KEEP_VERBS), 'watch'];
+      const watching = { once: options['--once'] === true, listingId: listingOf(), interval: options['--interval-ms'] };
+      if (sub === 'watch') {
+        // the loop (keepWatch.js): looks at every claim that is not over, sends what is due, and looks again
+        if (target !== undefined) throw usageError('keep watch takes no claim: --listing <id> keeps it to one listing');
+        if (watching.interval !== undefined && !/^[0-9]+$/.test(watching.interval)) throw usageError('--interval-ms is a number');
+        const intervalMs = watching.interval === undefined ? WATCH_INTERVAL_MS : Number(watching.interval);
+        if (intervalMs < WATCH_INTERVAL_MIN_MS || intervalMs > WATCH_INTERVAL_MAX_MS) throw usageError(`--interval-ms is ${WATCH_INTERVAL_MIN_MS} to ${WATCH_INTERVAL_MAX_MS}`);
+        const hunter = createHunter({ ...shared, ...(await walletOptions()) });
+        // Ctrl-C or a TERM ends it after the look in hand: a transaction it sent is waited for, never left half read
+        const stop = new AbortController();
+        const onSignal = () => stop.abort();
+        const signals = watching.once ? [] : ['SIGINT', 'SIGTERM'];
+        for (const name of signals) process.once(name, onSignal);
+        io.signal?.addEventListener?.('abort', onSignal, { once: true });
+        let first = true;
+        let lastFailure = null;
+        const onLook = (look) => {
+          if (json) {
+            // one line a look that has something to say, so a reader takes them as they come
+            if (first || look.failed || look.sent.length || look.lost.length || look.errors.length) write(io.stdout, `${JSON.stringify(look, replacer)}\n`);
+            first = false;
+            return;
+          }
+          if (look.failed) {
+            const text = `${look.failed.code}${look.failed.detail ? `: ${look.failed.detail}` : ''}`;
+            if (text !== lastFailure) out(`A look failed (${text}); looking again.`);
+            lastFailure = text;
+            return;
+          }
+          lastFailure = null;
+          if (first) out(`Watching ${look.open} open claim${look.open === 1 ? '' : 's'} of ${look.claims}${watching.listingId === undefined ? '' : ` on listing ${watching.listingId}`}. A call is sent only when it is due and its dry run passes.${watching.once ? '' : ' Ctrl-C stops it.'}`);
+          first = false;
+          if (look.busy) out('A transaction of this wallet is not mined yet: nothing more is sent until it is.');
+          for (const x of look.sent) out(`Claim ${x.claimId}: sent ${x.step}: ${x.tx ?? x.sent?.map((y) => y.tx).join(', ')}${x.state ? ` (now ${x.state}${x.outcome ? `, ${x.outcome}` : ''})` : x.phase ? ` (its round is now ${x.phase})` : ''}`);
+          for (const x of look.lost) out(`Claim ${x.claimId}: ${x.step} was due, and another sender's call got there first (${x.strikes} of 4)${x.left ? '; this step is left alone from now' : ''}.`);
+          for (const x of look.errors) out(`Claim ${x.claimId}: ${x.code}${x.detail ? `: ${x.detail}` : ''}`);
+          if (look.sent.some((x) => x.step === 'promote') && look.rewardsWei) out(`This wallet's credit at the aggregator is ${eth(look.rewardsWei)}: keep withdraw-rewards collects it.`);
+        };
+        try {
+          const total = await hunter.keepWatch({ once: watching.once, intervalMs, listingId: watching.listingId ?? null, signal: stop.signal, onLook });
+          if (!json) out(`${total.stopped ? 'Stopped' : 'Done'}: ${total.looks} look${total.looks === 1 ? '' : 's'}, ${total.sent} call${total.sent === 1 ? '' : 's'} sent.`);
+        } finally {
+          for (const name of signals) process.removeListener(name, onSignal);
+        }
+        return 0;
+      }
+      if (watching.once || watching.listingId !== undefined || watching.interval !== undefined) throw usageError('--once, --listing and --interval-ms are keep watch\'s');
       if (!Object.hasOwn(KEEP_VERBS, sub ?? '')) throw usageError(`keep needs a verb: ${verbs.slice(0, -1).join(', ')} or ${verbs.at(-1)}`);
       const alone = KEEP_WITHOUT_CLAIM.includes(sub);
       if (alone && target !== undefined) throw usageError(`keep ${sub} takes no claim`);

@@ -6,6 +6,7 @@ import { runClaim, runDraw, runFinalize, runSettle, runWithdraw } from './claim.
 import { runCommit } from './commit.js';
 import { fail } from './errors.js';
 import { runKeep } from './keep.js';
+import { runKeepWatch, watchOnce } from './keepWatch.js';
 import { inspectListing } from './listing.js';
 import { makeContext } from './context.js';
 import { runReveal } from './reveal.js';
@@ -71,6 +72,15 @@ export function createHunter(options = {}) {
      * @param {string} verb @param {{ claimId?: bigint, claimDir?: string }} [o]
      */
     keep: (verb, o) => runKeep(ctx, verb, o),
+    /**
+     * The site's keeper, from the chain alone (keepWatch.js): looks at every claim that is not over, sends the call
+     * due on each (finalize, confirm, settle from settleableAt, expire, the draw and the round's steps at the
+     * aggregator), and looks again until `signal` aborts, or once with `once`.
+     * @param {{ once?: boolean, intervalMs?: number, listingId?: bigint|null, signal?: AbortSignal, onLook?: (look: object) => void }} [o]
+     */
+    keepWatch: (o) => runKeepWatch(ctx, o),
+    /** One look of keepWatch, with the memory `mem` of the looks before it (newWatchMemory). */
+    keepWatchOnce: (mem, o) => watchOnce(ctx, mem, o),
     readListing: async (listingId) => {
       await ctx.ensureChain();
       const listing = await inspectListing(ctx, listingId);

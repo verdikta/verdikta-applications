@@ -142,7 +142,7 @@ test('confirm: a judged claim that awaits the dispute panel\'s confirmation gets
 test('keep on the command line: a verb is needed, a claim where one is taken, and none where it is not', async () => {
   const none = await runCli(w, ['keep']);
   assert.notEqual(none.code, 0);
-  assert.match(none.stderr, /keep needs a verb: expire, confirm, recover, close-commits, promote, settle-round or withdraw-rewards/);
+  assert.match(none.stderr, /keep needs a verb: expire, confirm, recover, close-commits, promote, settle-round, withdraw-rewards or watch/);
   const noClaim = await runCli(w, ['keep', 'promote']);
   assert.match(noClaim.stderr, /this needs a claim folder or a claim id/);
   const extra = await runCli(w, ['keep', 'withdraw-rewards', '3']);

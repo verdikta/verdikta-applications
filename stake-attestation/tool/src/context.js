@@ -201,7 +201,7 @@ export function makeContext(options = {}) {
     return ctx.provider.call({ from, to: ctx.contract, data, value, ...(gasLimit ? { gasLimit } : {}) });
   });
 
-  // `to`: the contract, or for the keep verbs' round steps its aggregator (the contract's verdikta(), keep.js).
+  // `to`: the contract, or for the keep verbs' round steps its listing's aggregator (the contract's aggregatorOf, keep.js).
   // No other address is ever passed.
   ctx.estimate = ({ data, value = 0n, to = ctx.contract }) => ctx.rpc(async () => {
     const from = await ctx.hunterAddress();
@@ -317,10 +317,35 @@ export function makeContext(options = {}) {
     return { receipt, hash: rec.hash };
   };
 
-  ctx.aggregator = async () => {
-    const address = await ctx.read('verdikta');
-    return new Contract(address, AGGREGATOR_ABI, ctx.provider);
+  /**
+   * The aggregator of a listing: the one it was listed with, which it keeps for its whole life (the contract's
+   * aggregatorOf), whatever aggregator the owner has named for new listings since (setVerdikta). Without a listing: the
+   * one a listing made now takes (verdikta()). A contract from before aggregatorOf has one aggregator for every
+   * listing, and answers with that. Every aggregator met is kept in ctx.aggregatorsMet (address -> Contract).
+   */
+  const listingAggregators = new Map();
+  ctx.aggregatorsMet = new Map();
+  ctx.aggregator = async (listingId = null) => {
+    const key = listingId === null || listingId === undefined ? null : BigInt(listingId).toString();
+    let address = key === null ? null : listingAggregators.get(key);
+    if (!address) {
+      if (key !== null) {
+        try {
+          address = await ctx.read('aggregatorOf', [BigInt(key)]);
+        } catch (err) {
+          if (err?.code !== 'CONTRACT_REFUSED') throw err; // a contract with no aggregatorOf: its one aggregator
+        }
+        if (address && /^0x0{40}$/.test(address)) throw fail('CONTRACT_REFUSED', `Listing ${key} is not on the contract.`);
+      }
+      address ??= await ctx.read('verdikta');
+      if (key !== null) listingAggregators.set(key, address); // fixed when it was listed
+    }
+    if (!ctx.aggregatorsMet.has(address)) ctx.aggregatorsMet.set(address, new Contract(address, AGGREGATOR_ABI, ctx.provider));
+    return ctx.aggregatorsMet.get(address);
   };
+
+  /** The aggregator a claim's rounds run on: its listing's. */
+  ctx.aggregatorOfClaim = async (claimId) => ctx.aggregator((await ctx.read('getClaim', [claimId])).listingId);
 
   return ctx;
 }

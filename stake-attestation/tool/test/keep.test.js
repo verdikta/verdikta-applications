@@ -66,7 +66,7 @@ test('the round\'s steps at the aggregator: close-commits after T+, promote two 
   const cli = await runCli(w, ['keep', 'withdraw-rewards']);
   assert.equal(cli.code, 0, cli.stderr);
   assert.match(cli.stdout, /Sent withdrawEth: 0x[0-9a-f]{64}/);
-  assert.match(cli.stdout, /Withdrew .* ETH from the aggregator\./);
+  assert.match(cli.stdout, new RegExp(`Withdrew .* ETH from the aggregator ${w.aggregator.target}\\.`));
   assert.equal(await w.aggregator.ethOwed(hunter), 0n);
   assert.ok(await w.provider.getBalance(hunter) > before, 'the reward is more than the withdrawal\'s fee');
   await assert.rejects(w.hunter().keep('withdraw-rewards'), (err) => err.code === 'NOTHING_TO_WITHDRAW');

@@ -139,7 +139,7 @@ test('keep watch --once on the command line says what it sent; its options are r
     [['keep', 'watch', '--interval-ms', '5'], /--interval-ms is 1000 to 3600000/],
     [['keep', 'watch', '--interval-ms', 'soon'], /--interval-ms is a number/],
     [['keep', 'watch', '--listing', 'x'], /--listing is a listing id/],
-    [['keep', 'expire', '3', '--once'], /--once, --listing and --interval-ms are keep watch's/],
+    [['keep', 'expire', '3', '--once'], /--once and --interval-ms are keep watch's, and --listing is keep watch's and keep withdraw-rewards'/],
     [['keep'], /keep needs a verb: expire, confirm, recover, close-commits, promote, settle-round, withdraw-rewards or watch/],
   ]) {
     const r = await runCli(w, args);
@@ -151,6 +151,7 @@ test('keep watch --once on the command line says what it sent; its options are r
 // ---- the loop's own rules, on a chain that is told what to answer ----
 
 /** A context whose one claim is Revealed with a finalize that passes its dry run; `send` decides what a send does. */
+const AGG = { ethOwed: async () => 0n, getAddress: async () => '0x' + '33'.repeat(20) };
 function scripted({ send = async () => ({ hash: '0xabc', receipt: {} }), pending = 0, claimCount = 1n, readFails = () => false } = {}) {
   const calls = { sends: 0, sleeps: 0 };
   const ctx = {
@@ -176,7 +177,9 @@ function scripted({ send = async () => ({ hash: '0xabc', receipt: {} }), pending
       throw new Error(`unexpected read ${name}`);
     },
     readSettled: async () => ({ outcome: 0n }),
-    aggregator: async () => ({ ethOwed: async () => 0n, getAddress: async () => '0x' + '33'.repeat(20) }),
+    aggregator: async () => AGG,
+    aggregatorOfClaim: async () => AGG,
+    aggregatorsMet: new Map([['0x' + '33'.repeat(20), AGG]]),
     sendSimple: async (x) => { calls.sends += 1; return send(x); },
   };
   return ctx;

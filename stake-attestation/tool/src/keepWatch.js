@@ -94,7 +94,7 @@ async function dueOn(ctx, mem, from, claimId, state, chainTime) {
       if (action === 'settleRound' && (r.deadline === 0n || chainTime <= r.deadline)) continue;
       key = `${key}:${r.requestId}:${Number(r.phase)}`;
       if (AGGREGATOR_CALLS[action]) {
-        to = await (await ctx.aggregator()).getAddress();
+        to = await (await ctx.aggregatorOfClaim(claimId)).getAddress(); // the claim's listing's, never "the" aggregator
         data = aggregatorIface.encodeFunctionData(AGGREGATOR_CALLS[action], [r.requestId]);
       } else data = ctx.encode('drawJury', [claimId]);
     } else {
@@ -170,9 +170,13 @@ export async function watchOnce(ctx, mem, { listingId = null } = {}) {
       }
     }
   }
-  // promote's rewards, credited to this wallet at the aggregator: said, never collected here
+  // promote's rewards, credited to this wallet at each aggregator met (the one new listings take, and each claim's
+  // listing's): their sum is said, never collected here
   try {
-    out.rewardsWei = await ctx.rpc(async () => (await ctx.aggregator()).ethOwed(from));
+    await ctx.aggregator();
+    let sum = 0n;
+    for (const a of ctx.aggregatorsMet.values()) sum += await ctx.rpc(() => a.ethOwed(from));
+    out.rewardsWei = sum;
   } catch (err) {
     if (!(err instanceof ToolError)) throw err;
   }

@@ -177,7 +177,75 @@ describe('a node that answers a revert with its data, not an error', () => {
       assert.deepEqual(actions(r), [['drawJury', String(claimId)]]);
       assert.equal((await roundOf(ctx, (await ctx.sa.getClaim(claimId)).requestId)).phase, 3n, 'drawn: the commit phase');
     } finally {
-      await site.close?.();
+      site.close();
+    }
+  });
+});
+
+// The owner may name another aggregator for new listings (setVerdikta, in force 2 days later). A
+// listing keeps the one it was listed with, so the keeper sends a round's steps to its claim's
+// listing's aggregator, and looks for its rewards at each.
+describe('two aggregators: a listing keeps the one it was listed with', () => {
+  const MEDIUM = { K: 8, M: 5, N: 4, P: 3, timeout: 900 };
+  const roundAt = async (aggregator, aggId) => {
+    const r = await aggregator.getRoundInfo(aggId);
+    return { phase: r.phase, windowEnd: r.windowEnd, deadline: r.deadline };
+  };
+
+  test('after a switch, an old listing\'s round is driven at the old aggregator and a new listing\'s at the new one; rewards are withdrawn from both', async () => {
+    const ctx = await chainContext();
+    const first = ctx.aggregator;
+    const second = await (await ctx.hre.ethers.getContractFactory('MockVerdiktaAggregator')).deploy();
+    await second.waitForDeployment();
+    const oracle = { ...testConfig().oracle, jury: MEDIUM };
+    const old = await listing(ctx, { oracle });
+    await (await ctx.sa.connect(ctx.owner).setVerdikta(second.target)).wait();
+    await increaseTime(ctx, 2 * 86400 + 1);
+    assert.equal(await ctx.sa.verdikta(), second.target, 'new listings take the second');
+    const neu = await listing(ctx, { oracle });
+    assert.equal(await ctx.sa.aggregatorOf(old.listingId), first.target);
+    assert.equal(await ctx.sa.aggregatorOf(neu.listingId), second.target);
+
+    const a = await revealedClaim(ctx, ctx.hunters[0], old.listingId);
+    const b = await revealedClaim(ctx, ctx.hunters[1], neu.listingId);
+    const ids = { [String(a)]: (await ctx.sa.getClaim(a)).requestId, [String(b)]: (await ctx.sa.getClaim(b)).requestId };
+    const at = { [String(a)]: first, [String(b)]: second };
+    const inflights = [];
+    const site = siteFor(ctx, { env: ROUNDS_ON, keeperHooks: { beforeBroadcast: () => inflights.push(structuredClone(site.store.state.keeper.inflight)) } });
+    try {
+      await mine(ctx, 2);
+      let r = await cycle(site);
+      assert.deepEqual(actions(r), [['drawJury', String(a)], ['drawJury', String(b)]]);
+      for (const id of [a, b]) {
+        assert.equal((await roundAt(at[String(id)], ids[String(id)])).phase, 3n, 'drawn where the listing runs');
+        await (await at[String(id)].scriptCommits(ids[String(id)], 5)).wait();
+      }
+      const ends = await Promise.all([a, b].map(async (id) => (await roundAt(at[String(id)], ids[String(id)])).windowEnd));
+      const end = ends.reduce((x, y) => (x > y ? x : y));
+      await increaseTime(ctx, Number(end - BigInt(await latestTimestamp(ctx)) + 1n));
+
+      r = await cycle(site);
+      assert.deepEqual(actions(r), [['closeCommits', String(a)], ['closeCommits', String(b)]]);
+      const closes = inflights.filter((x) => x.action === 'closeCommits');
+      assert.deepEqual(closes.map((x) => [String(x.claimId), x.to, x.aggId]), [
+        [String(a), first.target, ids[String(a)]],
+        [String(b), second.target, ids[String(b)]],
+      ], 'each closeCommits went to its claim\'s listing\'s aggregator');
+      assert.equal((await roundAt(first, ids[String(a)])).phase, 4n);
+      assert.equal((await roundAt(second, ids[String(b)])).phase, 4n);
+
+      await mine(ctx, 2);
+      r = await cycle(site);
+      assert.deepEqual(actions(r).filter(([x]) => x === 'promote'), [['promote', String(a)], ['promote', String(b)]]);
+      // one withdrawal a cycle with nothing else to send: the next cycle takes the other aggregator's
+      await cycle(site);
+      await cycle(site);
+      assert.equal(await first.ethOwed(ctx.keeperAddress), 0n, 'the reward at the old aggregator was withdrawn');
+      assert.equal(await second.ethOwed(ctx.keeperAddress), 0n, 'and the one at the new aggregator');
+      const withdrawals = inflights.filter((x) => x.action === 'withdraw').map((x) => x.to);
+      assert.deepEqual([...new Set(withdrawals)].sort(), [first.target, second.target].sort());
+    } finally {
+      site.close();
     }
   });
 });

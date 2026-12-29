@@ -34,11 +34,8 @@ interface IKeeperShortlist {
 ///   Created once by the host's constructor (msg.sender at construction is the host); no setter.
 contract StakeAttestationLens {
     StakeAttestation public immutable host;
-    IVerdiktaAggregator public immutable verdikta;
-
-    constructor(IVerdiktaAggregator verdikta_) {
+    constructor() {
         host = StakeAttestation(payable(msg.sender));
-        verdikta = verdikta_;
     }
 
     /// @dev Reached when the host forwards a selector neither contract implements: a readable
@@ -74,6 +71,31 @@ contract StakeAttestationLens {
         require(address(this) == address(host), "call at the StakeAttestation address");
         bytes32 slot = ClaimRules.excludedClassesSlot(listingId);
         assembly ("memory-safe") { excluded := sload(slot) }
+    }
+
+    /// @notice How long after setVerdikta a new aggregator starts taking new listings.
+    uint256 public constant VERDIKTA_DELAY = ClaimRules.VERDIKTA_DELAY;
+
+    /// @notice The aggregator a listing made now takes: the one the owner last named
+    ///         (setVerdikta) once its delay has passed, the one before it until then. Listings
+    ///         already made keep theirs (aggregatorOf). Like the two views below it reads the
+    ///         namespaced slot ClaimRules.aggregators names, which is the host's storage: at the
+    ///         StakeAttestation address directly, otherwise through it.
+    function verdikta() external view returns (IVerdiktaAggregator) {
+        if (address(this) != address(host)) return StakeAttestationLens(address(host)).verdikta();
+        return ClaimRules.currentAggregator();
+    }
+
+    /// @notice The aggregator the owner last named, and (nextVerdiktaFrom) the time from which
+    ///         new listings take it. Equal to verdikta() once that time has come.
+    function nextVerdikta() external view returns (IVerdiktaAggregator) {
+        if (address(this) != address(host)) return StakeAttestationLens(address(host)).nextVerdikta();
+        return ClaimRules.aggregators().next;
+    }
+
+    function nextVerdiktaFrom() external view returns (uint256) {
+        if (address(this) != address(host)) return StakeAttestationLens(address(host)).nextVerdiktaFrom();
+        return ClaimRules.aggregators().from;
     }
 
     /// @notice Whether the claim's one re-trigger after a round that ran has been used (review
@@ -131,7 +153,7 @@ contract StakeAttestationLens {
     ///         prepay; it funds the evaluation and its unspent part comes back.
     function commitPrice(uint256 listingId) external view returns (uint256) {
         StakeAttestation.Listing memory l = host.getListing(listingId);
-        return l.bondWei + _liveFee(l);
+        return l.bondWei + _liveFee(l, listingId);
     }
 
     /// @notice What each juror of a listing's rounds is paid at most now (ClaimRules.jurorFee): the
@@ -139,7 +161,7 @@ contract StakeAttestationLens {
     ///         claim round's and a dispute-panel round's.
     function jurorFees(uint256 listingId) external view returns (uint256 claimRound, uint256 disputeRound) {
         StakeAttestation.OracleParams memory o = host.getListing(listingId).oracle;
-        uint256 ceiling = verdikta.maxOracleFee();
+        uint256 ceiling = host.aggregatorOf(listingId).maxOracleFee();
         return (
             ClaimRules.jurorFee(o.maxOracleFee, ceiling, o.minOracleFee),
             ClaimRules.jurorFee(o.disputeMaxOracleFee, ceiling, o.minOracleFee)
@@ -158,14 +180,14 @@ contract StakeAttestationLens {
         if (c.state == StakeAttestation.ClaimState.Revealed) (requestId, wallet) = (c.requestId, c.evalWallet);
         else if (c.state == StakeAttestation.ClaimState.Disputed) (requestId, wallet) = (c.disputeRequestId, c.disputeWallet);
         else return (requestId, wallet, 0, 0);
-        (phase, , , , , , , , deadline, , , ) = verdikta.getRoundInfo(requestId);
+        (phase, , , , , , , , deadline, , , ) = host.aggregatorOf(c.listingId).getRoundInfo(requestId);
     }
 
     /// @notice The ETH reveal() needs on top of the claim's prepay now (erratum E3): the live
     ///         maxTotalFee less the prepay, or 0 when the prepay already covers it.
     function revealTopUp(uint256 claimId) external view returns (uint256) {
         StakeAttestation.Claim memory c = host.getClaim(claimId);
-        uint256 live = _liveFee(host.getListing(c.listingId));
+        uint256 live = _liveFee(host.getListing(c.listingId), c.listingId);
         return live > c.prepayWei ? live - c.prepayWei : 0;
     }
 
@@ -247,7 +269,7 @@ contract StakeAttestationLens {
     ///         is accepted by dispute() and appeal(); it funds the round's request and its unspent
     ///         part comes back to whoever paid it.
     function disputeFee(uint256 listingId) external view returns (uint256) {
-        return _disputeFee(host.getListing(listingId));
+        return _disputeFee(host.getListing(listingId), listingId);
     }
 
     /// @notice The maker may dispute the claim before this time: judgedAt + disputeWindow for a
@@ -288,11 +310,11 @@ contract StakeAttestationLens {
     function retriggerTopUp(uint256 claimId) external view returns (uint256) {
         StakeAttestation.Claim memory c = host.getClaim(claimId);
         StakeAttestation.Listing memory l = host.getListing(c.listingId);
-        if (_appealRetriggerable(c)) return _disputeFee(l);
+        if (_appealRetriggerable(c)) return _disputeFee(l, c.listingId);
         if (c.state != StakeAttestation.ClaimState.RoundFailed) return 0;
         if (_retriggerSpent(claimId, c)) return 0;
         uint256 held = c.requestId == bytes32(0) ? c.prepayWei : 0;
-        uint256 live = _liveFee(l);
+        uint256 live = _liveFee(l, c.listingId);
         return live > held ? live - held : 0;
     }
 
@@ -306,14 +328,15 @@ contract StakeAttestationLens {
     function juryProblem(uint256 listingId) external view returns (string memory) {
         IVerdiktaAggregator.Jury memory j = host.getListing(listingId).oracle.jury;
         uint256 t = j.timeout;
-        try IAggregatorLimits(address(verdikta)).tPlus() returns (uint40 tp) {
+        IVerdiktaAggregator agg = host.aggregatorOf(listingId);
+        try IAggregatorLimits(address(agg)).tPlus() returns (uint40 tp) {
             if (t <= tp) return "timeout at or below tPlus";
         } catch {}
         if (t < 900) return "timeout below 900 s";   // AggregatorLib.MIN_TIMEOUT, whatever T+ is
-        if (t > verdikta.maxTimeout()) return "timeout above maxTimeout";
+        if (t > agg.maxTimeout()) return "timeout above maxTimeout";
         if (t > 1 days) return "timeout above one day";
-        if (j.K > verdikta.maxJury()) return "K above maxJury";
-        try IAggregatorLimits(address(verdikta)).keeper() returns (address k) {
+        if (j.K > agg.maxJury()) return "K above maxJury";
+        try IAggregatorLimits(address(agg)).keeper() returns (address k) {
             try IKeeperShortlist(k).shortlistSize() returns (uint16 sl) {
                 if (j.K > sl) return "K above the keeper's shortlist";
             } catch {}
@@ -409,12 +432,12 @@ contract StakeAttestationLens {
             && c.dispute == StakeAttestation.DisputeResult.NoVerdict && !c.appealRetriggered;
     }
 
-    function _disputeFee(StakeAttestation.Listing memory l) private view returns (uint256) {
-        return ClaimRules.roundFee(verdikta, l.oracle.disputeMaxOracleFee, l.oracle.minOracleFee, l.oracle.withBeacons, l.oracle.jury.K, l.oracle.jury.P);
+    function _disputeFee(StakeAttestation.Listing memory l, uint256 listingId) private view returns (uint256) {
+        return ClaimRules.roundFee(host.aggregatorOf(listingId), l.oracle.disputeMaxOracleFee, l.oracle.minOracleFee, l.oracle.withBeacons, l.oracle.jury.K, l.oracle.jury.P);
     }
 
-    function _liveFee(StakeAttestation.Listing memory l) private view returns (uint256) {
-        return ClaimRules.roundFee(verdikta, l.oracle.maxOracleFee, l.oracle.minOracleFee, l.oracle.withBeacons, l.oracle.jury.K, l.oracle.jury.P);
+    function _liveFee(StakeAttestation.Listing memory l, uint256 listingId) private view returns (uint256) {
+        return ClaimRules.roundFee(host.aggregatorOf(listingId), l.oracle.maxOracleFee, l.oracle.minOracleFee, l.oracle.withBeacons, l.oracle.jury.K, l.oracle.jury.P);
     }
 
     // ---------------------------------------------------------------- listing views moved from the host

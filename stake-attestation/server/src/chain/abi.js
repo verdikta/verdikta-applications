@@ -11,7 +11,7 @@ export const stakeAttestation = new Interface(STAKE_ATTESTATION_ABI);
 
 /**
  * What the keeper calls on the v2 Verdikta aggregator (onchain/contracts/interfaces/IVerdiktaAggregator.sol;
- * its address is the contract's verdikta()): the round's timing, the permissionless steps of a round
+ * a listing's is the contract's aggregatorOf(listingId), and verdikta() the one new listings take): the round's timing, the permissionless steps of a round
  * in flight (closeCommits, promote, settle), and the keeper's own credit (promote rewards, draw
  * rewards after 30 s). Its settle(bytes32) and EvaluationFailed(bytes32, uint8) share their names with
  * StakeAttestation's settle(uint256) and EvaluationFailed(uint256, uint256, bytes32, bool): the

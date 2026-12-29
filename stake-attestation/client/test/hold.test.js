@@ -390,7 +390,7 @@ test('the page may say a finding can still be filed as a late claim, with no awa
   assert.match(H.late, /late claim/);
   assert.match(H.late, /judged and recorded/);
   assert.match(H.late, /no award/);
-  assert.match(fn(SOURCE, 'lateClaim'), /ClaimLogic\.commit\(\s*_claims, l, verdikta, listingId, claimId, archiveHash, ciphertextSha256, msg\.value, true, _heldAt\[listingId\] != 0\s*\);/);
+  assert.match(fn(SOURCE, 'lateClaim'), /ClaimLogic\.commit\(\s*_claims, l, _aggregatorOf\[listingId\], listingId, claimId, archiveHash, ciphertextSha256, msg\.value, true, _heldAt\[listingId\] != 0\s*\);/);
   assert.match(fn(LENS, 'acceptsLateClaims'), /\|\| host\.heldAt\(listingId\) != 0;/);
   // a late claim is never one of pendingClaims, and settle pays a late claim no award
   assert.match(LOGIC, /if \(late\) \{[\s\S]*?c\.late = true;\s*l\.lateClaims \+= 1;[\s\S]*?\} else \{\s*l\.pendingClaims \+= 1;/);

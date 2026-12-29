@@ -513,7 +513,14 @@ describe("StakeAttestation: the maker's hold (P39)", function () {
       "function excludeClasses(uint256 listingId, uint256 excluded)",
       "function excludedClasses(uint256 listingId) view returns (uint256 excluded)",
       // the contract's version, for a caller with an address alone (dispatcher TODO, next iteration, item 15)
-      "function version() view returns (string)"];
+      "function version() view returns (string)",
+      // the owner-set aggregator (2026-12-29): verdikta() itself is a fragment from before, unchanged
+      "event VerdiktaSet(address indexed current, address indexed next, uint256 from)",
+      "function setVerdikta(address v)",
+      "function nextVerdikta() view returns (address)",
+      "function nextVerdiktaFrom() view returns (uint256)",
+      "function aggregatorOf(uint256 listingId) view returns (address)",
+      "function VERDIKTA_DELAY() view returns (uint256)"];
 
     it("additive: every fragment the merged ABI had before the hold is unchanged, and the additions are hold, heldAt and Held", function () {
       const lines = mergedAbi(hre.artifacts).map((x) => ethers.Fragment.from(x).format("full"));

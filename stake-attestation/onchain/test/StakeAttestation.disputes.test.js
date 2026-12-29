@@ -60,8 +60,8 @@ const balanceOf = (a) => ethers.provider.getBalance(a.target ?? a.address ?? a);
 async function deployWithHarness() {
   const f = await deploy();
   const args = [f.aggregator.target, f.owner.address, f.feeRecipient.address, H.LISTING_FEE];
-  const d = await (await linkedFactory("StakeAttestationHarness")).deploy(...args);
-  return { ...f, harness: new ethers.Contract(d.target, H.mergedAbi("StakeAttestationHarness"), f.owner) };
+  const d = await (await linkedFactory("StakeAttestationClaimHarness")).deploy(...args);
+  return { ...f, harness: new ethers.Contract(d.target, H.mergedAbi("StakeAttestationClaimHarness"), f.owner) };
 }
 
 // One claim revealed and judged `vector` on `listingId`.

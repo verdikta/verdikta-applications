@@ -25,8 +25,13 @@
 //   - settle(aggId) on the aggregator, after the round's deadline, its jury's timeout from the draw (phases 3-5). finalize settles a
 //     dead round itself and comes first, so this is sent only when finalize is not due.
 // The claim's own actions come first. Rewards credited to the keeper (promote's) are withdrawn at
-// the end of a cycle with nothing else to send, once they reach SA_KEEPER_WITHDRAW_MIN_WEI. The
-// aggregator is the contract's verdikta(), read once.
+// the end of a cycle with nothing else to send, once they reach SA_KEEPER_WITHDRAW_MIN_WEI.
+//
+// Which aggregator: a listing's rounds run on the aggregator it was listed with, for its whole
+// life (the contract's aggregatorOf(listingId)), and the owner may name another for new listings
+// (setVerdikta). So a round action goes to its claim's listing's aggregator, never to "the"
+// aggregator, and rewards are looked for at each aggregator this process has met: the one new
+// listings take (verdikta(), read each cycle), the one named next, and each claim's own.
 //
 // finalize serves every round, the dispute panel's three kinds (the maker's dispute, a
 // confirmation, the hunter's appeal) included. settle is sent only from the lens's settleableAt,
@@ -146,25 +151,50 @@ export function createKeeper({ provider, store, chain, cfg, wallet, projection, 
   const ORDER = ['finalize', 'confirm', 'settle', 'expire', ...ROUND_ACTIONS];
   const margins = confirmMargins(cfg);
 
-  let aggregatorAddress = null;
-  /** The aggregator, the contract's verdikta(), read once. */
-  async function aggregator() {
-    if (!aggregatorAddress) {
-      const [a] = stakeAttestation.decodeFunctionResult('verdikta', await provider.call(tx(chain.address, stakeAttestation.encodeFunctionData('verdikta', []))));
-      aggregatorAddress = a;
+  const saRead = async (fn, args = []) => stakeAttestation.decodeFunctionResult(fn, await provider.call(tx(chain.address, stakeAttestation.encodeFunctionData(fn, args))));
+  const listingAggregator = new Map(); // listingId -> its aggregator: fixed when it was listed, so kept
+  const met = new Set(); // every aggregator met by this process: where the keeper's rewards may wait
+  let withdrawAt = null; // the aggregator withdrawDue last found a credit at
+
+  /** The aggregator a claim's rounds run on: its listing's (aggregatorOf), whatever new listings take now. */
+  async function aggregatorOfClaim(claimId) {
+    const [claim] = await saRead('getClaim', [claimId]);
+    const listingId = claim.listingId.toString();
+    if (!listingAggregator.has(listingId)) {
+      let a = null;
+      try {
+        [a] = await saRead('aggregatorOf', [listingId]);
+      } catch {
+        // a contract from before aggregatorOf: its one aggregator, below
+      }
+      if (!a || /^0x0{40}$/.test(a)) [a] = await saRead('verdikta');
+      listingAggregator.set(listingId, a);
+      met.add(a);
     }
-    return aggregatorAddress;
+    return listingAggregator.get(listingId);
   }
-  const aggRead = async (fn, args = []) => aggregatorInterface.decodeFunctionResult(fn, await provider.call(tx(await aggregator(), aggregatorInterface.encodeFunctionData(fn, args))));
+
+  /** The aggregators the keeper's rewards may wait at: those met, with the one new listings take and the one named next. */
+  async function rewardAggregators() {
+    met.add((await saRead('verdikta'))[0]);
+    try {
+      met.add((await saRead('nextVerdikta'))[0]);
+    } catch {
+      // a contract from before setVerdikta: one aggregator, and none named next
+    }
+    return [...met];
+  }
 
   /**
    * The call an action makes: { to, data }. StakeAttestation's actions take the claim; the
    * aggregator's take the round's aggId (recorded with the call, so a re-send targets the same
-   * round); withdraw takes nothing. A record from before the round actions has no `to`: the contract.
+   * round) and go to the claim's listing's aggregator; withdraw takes nothing and goes to `to`
+   * (a recorded call's target) or to the aggregator withdrawDue found the credit at. A record
+   * from before the round actions has no `to`: the contract.
    */
-  async function callOf(action, claimId, aggId = null) {
-    if (action === 'withdraw') return { to: await aggregator(), data: aggregatorInterface.encodeFunctionData('withdrawEth', []) };
-    if (AGGREGATOR_CALLS[action]) return { to: await aggregator(), data: aggregatorInterface.encodeFunctionData(AGGREGATOR_CALLS[action], [aggId]) };
+  async function callOf(action, claimId, aggId = null, to = null) {
+    if (action === 'withdraw') return { to: to ?? withdrawAt ?? (await rewardAggregators())[0], data: aggregatorInterface.encodeFunctionData('withdrawEth', []) };
+    if (AGGREGATOR_CALLS[action]) return { to: await aggregatorOfClaim(claimId), data: aggregatorInterface.encodeFunctionData(AGGREGATOR_CALLS[action], [aggId]) };
     return { to: chain.address, data: stakeAttestation.encodeFunctionData(action, [claimId]) };
   }
 
@@ -187,8 +217,8 @@ export function createKeeper({ provider, store, chain, cfg, wallet, projection, 
    * Whether `action` on the claim would succeed now: the stored state allows it, the lens's time
    * for it has come (settle: settleableAt; confirm: inside confirmWindow), and a simulation passes.
    */
-  async function isDue(action, claimId, known = null, margin = margins.send, aggId = null) {
-    if (action === 'withdraw') return withdrawDue();
+  async function isDue(action, claimId, known = null, margin = margins.send, aggId = null, to = null) {
+    if (action === 'withdraw') return withdrawDue(to);
     const state = known ?? await claimState(claimId);
     if (!ACTION_STATES[action].includes(state)) return false;
     if (ROUND_ACTIONS.includes(action)) return Boolean(await roundDue(action, claimId, aggId));
@@ -230,17 +260,26 @@ export function createKeeper({ provider, store, chain, cfg, wallet, projection, 
     }
   }
 
-  /** Whether the keeper's own credit at the aggregator is worth withdrawing now, and the call passes. */
-  async function withdrawDue() {
-    const [owed] = await aggRead('ethOwed', [address]);
+  /**
+   * Whether the keeper's own credit at an aggregator is worth withdrawing now, and the call passes:
+   * at `at` (a recorded withdrawal's target) or at the first of the aggregators met that holds
+   * enough, which callOf('withdraw') then targets.
+   */
+  async function withdrawDue(at = null) {
     const min = BigInt(cfg.withdrawMinWei ?? 0);
-    if (owed === 0n || owed < min) return false;
-    const call = await callOf('withdraw');
-    try {
-      return await simulates(call.to, call.data);
-    } catch {
-      return false;
+    for (const to of at ? [at] : await rewardAggregators()) {
+      try {
+        const [owed] = aggregatorInterface.decodeFunctionResult('ethOwed', await provider.call(tx(to, aggregatorInterface.encodeFunctionData('ethOwed', [address]))));
+        if (owed === 0n || owed < min) continue;
+        if (await simulates(to, aggregatorInterface.encodeFunctionData('withdrawEth', []))) {
+          withdrawAt = to;
+          return true;
+        }
+      } catch {
+        // an aggregator that does not answer: the next one
+      }
     }
+    return false;
   }
 
   /** The action due for a claim now, by its on-chain state, or null: { action, aggId }. */
@@ -273,11 +312,11 @@ export function createKeeper({ provider, store, chain, cfg, wallet, projection, 
     return { maxFeePerGas: maxFee, maxPriorityFeePerGas: tip };
   }
 
-  async function sign({ kind, action, claimId, aggId = null, nonce, gasLimit, previous }) {
+  async function sign({ kind, action, claimId, aggId = null, to = null, nonce, gasLimit, previous }) {
     const f = await fees(previous);
     const request = kind === 'cancel'
       ? { to: address, data: '0x', value: 0n, gasLimit: 21000n }
-      : { ...(await callOf(action, claimId, aggId)), value: 0n, gasLimit: BigInt(gasLimit) };
+      : { ...(await callOf(action, claimId, aggId, to)), value: 0n, gasLimit: BigInt(gasLimit) };
     const raw = await wallet.signTransaction({ type: 2, chainId: chain.chainId, nonce, ...request, ...f });
     return { kind, hash: Transaction.from(raw).hash, raw, gasLimit: request.gasLimit.toString(), maxFeePerGas: f.maxFeePerGas.toString(), maxPriorityFeePerGas: f.maxPriorityFeePerGas.toString(), sentAt: now() };
   }
@@ -408,7 +447,7 @@ export function createKeeper({ provider, store, chain, cfg, wallet, projection, 
    */
   async function fillGap(inflight, accountNonce, sent) {
     logger.warn(`keeper: the account's nonce is ${accountNonce}, below the ${inflight.action}(${inflight.claimId}) at ${inflight.nonce}: a reorg dropped an earlier transaction`);
-    const due = allowed(inflight.action) && await isDue(inflight.action, inflight.claimId, null, margins.send, inflight.aggId ?? null);
+    const due = allowed(inflight.action) && await isDue(inflight.action, inflight.claimId, null, margins.send, inflight.aggId ?? null, inflight.action === 'withdraw' ? inflight.to ?? null : null);
     if (!due) {
       const calls = inflight.attempts.filter((a) => a.kind !== 'cancel');
       const cancels = inflight.attempts.filter((a) => a.kind === 'cancel');
@@ -448,7 +487,7 @@ export function createKeeper({ provider, store, chain, cfg, wallet, projection, 
     // to be mined after its deadline: within the cancel margin it is replaced now, below
     const closing = inflight.action === 'confirm' && !(await isDue('confirm', inflight.claimId, null, margins.cancel));
     if (known && now() - newest.sentAt < cfg.replaceAfterMs && !closing) return settleInflight(inflight, cfg.txTimeoutMs);
-    const due = allowed(inflight.action) && await isDue(inflight.action, inflight.claimId, null, margins.send, inflight.aggId ?? null);
+    const due = allowed(inflight.action) && await isDue(inflight.action, inflight.claimId, null, margins.send, inflight.aggId ?? null, inflight.action === 'withdraw' ? inflight.to ?? null : null);
     if (!due && !known) {
       finish(inflight, 'dropped', null); // nothing of ours is pending, and nothing is due
       return 'done';
@@ -457,7 +496,7 @@ export function createKeeper({ provider, store, chain, cfg, wallet, projection, 
     // replacement outbids the highest fees recorded at this nonce
     const lastCall = inflight.attempts.filter((a) => a.kind !== 'cancel').at(-1);
     const highest = inflight.attempts.reduce((a, b) => (BigInt(b.maxFeePerGas) > BigInt(a.maxFeePerGas) ? b : a));
-    const attempt = await sign({ kind: due ? 'call' : 'cancel', action: inflight.action, claimId: inflight.claimId, aggId: inflight.aggId ?? null, nonce: inflight.nonce, gasLimit: lastCall.gasLimit, previous: highest });
+    const attempt = await sign({ kind: due ? 'call' : 'cancel', action: inflight.action, claimId: inflight.claimId, aggId: inflight.aggId ?? null, to: inflight.action === 'withdraw' ? inflight.to ?? null : null, nonce: inflight.nonce, gasLimit: lastCall.gasLimit, previous: highest });
     const result = await broadcast(attempt, inflight);
     if (result !== 'sent') return 'pending'; // the nonce moved, or the node keeps the earlier attempt: next cycle
     sent.push({ action: due ? inflight.action : 'cancel', claimId: inflight.claimId, nonce: inflight.nonce, txHash: attempt.hash, replaced: true });
@@ -477,7 +516,7 @@ export function createKeeper({ provider, store, chain, cfg, wallet, projection, 
     // the target and the round are recorded with the call, so a re-send or a cancellation in a
     // later cycle or process makes the same call
     const inflight = { action, claimId, to: call.to, ...(aggId ? { aggId } : {}), from: address, nonce, recordedAt: now(), attempts: [] };
-    const attempt = await sign({ kind: 'call', action, claimId, aggId, nonce, gasLimit });
+    const attempt = await sign({ kind: 'call', action, claimId, aggId, to: action === 'withdraw' ? call.to : null, nonce, gasLimit });
     const result = await broadcast(attempt, inflight);
     if (result !== 'sent') {
       // another transaction of this key holds the nonce: forget ours and look again next cycle

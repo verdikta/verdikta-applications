@@ -578,7 +578,9 @@ If the site's keeper is away, `keep` sends one of the calls it would send, only 
 would pass now: `expire`, `confirm`, `recover` (a finished round's unspent prepay, back to its
 funder), `close-commits`, `promote`, `settle-round` (the open round's steps at the aggregator),
 each on a claim, and `withdraw-rewards`, which takes no claim and collects what the aggregator
-paid this wallet for `promote`. A call that is not due is refused before anything is sent:
+paid this wallet for `promote` (with `--listing <id>`, at that listing's aggregator, when the
+owner has named another one for new listings since). A call that is not due is refused before
+anything is sent:
 
     verdikta-attest keep settle-round ./claim                    # one call anyone may send
 
@@ -990,8 +992,13 @@ off too. GET /api/status says which, in `keeper.enabled`, `keeper.confirm`, `kee
 `keeper.rounds`. Anyone may send each of those. It sends nothing else of a claim's: each call the
 steps below give a maker's wallet is yours to send.
 
-The round's own steps, when no keeper sends them. They go to the aggregator, not to this
-contract: its address is `verdikta()`, and the round a claim has open is `openRound(claimId)`,
+The round's own steps, when no keeper sends them. They go to the claim's listing's aggregator,
+not to this contract: its address is `aggregatorOf(listingId)`, the aggregator the listing was
+listed with, which it keeps for its whole life. `verdikta()` is the aggregator a listing made
+now takes: the owner may name another for new listings (`setVerdikta`, announced by the
+`VerdiktaSet` event and in force only from the time `nextVerdiktaFrom()` gives, two days
+later), and that moves no listing already made. The round a
+claim has open is `openRound(claimId)`,
 which gives the round's `requestId` (the aggregator calls it `aggId`), its phase and its
 deadline. Each takes that id alone, is sent with value 0 by anyone, and is refused until it is
 due:

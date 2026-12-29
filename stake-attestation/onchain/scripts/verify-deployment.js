@@ -122,7 +122,10 @@ async function main() {
 
   const sa = new Contract(dep.contracts.StakeAttestation, SA_ABI, provider);
   const [aggregator, owner, feeRecipient, fee] = dep.constructorArgs;
-  say(eq(await sa.verdikta(), aggregator), `aggregator ${aggregator}`);
+  // the aggregator new listings take: the constructor's, until the owner names another (setVerdikta), which then
+  // differs here by design (each listing's own is aggregatorOf(listingId))
+  const current = await sa.verdikta();
+  say(eq(current, aggregator), eq(current, aggregator) ? `aggregator ${aggregator}` : `aggregator ${aggregator}: new listings now take ${current} (expected only if the owner named it with setVerdikta since deployment)`);
   say(eq(await sa.owner(), owner), `owner ${owner}`);
   say(eq(await sa.feeRecipient(), feeRecipient), `fee recipient ${feeRecipient}`);
   say(eq(await sa.listingFeeWei(), fee), `listing fee ${fee} wei`);

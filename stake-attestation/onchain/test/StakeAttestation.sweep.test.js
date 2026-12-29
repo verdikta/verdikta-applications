@@ -148,6 +148,8 @@ describe("StakeAttestation: final sweep (P2e)", function () {
 
       // The owner's other two powers, and Ownable2Step.
       await run("setListingFee", sa.connect(owner).setListingFee(1n), "ListingFeeSet");
+      // the aggregator in force, named again: the event from the contract, and nothing changes
+      await run("setVerdikta", sa.connect(owner).setVerdikta(aggregator.target), "VerdiktaSet");
       await run("setFeeRecipient", sa.connect(owner).setFeeRecipient(other.address), "FeeRecipientSet");
       await run("transferOwnership", sa.connect(owner).transferOwnership(other.address), "OwnershipTransferStarted");
       await run("acceptOwnership", sa.connect(other).acceptOwnership(), "OwnershipTransferred");
@@ -192,7 +194,7 @@ describe("StakeAttestation: final sweep (P2e)", function () {
       if (hre.__SOLIDITY_COVERAGE_RUNNING) this.skip(); // coverage instruments the bytecode
       const sizes = {};
       for (const name of ["StakeAttestation", "StakeAttestationLens", "ClaimLogic", "RecordLogic", "EvaluationWallet",
-        "StakeAttestationHarness", "MockVerdiktaAggregator"]) {
+        "StakeAttestationHarness", "StakeAttestationClaimHarness", "MockVerdiktaAggregator"]) {
         const a = await hre.artifacts.readArtifact(name);
         const runtime = (a.deployedBytecode.length - 2) / 2;
         const init = (a.bytecode.length - 2) / 2;

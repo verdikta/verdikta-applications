@@ -9,16 +9,22 @@ import {IVerdiktaAggregator} from "./interfaces/IVerdiktaAggregator.sol";
 ///         ethOwed[this wallet] and never mixes with another request's or another payer's.
 /// @dev Deployed ONCE by StakeAttestation's constructor as an implementation; every request
 ///      (a reveal; later a re-trigger or a dispute) gets an EIP-1167 clone of it
-///      (Clones.clone, about 40k gas instead of a full deployment). The two immutables are part
-///      of the implementation's code, so every clone sees them under delegatecall; `aggId` and
-///      `started` are per-clone storage. The implementation itself is never operated.
+///      (Clones.clone, about 40k gas instead of a full deployment). The immutable `requester` is
+///      part of the implementation's code, so every clone sees it under delegatecall; `verdikta`,
+///      `aggId` and `started` are per-clone storage. The implementation itself is never operated.
+///      The aggregator is given with the start (2026-12-29): StakeAttestation's owner may name
+///      another aggregator for new listings, a listing keeps the one it was listed with, and one
+///      implementation serves them all, so the clones' code (StakeAttestation.walletCodehash)
+///      does not depend on the aggregator.
 ///      A start that reverts leaves `started` false, so a clone whose submission failed can be
 ///      started again by its requester. The v2 aggregator draws the jury in a second step
 ///      (drawJury), which the requester calls through this wallet so the draw reward is the
 ///      round's funder's.
 contract EvaluationWallet {
     address public immutable requester;   // the StakeAttestation contract: the only operator
-    IVerdiktaAggregator public immutable verdikta;
+    /// @notice The aggregator the request went to: the listing's, given with the start. Zero
+    ///         until a start succeeds (a refused start reverts, and leaves it zero).
+    IVerdiktaAggregator public verdikta;
 
     bytes32 public aggId;
     bool    public started;
@@ -28,9 +34,8 @@ contract EvaluationWallet {
         _;
     }
 
-    constructor(address requester_, IVerdiktaAggregator verdikta_) {
+    constructor(address requester_) {
         requester = requester_;
-        verdikta = verdikta_;
     }
 
     /// @dev The request's settings (IVerdiktaAggregator.requestAIEvaluationWithApproval's arguments
@@ -51,11 +56,12 @@ contract EvaluationWallet {
 
     /// @dev Start the evaluation, funding the request with the attached ETH. This wallet is
     ///      msg.sender to the aggregator, so refunds and the draw reward accrue to ethOwed[this].
-    function startEvaluation(string[] calldata cids, Request calldata q)
+    function startEvaluation(IVerdiktaAggregator verdikta_, string[] calldata cids, Request calldata q)
         external payable onlyRequester returns (bytes32 id)
     {
         require(!started, "already started");
         started = true;
+        verdikta = verdikta_;
 
         // This wallet is the requester, so the listing's excluded classes are set as its own before
         // the request. Zero fields are skipped, so any value is a valid list.
@@ -98,7 +104,8 @@ contract EvaluationWallet {
     ///      blocking resolution. Idempotent.
     /// @return refunded The amount (wei) returned to the requester.
     function refundLeftoverEth() external onlyRequester returns (uint256 refunded) {
-        if (verdikta.ethOwed(address(this)) > 0) {
+        // a wallet never started has no aggregator, and no credit at one
+        if (address(verdikta) != address(0) && verdikta.ethOwed(address(this)) > 0) {
             verdikta.withdrawEth();
         }
         refunded = address(this).balance;

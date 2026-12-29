@@ -6,7 +6,7 @@
 // (stake-attestation/docs/BUILD_PLAN.md).
 //
 // Settlement arrives in P2c. Where a test needs an earlier claim settled, or a prior valid
-// finding on the listing, StakeAttestationHarness stands in for P2c through the same internal
+// finding on the listing, StakeAttestationClaimHarness stands in for P2c through the same internal
 // hooks P2c will call (_resolve, _validFindings); no public setter exists for either.
 const { expect } = require("chai");
 const hre = require("hardhat");
@@ -110,9 +110,9 @@ async function deploy() {
   const aggregator = await (await ethers.getContractFactory("MockVerdiktaAggregator")).deploy();
   const args = [aggregator.target, owner.address, feeRecipient.address, LISTING_FEE];
   const saDeployed = await (await linkedFactory("StakeAttestation")).deploy(...args);
-  const harnessDeployed = await (await linkedFactory("StakeAttestationHarness")).deploy(...args);
+  const harnessDeployed = await (await linkedFactory("StakeAttestationClaimHarness")).deploy(...args);
   const sa = new ethers.Contract(saDeployed.target, mergedAbi("StakeAttestation"), owner);
-  const harness = new ethers.Contract(harnessDeployed.target, mergedAbi("StakeAttestationHarness"), owner);
+  const harness = new ethers.Contract(harnessDeployed.target, mergedAbi("StakeAttestationClaimHarness"), owner);
   return { owner, maker, other, feeRecipient, hunters, hunter: hunters[0], aggregator, sa, harness };
 }
 
@@ -225,7 +225,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
           .to.be.revertedWith("not accepting commits");
       }
       await harness.harnessSetState(id, ListingState.Open);
-      await harness.harnessPayFromEscrow(id, maker.address, 1n); // Open, escrow one wei below the top award
+      await harness.harnessCutEscrow(id, 1n); // Open, escrow one wei below the top award
       await expect(harness.connect(hunter).commit(id, ARCHIVE, CT, { value: BOND + FEE }))
         .to.be.revertedWith("not accepting commits");
       await harness.connect(maker).fund(id, 0n, { value: 1n });
@@ -1262,9 +1262,13 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
     };
     it("only its requester operates it; it starts once and hands every refund back to the requester", async function () {
       const { aggregator, owner, other } = await loadFixture(deploy);
-      const wallet = await (await ethers.getContractFactory("EvaluationWallet")).deploy(owner.address, aggregator.target);
+      const wallet = await (await ethers.getContractFactory("EvaluationWallet")).deploy(owner.address);
       const start = (signer, value = FEE) =>
-        wallet.connect(signer).startEvaluation([LISTING_CID, BCID], REQUEST, { value });
+        wallet.connect(signer).startEvaluation(aggregator.target, [LISTING_CID, BCID], REQUEST, { value });
+      // never started: no aggregator yet, nothing to draw at, and a refund that finds nothing
+      expect(await wallet.verdikta()).to.equal(ethers.ZeroAddress);
+      await expect(wallet.drawJury()).to.be.reverted;
+      await expect(wallet.refundLeftoverEth()).to.changeEtherBalance(owner, 0n);
       await expect(start(other)).to.be.revertedWith("not requester");
       await expect(wallet.connect(other).refundLeftoverEth()).to.be.revertedWith("not requester");
       await expect(wallet.connect(other).drawJury()).to.be.revertedWith("not requester");
@@ -1272,6 +1276,7 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
       await expect(start(owner)).to.be.revertedWith("already started");
       const aggId = await wallet.aggId();
       expect(await wallet.started()).to.equal(true);
+      expect(await wallet.verdikta()).to.equal(aggregator.target);
       const p = await aggregator.requestParams(aggId);
       expect([p.maxFee, p.minFee, p.estimatedBaseCost, p.withBeacons]).to.deep.equal([ORACLE.maxOracleFee, 0n, 0n, false]);
       // The wallet draws as the requester, so the draw reward is its own.
@@ -1290,8 +1295,8 @@ describe("StakeAttestation: claim lifecycle (P2b)", function () {
     it("refundLeftoverEth reverts when the requester refuses the ETH (the requester retries later)", async function () {
       const { aggregator } = await loadFixture(deploy);
       const requester = await (await ethers.getContractFactory("MockRejectingHunter")).deploy();
-      const wallet = await (await ethers.getContractFactory("EvaluationWallet")).deploy(requester.target, aggregator.target);
-      const start = wallet.interface.encodeFunctionData("startEvaluation", [[LISTING_CID, BCID], REQUEST]);
+      const wallet = await (await ethers.getContractFactory("EvaluationWallet")).deploy(requester.target);
+      const start = wallet.interface.encodeFunctionData("startEvaluation", [aggregator.target, [LISTING_CID, BCID], REQUEST]);
       // 1000 wei over maxTotalFee: the aggregator credits it to the wallet at once.
       await requester.act(wallet.target, start, { value: FEE + 1000n });
       await requester.setRejecting(true);

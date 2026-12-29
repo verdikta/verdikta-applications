@@ -545,7 +545,23 @@ contract StakeAttestation is Ownable2Step {
     //                               state
     // ------------------------------------------------------------------
 
-    IVerdiktaAggregator public immutable verdikta;
+    // The aggregator new listings take is in a namespaced slot (ClaimRules.aggregators), and its
+    // getters are the lens's, answered at this address: verdikta() (the one a listing made now
+    // takes), nextVerdikta(), nextVerdiktaFrom() and VERDIKTA_DELAY.
+
+    /// @notice The aggregator a listing's rounds run on: the one in force when it was listed, for
+    ///         its whole life. A change of aggregator (setVerdikta) never moves a listing, so its
+    ///         claims, disputes, appeals and confirmations all run where its first round would.
+    ///         Zero for a listing that does not exist.
+    function aggregatorOf(uint256 listingId) external view returns (IVerdiktaAggregator) {
+        return _aggregatorOf[listingId];
+    }
+
+    mapping(uint256 => IVerdiktaAggregator) internal _aggregatorOf;
+
+    /// @notice The owner named `next` to take new listings from `from` (unix seconds); `current`
+    ///         serves them until then.
+    event VerdiktaSet(address indexed current, address indexed next, uint256 from);
 
     /// @notice The read-only extension (StakeAttestationLens): derived views served at this
     ///         address through the fallback. Created once, in the constructor; no setter.
@@ -838,6 +854,16 @@ contract StakeAttestation is Ownable2Step {
 
     // ------------------------------------------------------------------
 
+    /// @notice Name the aggregator new listings take, from VERDIKTA_DELAY (2 days) from now.
+    ///         Owner only. It changes nothing for a listing already made: each keeps the
+    ///         aggregator it was listed with (aggregatorOf) for its whole life. Naming
+    ///         the aggregator in force withdraws a change that has not taken effect. `v` must
+    ///         answer maxOracleFee(), as an aggregator does: an address that is no contract is
+    ///         refused here, not at the first listing.
+    function setVerdikta(IVerdiktaAggregator v) external onlyOwner {
+        RecordLogic.setVerdikta(v);   // the body is RecordLogic's, for size
+    }
+
     constructor(
         IVerdiktaAggregator verdikta_,
         address initialOwner,
@@ -847,7 +873,7 @@ contract StakeAttestation is Ownable2Step {
         require(address(verdikta_) != address(0), "zero aggregator");
         // address(this) would credit every fee to a balance nobody can withdraw.
         require(feeRecipient_ != address(0) && feeRecipient_ != address(this), "bad fee recipient");
-        verdikta = verdikta_;
+        ClaimRules.aggregators().next = verdikta_;   // in force at once: `from` is 0
         feeRecipient = feeRecipient_;
         listingFeeWei = listingFeeWei_;
         narrowInvalidFloor = THRESHOLD; // the empty band until the owner sets it (erratum E8)
@@ -857,8 +883,8 @@ contract StakeAttestation is Ownable2Step {
         emit ConfirmAboveWeiSet(0, 0);
         // Both creation codes live in this contract's initcode, not in the runtime bytecode
         // that EIP-170 caps.
-        lens = new StakeAttestationLens(verdikta_);
-        EvaluationWallet impl = new EvaluationWallet(address(this), verdikta_);
+        lens = new StakeAttestationLens();
+        EvaluationWallet impl = new EvaluationWallet(address(this));
         walletImplementation = impl;
         // The EIP-1167 runtime code OpenZeppelin's Clones.clone deploys.
         walletCodehash = keccak256(
@@ -930,7 +956,9 @@ contract StakeAttestation is Ownable2Step {
         l.bondWei = p.bondWei;
         l.valueAtRiskUsd = p.valueAtRiskUsd;
         l.knownIssueIds = knownIssueIds;
-        ClaimLogic.setOracle(l, p.oracle, address(verdikta));   // checked, then stored (the copy is there, for size)
+        IVerdiktaAggregator current = ClaimRules.currentAggregator();
+        _aggregatorOf[listingId] = current;   // for the listing's whole life
+        ClaimLogic.setOracle(l, p.oracle, address(current));   // checked, then stored (the copy is there, for size)
         // Errata E8, E9: the program values as of now, for this listing's whole life.
         l.narrowInvalidFloor = narrowInvalidFloor;
         l.confirmAboveWei = confirmAboveWei;
@@ -1091,7 +1119,7 @@ contract StakeAttestation is Ownable2Step {
         require(isAllowed(listingId, msg.sender), "not allowed");
         claimId = ++claimCount;
         ClaimLogic.commit(
-            _claims, _listings[listingId], verdikta, listingId, claimId, archiveHash, ciphertextSha256, msg.value, false,
+            _claims, _listings[listingId], _aggregatorOf[listingId], listingId, claimId, archiveHash, ciphertextSha256, msg.value, false,
             false
         );
     }
@@ -1114,7 +1142,7 @@ contract StakeAttestation is Ownable2Step {
         Listing storage l = _mustListing(listingId);
         claimId = ++claimCount;
         ClaimLogic.commit(
-            _claims, l, verdikta, listingId, claimId, archiveHash, ciphertextSha256, msg.value, true, _heldAt[listingId] != 0
+            _claims, l, _aggregatorOf[listingId], listingId, claimId, archiveHash, ciphertextSha256, msg.value, true, _heldAt[listingId] != 0
         );
     }
 
@@ -1195,7 +1223,7 @@ contract StakeAttestation is Ownable2Step {
         uint256 listingId = c.listingId;
         ClaimLogic.reveal(
             _claims, _listings[listingId], _validFindings[listingId], walletInfo, claimId, bcid, contentKey,
-            ephemeralKey, msg.value, verdikta, address(walletImplementation)
+            ephemeralKey, msg.value, _aggregatorOf[listingId], address(walletImplementation)
         );
     }
 
@@ -1257,7 +1285,7 @@ contract StakeAttestation is Ownable2Step {
         Claim storage c = _mustClaim(claimId);
         uint256 listingId = c.listingId;
         ClaimLogic.retrigger(
-            _claims, _listings[listingId], _validFindings[listingId], walletInfo, claimId, msg.value, verdikta,
+            _claims, _listings[listingId], _validFindings[listingId], walletInfo, claimId, msg.value, _aggregatorOf[listingId],
             address(walletImplementation)
         );
     }
@@ -1283,7 +1311,7 @@ contract StakeAttestation is Ownable2Step {
         uint256 listingId = c.listingId;
         ClaimLogic.dispute(
             _claims, _listings[listingId], _validFindings[listingId], walletInfo, claimId, statementCid, msg.value,
-            verdikta, address(walletImplementation)
+            _aggregatorOf[listingId], address(walletImplementation)
         );
     }
 
@@ -1309,7 +1337,7 @@ contract StakeAttestation is Ownable2Step {
         Claim storage c = _mustClaim(claimId);
         uint256 listingId = c.listingId;
         ClaimLogic.appeal(
-            _claims, _listings[listingId], _validFindings[listingId], walletInfo, claimId, msg.value, verdikta,
+            _claims, _listings[listingId], _validFindings[listingId], walletInfo, claimId, msg.value, _aggregatorOf[listingId],
             address(walletImplementation)
         );
     }
@@ -1334,7 +1362,7 @@ contract StakeAttestation is Ownable2Step {
         Claim storage c = _mustClaim(claimId);
         uint256 listingId = c.listingId;
         ClaimLogic.confirm(
-            _claims, _listings[listingId], _validFindings[listingId], walletInfo, claimId, verdikta,
+            _claims, _listings[listingId], _validFindings[listingId], walletInfo, claimId, _aggregatorOf[listingId],
             address(walletImplementation)
         );
     }
@@ -1376,7 +1404,7 @@ contract StakeAttestation is Ownable2Step {
         Claim storage c = _mustClaim(claimId);
         uint256 listingId = c.listingId;
         (address payee, uint256 refunded) = ClaimLogic.finalize(
-            _claims, _listings[listingId], _owedClaims[listingId], withdrawable, claimId, verdikta
+            _claims, _listings[listingId], _owedClaims[listingId], withdrawable, claimId, _aggregatorOf[listingId]
         );
         _payOrCredit(payee, refunded);
     }

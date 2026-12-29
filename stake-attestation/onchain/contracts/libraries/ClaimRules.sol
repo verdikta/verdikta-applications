@@ -126,6 +126,31 @@ library ClaimRules {
         return keccak256(abi.encode(keccak256("verdikta.stakeAttestation.claimRetriggered"), claimId));
     }
 
+    /// @notice How long after setVerdikta a new aggregator starts taking new listings: time for
+    ///         makers and hunters to see the change before a listing can be made on it.
+    uint256 internal constant VERDIKTA_DELAY = 2 days;
+
+    /// @notice The aggregator new listings take (2026-12-29): `next` takes them from `from`, and
+    ///         `prev` serves them until then. (Each listing's own is StakeAttestation.aggregatorOf.)
+    struct Aggregators {
+        IVerdiktaAggregator prev;
+        IVerdiktaAggregator next;
+        uint64 from;
+    }
+
+    /// @notice Where StakeAttestation keeps its Aggregators: a namespaced slot of its storage, as
+    ///         claimRetriggeredSlot, so their getters can live in the lens (the contract's size).
+    function aggregators() internal pure returns (Aggregators storage a) {
+        bytes32 slot = keccak256("verdikta.stakeAttestation.aggregators");
+        assembly ("memory-safe") { a.slot := slot }
+    }
+
+    /// @notice The aggregator a listing made now takes.
+    function currentAggregator() internal view returns (IVerdiktaAggregator) {
+        Aggregators storage a = aggregators();
+        return block.timestamp >= a.from ? a.next : a.prev;
+    }
+
     function retriggerDeadline(uint64 failedAt, uint32 revealWindow) internal pure returns (uint256) {
         return uint256(failedAt) + revealWindow;
     }

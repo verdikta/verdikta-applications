@@ -81,7 +81,7 @@ ${Object.entries(COMMANDS).map(([name, about]) => `  ${name.padEnd(8)}${about}`)
                        keep close-commits <claim-dir|claim-id> closes the open round's commit phase at the aggregator
                        keep promote <claim-dir|claim-id>       promotes the open round; the aggregator pays its caller
                        keep settle-round <claim-dir|claim-id>  settles the open round at the aggregator, past its deadline
-                       keep withdraw-rewards                   collects this wallet's credit at the aggregator
+                       keep withdraw-rewards [--listing <id>]  collects this wallet's credit at the aggregator
                        keep watch [--once] [--listing <id>] [--interval-ms <n>]
                      keep watch is the site's keeper, run by you from the chain alone: it looks at every claim
                      that is not over, sends the call due on each when its dry run passes (finalize, confirm,

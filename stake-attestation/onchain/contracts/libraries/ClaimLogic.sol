@@ -981,7 +981,7 @@ library ClaimLogic {
         // The request gets exactly SUBMISSION_GAS, so whether it fails cannot depend on the
         // caller's gas limit (see StakeAttestation.SUBMISSION_GAS).
         require(gasleft() >= ClaimRules.SUBMISSION_GAS_NEEDED, "gas below SUBMISSION_GAS_NEEDED");
-        try EvaluationWallet(payable(wallet)).startEvaluation{value: prepay, gas: ClaimRules.SUBMISSION_GAS}(cids, q)
+        try EvaluationWallet(payable(wallet)).startEvaluation{value: prepay, gas: ClaimRules.SUBMISSION_GAS}(verdikta, cids, q)
             returns (bytes32 requestId)
         {
             c.requestId = requestId;
@@ -1028,7 +1028,7 @@ library ClaimLogic {
         string[] memory cids = _requestCids(claims, l.disputeCid, prior, c.bcid);
         EvaluationWallet.Request memory q = _request(l, c.listingId, l.oracle.disputeMaxOracleFee, addendum, verdikta);
         require(gasleft() >= ClaimRules.SUBMISSION_GAS_NEEDED, "gas below SUBMISSION_GAS_NEEDED");
-        requestId = EvaluationWallet(payable(wallet)).startEvaluation{value: value, gas: ClaimRules.SUBMISSION_GAS}(cids, q);
+        requestId = EvaluationWallet(payable(wallet)).startEvaluation{value: value, gas: ClaimRules.SUBMISSION_GAS}(verdikta, cids, q);
         c.disputeRequestId = requestId;
     }
 

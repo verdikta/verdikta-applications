@@ -3,6 +3,7 @@ pragma solidity 0.8.23;
 
 import {StakeAttestation} from "../StakeAttestation.sol";
 import {ClaimRules} from "./ClaimRules.sol";
+import {IVerdiktaAggregator} from "../interfaces/IVerdiktaAggregator.sol";
 
 /// @title RecordLogic
 /// @notice Reads the record of an artifact hash (design §4.1, §13.4; build node P2e) out of
@@ -300,5 +301,21 @@ library RecordLogic {
         if (base + len <= s) return (0, 0);
         j = s > base ? s - base : 0;
         end = e - base < len ? e - base : len;
+    }
+
+    /// @dev StakeAttestation.VerdiktaSet, emitted from here (a library's event is its caller's).
+    event VerdiktaSet(address indexed current, address indexed next, uint256 from);
+
+    /// @notice StakeAttestation.setVerdikta's body (here for the contract's size): `v` takes new
+    ///         listings from VERDIKTA_DELAY from now, and the aggregator in force serves them
+    ///         until then. `v` must answer maxOracleFee(), as an aggregator does.
+    function setVerdikta(IVerdiktaAggregator v) external {
+        v.maxOracleFee();
+        ClaimRules.Aggregators storage a = ClaimRules.aggregators();
+        IVerdiktaAggregator current = ClaimRules.currentAggregator();
+        a.prev = current;
+        a.next = v;
+        a.from = uint64(block.timestamp + ClaimRules.VERDIKTA_DELAY);
+        emit VerdiktaSet(address(current), address(v), a.from);
     }
 }

@@ -162,10 +162,10 @@ async function verifyDeployment(hre, out, { log = console.log, attempts = 4, del
       name: "StakeAttestation", address: out.contracts.StakeAttestation, contract: "contracts/StakeAttestation.sol:StakeAttestation",
       constructorArguments: out.constructorArgs, libraries: out.libraries,
     },
-    { name: "StakeAttestationLens", address: out.contracts.StakeAttestationLens, contract: "contracts/StakeAttestationLens.sol:StakeAttestationLens", constructorArguments: [aggregator] },
+    { name: "StakeAttestationLens", address: out.contracts.StakeAttestationLens, contract: "contracts/StakeAttestationLens.sol:StakeAttestationLens", constructorArguments: [] },
     {
       name: "EvaluationWallet", address: out.contracts.EvaluationWalletImplementation, contract: "contracts/EvaluationWallet.sol:EvaluationWallet",
-      constructorArguments: [out.contracts.StakeAttestation, aggregator],
+      constructorArguments: [out.contracts.StakeAttestation],
     },
   ];
   for (const { name, ...job } of jobs) {

@@ -654,11 +654,11 @@ async function dispatch(verb, args, io, env, write) {
         }
         return 0;
       }
-      if (watching.once || watching.listingId !== undefined || watching.interval !== undefined) throw usageError('--once, --listing and --interval-ms are keep watch\'s');
+      if (watching.once || watching.interval !== undefined || (watching.listingId !== undefined && sub !== 'withdraw-rewards')) throw usageError('--once and --interval-ms are keep watch\'s, and --listing is keep watch\'s and keep withdraw-rewards\'');
       if (!Object.hasOwn(KEEP_VERBS, sub ?? '')) throw usageError(`keep needs a verb: ${verbs.slice(0, -1).join(', ')} or ${verbs.at(-1)}`);
       const alone = KEEP_WITHOUT_CLAIM.includes(sub);
       if (alone && target !== undefined) throw usageError(`keep ${sub} takes no claim`);
-      const o = alone ? {} : claimTarget([target]);
+      const o = alone ? { listingId: watching.listingId ?? null } : claimTarget([target]);
       const hunter = createHunter({ ...shared, ...(await walletOptions()) });
       const r = await hunter.keep(sub, o);
       if (json) write(io.stdout, asJson(r));
@@ -669,7 +669,7 @@ async function dispatch(verb, args, io, env, write) {
         if (r.action === 'confirm') out(`Claim ${r.claimId}: ${r.state}, ${r.disputeKind} (${r.dispute}).`);
         if (r.phase) out(`Claim ${r.claimId}: its round at the aggregator is now ${r.phase}.`);
         if (r.rewardsWei !== undefined) out(`This wallet's credit at the aggregator is ${eth(r.rewardsWei)}: keep withdraw-rewards collects it.`);
-        if (r.action === 'withdraw-rewards') out(`Withdrew ${eth(r.amountWei)} from the aggregator.`);
+        if (r.action === 'withdraw-rewards') out(`Withdrew ${eth(r.amountWei)} from the aggregator ${r.aggregator}.`);
       }
       return 0;
     }

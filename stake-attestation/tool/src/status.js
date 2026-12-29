@@ -55,7 +55,7 @@ async function readEvidence(ctx, claim, live = () => true) {
   const requestId = disputed === 'Held' || disputed === 'Overturned' ? claim.disputeRequestId : claim.requestId;
   if (!requestId || ZERO_ID.test(requestId)) return null;
   try {
-    const aggregator = await ctx.aggregator();
+    const aggregator = await ctx.aggregator(claim.listingId);
     if (!live()) return null;
     const { justifications } = await ctx.rpc(() => aggregator.getEvaluation(requestId));
     const cid = justificationCidOf(justifications);
@@ -251,7 +251,7 @@ const finalizeReady = (ctx, claimId, blockTag) => dryRun(ctx, 'finalize', claimI
  */
 async function drawDue(ctx, s, live) {
   const at = { blockTag: s.block };
-  const aggregator = await ctx.aggregator();
+  const aggregator = await ctx.aggregator(s.listingId);
   if (!live()) return false;
   const { requestBlock } = await ctx.rpc(() => aggregator.getRoundInfo(s.round.requestId, at));
   if (BigInt(s.block) < BigInt(requestBlock) + 2n) return false;
@@ -272,7 +272,7 @@ async function roundResultOf(ctx, s, live) {
     return fn();
   };
   const requestId = s.state === 'Disputed' ? s.raw.disputeRequestId : s.requestId;
-  const aggregator = await step(() => ctx.aggregator());
+  const aggregator = await step(() => ctx.aggregator(s.listingId));
   const [aggregated, , valid] = await step(() => ctx.rpc(() => aggregator.getEvaluation(requestId, at)));
   if (!valid) return { result: 'noVerdict', answered: false };
   const judged = await step(() => ctx.read('judgeVector', [s.listingId, [...aggregated].map(BigInt)], at));
@@ -478,7 +478,7 @@ async function failedRoundOf(ctx, s, live) {
     if (BigInt(s.raw.failedAt) !== 0n) out.retriggerDeadline = BigInt(s.raw.failedAt) + window;
   }
   if (out.refused) return out;
-  const aggregator = await step(() => ctx.aggregator());
+  const aggregator = await step(() => ctx.aggregator(s.listingId));
   try {
     const j = await step(() => ctx.rpc(() => aggregator.getJury(s.requestId)));
     // zeros for a round the aggregator does not know: no jury said rather than one made up

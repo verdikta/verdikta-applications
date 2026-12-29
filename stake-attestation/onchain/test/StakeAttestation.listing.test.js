@@ -871,7 +871,7 @@ describe("StakeAttestation: listing lifecycle (P2a)", function () {
       await expect(sa.connect(maker).setFeeRecipient(maker.address)).to.be.revertedWithCustomError(sa, "OwnableUnauthorizedAccount");
     });
 
-    it("the owner's only powers are the listing fee, the fee recipient, the narrow-INVALID floor and the confirmation size (errata E8, E9)", async function () {
+    it("the owner's only powers are the listing fee, the fee recipient, the narrow-INVALID floor, the confirmation size (errata E8, E9) and the aggregator new listings take", async function () {
       const { sa, maker } = await loadFixture(deploy);
       // Every state-changing entry point. A new one must be added here with its authorization.
       const mutating = sa.interface.fragments
@@ -899,7 +899,7 @@ describe("StakeAttestation: listing lifecycle (P2a)", function () {
         "recoverLeftoverEth", // anyone: pays a wallet's recovered prepay to its recorded funder (P2d)
         "release", // the listing's maker (P2b)
         "renew", // maker only
-        "renounceOwnership", // owner: gives up the four powers below
+        "renounceOwnership", // owner: gives up the five powers below
         "retrigger", // the claim's hunter, on its own failed round (P2d) or failed appeal round (P16)
         "reveal", // the claim's hunter (P2b)
         "rollForward", // the listing's maker (P2b)
@@ -907,8 +907,9 @@ describe("StakeAttestation: listing lifecycle (P2a)", function () {
         "setFeeRecipient", // owner
         "setListingFee", // owner
         "setNarrowInvalidFloor", // owner, 250,000 to THRESHOLD: copied onto listings made after it (P17, erratum E8)
+        "setVerdikta", // owner: the aggregator listings made 2 days later take; a listing made keeps its own (2026-12-29)
         "settle", // anyone: moves a judged claim's funds by the settlement rule (P2c)
-        "transferOwnership", // owner: hands over the four powers
+        "transferOwnership", // owner: hands over the five powers
         "withdraw", // msg.sender's own pull balance
       ]);
       // Program values the owner can never change: no setter exists for any of them.
@@ -918,8 +919,8 @@ describe("StakeAttestation: listing lifecycle (P2a)", function () {
       expect(await sa.PAYOUT_GAS_LIMIT()).to.equal(120_000n);
       for (const name of mutating) {
         // a setter is set<Capital>...; settle() is not one
-        expect(name, "no setter beyond the fee, its recipient, the floor and the size").to.not.match(
-          /^set(?=[A-Z])(?!ListingFee$|FeeRecipient$|NarrowInvalidFloor$|ConfirmAboveWei$)/,
+        expect(name, "no setter beyond the fee, its recipient, the floor, the size and the aggregator").to.not.match(
+          /^set(?=[A-Z])(?!ListingFee$|FeeRecipient$|NarrowInvalidFloor$|ConfirmAboveWei$|Verdikta$)/,
         );
       }
       const owner = await ethers.getSigner(await sa.owner());

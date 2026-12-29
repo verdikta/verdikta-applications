@@ -7,9 +7,11 @@
 // collects that.
 //
 //   expire, confirm, recover      on StakeAttestation: expire(claimId), confirm(claimId), recoverLeftoverEth(wallet)
-//   close-commits, promote,       on the aggregator the contract names (verdikta()), for the round the claim has open
+//   close-commits, promote,       on the claim's listing's aggregator (the contract's aggregatorOf: a listing keeps the
+//                                 one it was listed with), for the round the claim has open
 //   settle-round                  (the lens's openRound): closeCommits, promote, settle
-//   withdraw-rewards              on the aggregator: withdrawEth, this wallet's credit there
+//   withdraw-rewards              on the aggregator new listings take, or with a listing on that listing's:
+//                                 withdrawEth, this wallet's credit there
 //
 // finalize, the claim's own settle and the draw are claim's (claim.js); this file adds what claim never sent.
 import { Interface, ZeroAddress } from 'ethers';
@@ -140,7 +142,7 @@ async function roundStep(ctx, o, verb) {
   const claimId = claimIdOf(o);
   const open = await ctx.read('openRound', [claimId]);
   if (ZERO_ID.test(String(open.requestId))) throw fail('NOT_READY', 'The claim has no round open at the aggregator.');
-  const aggregator = await ctx.aggregator();
+  const aggregator = await ctx.aggregatorOfClaim(claimId);
   const to = await aggregator.getAddress();
   const data = aggregatorIface.encodeFunctionData(KEEP_VERBS[verb], [open.requestId]);
   // promote sends the reveal requests and settle scores the whole jury: their gas grows with the jury, as the draw's
@@ -156,15 +158,18 @@ export const runCloseCommits = (ctx, o) => roundStep(ctx, o, 'close-commits');
 export const runPromote = (ctx, o) => roundStep(ctx, o, 'promote');
 export const runSettleRound = (ctx, o) => roundStep(ctx, o, 'settle-round');
 
-/** withdrawEth at the aggregator: this wallet's credit there (promote's rewards). */
-export async function runWithdrawRewards(ctx) {
+/**
+ * withdrawEth at an aggregator: this wallet's credit there (promote's rewards). The aggregator new listings take, or
+ * with `o.listingId` that listing's (a listing keeps the aggregator it was listed with).
+ */
+export async function runWithdrawRewards(ctx, o = {}) {
   const wallet = await start(ctx);
-  const aggregator = await ctx.aggregator();
+  const aggregator = await ctx.aggregator(o.listingId ?? null);
   const amount = await ctx.rpc(() => aggregator.ethOwed(wallet));
   if (amount === 0n) throw fail('NOTHING_TO_WITHDRAW');
   const to = await aggregator.getAddress();
   const { hash } = await send(ctx, { to, data: aggregatorIface.encodeFunctionData('withdrawEth', []) });
-  return { action: 'withdraw-rewards', tx: hash, amountWei: amount };
+  return { action: 'withdraw-rewards', tx: hash, amountWei: amount, aggregator: to };
 }
 
 const RUN = Object.freeze({

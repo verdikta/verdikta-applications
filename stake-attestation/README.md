@@ -135,8 +135,10 @@ escrow once no claim is pending and nothing is owed.
   `createBounty` checks them, for the claim fee and the dispute fee.
 - **Fees and the owner.** The listing fee accrues to the fee recipient's pull
   balance (`withdraw`), never to the escrow. The owner can set the fee and the
-  recipient, both applying from the next fund or renew, and the two settlement
-  safeguards' values below, for later listings only, and nothing else; the
+  recipient, both applying from the next fund or renew, the two settlement
+  safeguards' values below, for later listings only, and the aggregator new
+  listings take (under **Requests** below: 2 days' notice, and no listing already
+  made moves), and nothing else; the
   opening `fund` takes the fee the maker expects, so a fee change cannot take
   part of the escrow.
 - **Payments** go through a gas-capped send that falls back to the pull
@@ -220,7 +222,15 @@ the one-line disclosure addendum of erratum E1.
 - **Requests** go out through a fresh `EvaluationWallet` clone each, as in
   `BountyEscrow`, so the aggregator's refund of unspent prepay belongs to one
   request. The aggregator is the v2 `ReputationAggregator` (verdikta-dispatcher,
-  `beacon` branch; its `MIGRATION.md`), one deployment for every jury size. A listing's
+  `beacon` branch; its `MIGRATION.md`), one deployment for every jury size. The
+  constructor's aggregator serves new listings until the owner names another
+  (`setVerdikta`, which takes over for new listings `VERDIKTA_DELAY`, 2 days, later;
+  `VerdiktaSet` announces it; `verdikta()` is the one a listing made now takes). A
+  listing keeps the aggregator it was listed with for its whole life
+  (`aggregatorOf(listingId)`): its claims, re-triggers, disputes, appeals and
+  confirmations run there, the fee and round views read there, and a keeper sends a
+  round's steps there. One wallet implementation serves every aggregator: a clone is
+  given its aggregator when its round starts. A listing's
   oracle terms add its fee floor (`minOracleFee`: every juror of every round is paid at
   least it), its beacon flag (`withBeacons`) and its own jury (`jury`: K drawn, M
   promoted, N counted, P clustered, and the round timeout from the draw), which every

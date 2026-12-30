@@ -53,6 +53,40 @@ node scripts/chain-keeper.js --help
 `npm run test:integration` runs it against the real v2 contracts
 (`integration/test/chainKeeper.test.js`). It has not been run on a live network.
 
+### One call for whatever is due: `BountyUpkeep`
+
+`contracts/BountyUpkeep.sol` is a contract of its own, deployed after the escrow and bound to it
+(`deploy/01_deploy_bounty.js` deploys it and records its address). It holds no funds, has no
+owner and no role; anyone may deploy another.
+
+- `advance(bountyId)` sends the first call due on the bounty now, wherever it goes: `drawJury`,
+  `finalizeSubmission`, `closeFailedRound` or `expireRerun` on the escrow, `closeCommits` or
+  `promote` on the aggregator, then `closeExpiredBounty` once the deadline has passed with
+  nothing pending. It reverts `NothingDue(action)` when no call is due. It never sends a start, a
+  re-run or a creator's approval. `advanceSubmission(bountyId, submissionId, payee)` does one
+  submission (and `recoverLeftoverEth` on a resolved one).
+- `promote` pays its sender one fee. The upkeep withdraws that reward in the same call and pays
+  it to the caller, or to the payee named (`advanceTo`). A draw's reward goes to the round's
+  funder, as ever.
+- It finalizes a result as soon as it is asked: a pass is paid to its hunter, and a soft fail's
+  re-run window starts then. The site's keeper and `chain-keeper.js` leave a pass to its hunter
+  and wait five minutes before the rest; a keeper that wants that wait calls later.
+- `checkUpkeep(checkData)` and `performUpkeep(performData)` are the pair an automation network
+  calls. They work from a list of open bounties kept in the contract (`contracts/OpenWork.sol`,
+  the same file as stake attestation's): `tidy(take, drop)` takes new bounties in, in order,
+  and drops only those that are awarded or closed with nothing pending. `checkData` is empty, or
+  `abi.encode(address payee, uint256 offset, uint256 limit)`.
+- Gas, measured against the real v2 contracts (`integration/test/upkeep.real.test.js`): a step
+  through the upkeep costs about 100,000 to 135,000 gas more than the same call sent directly
+  (the lens's reads, the event and the reward's withdrawal), so give `advance` the step's own
+  limit (`gasFor` of the step's selector, from `stepOf`) and that much more; `closeFailedRound`
+  keeps its 2.5M floor through it. A 50-seat draw took 10.1M gas
+  through `advance`, under the 16.8M cap; in the worst case for a draw with excluded classes
+  (15.4M, dispatcher TODO item 5) send the draw directly.
+
+It has not been run on a live network or with an automation network. Such networks cap the gas
+of one `performUpkeep`, usually well below a large jury's draw.
+
 ## Environment
 
 See `.env.example`. Required:

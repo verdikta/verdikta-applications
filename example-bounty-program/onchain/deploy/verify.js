@@ -29,6 +29,15 @@ async function main() {
     contract: "contracts/EvaluationWallet.sol:EvaluationWallet",
     constructorArguments: [addr, aggregator]
   });
+  // The upkeep (advance, the list of open bounties) is a contract of its own: pass UPKEEP=0x… too.
+  if (process.env.UPKEEP) {
+    console.log(`Verifying BountyUpkeep at ${process.env.UPKEEP}`);
+    await hre.run("verify:verify", {
+      address: process.env.UPKEEP,
+      contract: "contracts/BountyUpkeep.sol:BountyUpkeep",
+      constructorArguments: [addr]
+    });
+  }
 }
 
 main().catch((e) => { console.error(e); process.exitCode = 1; });

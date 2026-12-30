@@ -43,10 +43,17 @@ async function main() {
   // ...and the EvaluationWallet implementation every submission wallet is a clone of.
   const walletImplAddr = await readWithRetry("walletImplementation()", () => escrow.walletImplementation());
   if (deploymentBlock) console.log(`Deployment block: ${deploymentBlock}  (set server/config.js deploymentBlocks)`);
+  // The upkeep: advance(bountyId), the list of open bounties, checkUpkeep and performUpkeep. A
+  // contract of its own, bound to this escrow; nothing depends on it, it holds no funds and no
+  // role, and anyone can deploy another.
+  const upkeep = await (await hre.ethers.getContractFactory("BountyUpkeep")).deploy(escrowAddr);
+  await upkeep.waitForDeployment();
+  const upkeepAddr = await upkeep.getAddress();
 
   console.log(`\nBountyEscrow deployed at: ${escrowAddr}`);
   console.log(`BountyEscrowLens (created by the escrow): ${lensAddr}`);
   console.log(`EvaluationWallet implementation (created by the escrow): ${walletImplAddr}`);
+  console.log(`BountyUpkeep: ${upkeepAddr}`);
 
   // Save deployment JSON
   saveDeployment(network, chainId, {
@@ -58,6 +65,7 @@ async function main() {
       BountyEscrow: escrowAddr,
       BountyEscrowLens: lensAddr,
       EvaluationWalletImplementation: walletImplAddr,
+      BountyUpkeep: upkeepAddr,
       VerdiktaAggregator: aggregator
     }
   });
@@ -106,6 +114,18 @@ if (process.env.BASESCAN_API_KEY) {
         const m = wErr.message || wErr.toString();
         if (m.includes("Already Verified")) console.log("Wallet implementation already verified!");
         else console.log(`Wallet implementation verify failed (verify manually later): ${m}`);
+      }
+      try {
+        await hre.run("verify:verify", {
+          address: upkeepAddr,
+          contract: "contracts/BountyUpkeep.sol:BountyUpkeep",
+          constructorArguments: [escrowAddr]
+        });
+        console.log("Upkeep verified successfully!");
+      } catch (uErr) {
+        const m = uErr.message || uErr.toString();
+        if (m.includes("Already Verified")) console.log("Upkeep already verified!");
+        else console.log(`Upkeep verify failed (verify manually later): ${m}`);
       }
       break; // Success! Exit the loop
     } catch (err) {

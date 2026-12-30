@@ -1279,6 +1279,7 @@ router.get('/api/abi', (req, res) => {
 });
 
 router.get('/api/docs', (req, res) => {
+      bountyUpkeep: c.BountyUpkeep || null,
   const base = getBaseUrl(req);
   res.json({
     name: 'Verdikta Bounties API',

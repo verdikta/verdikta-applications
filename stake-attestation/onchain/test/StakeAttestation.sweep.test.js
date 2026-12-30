@@ -309,7 +309,8 @@ describe("StakeAttestation: final sweep (P2e)", function () {
       }, { log: () => {} });
       const { contracts } = out;
       expect(Object.keys(contracts)).to.deep.equal([
-        "ClaimLogic", "RecordLogic", "StakeAttestation", "StakeAttestationLens", "EvaluationWalletImplementation", "StakeAttestationGuide", "VerdiktaAggregator",
+        "ClaimLogic", "RecordLogic", "StakeAttestation", "StakeAttestationLens", "EvaluationWalletImplementation", "StakeAttestationGuide", "StakeAttestationUpkeep",
+        "VerdiktaAggregator",
       ]);
       expect(out.deployer).to.equal(deployer.address);
       expect(out.constructorArgs).to.deep.equal([aggregator.target, owner.address, recipient.address, "123"]);
@@ -333,6 +334,10 @@ describe("StakeAttestation: final sweep (P2e)", function () {
       const guide = await ethers.getContractAt("StakeAttestationGuide", contracts.StakeAttestationGuide);
       expect(await guide.host()).to.equal(contracts.StakeAttestation);
       expect(await blockOf("StakeAttestation")).to.be.lessThan(await blockOf("StakeAttestationGuide"));
+      // the upkeep is bound to the guide, and through it to this deployment
+      const upkeep = await ethers.getContractAt("StakeAttestationUpkeep", contracts.StakeAttestationUpkeep);
+      expect([await upkeep.guide(), await upkeep.host()]).to.deep.equal([contracts.StakeAttestationGuide, contracts.StakeAttestation]);
+      expect(await blockOf("StakeAttestationGuide")).to.be.lessThan(await blockOf("StakeAttestationUpkeep"));
       // It works: a listing opens and the record (RecordLogic, through the lens) answers.
       const id = await H.openListing(sa, owner, params({ artifact: atCommit(freshCommit()) }));
       expect((await sa.recordByHash((await sa.getListing(id)).artifactHash)).listingCount).to.equal(1n);

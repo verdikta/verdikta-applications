@@ -236,7 +236,12 @@ the one-line disclosure addendum of erratum E1.
   guide is a view-only contract of its own, deployed after the contract and given its
   address (the lens has no room: the contract's constructor creates it, and its
   creation code is 425 bytes under the limit); `gasFor(selector)` at the contract
-  gives the gas to send each call with. A listing's
+  gives the gas to send each call with. `StakeAttestationUpkeep.advance(claimId)`
+  sends that call in one transaction, wherever it goes, and passes a promote's reward
+  on to its caller; the same contract keeps a list of the open claims and answers
+  `checkUpkeep` / `performUpkeep`, so an automation network or a script can keep
+  claims moving with no index (`onchain/contracts/OpenWork.sol`). It is a third
+  contract of its own, bound to the guide, with no funds, no owner and no role. A listing's
   oracle terms add its fee floor (`minOracleFee`: every juror of every round is paid at
   least it), its beacon flag (`withBeacons`) and its own jury (`jury`: K drawn, M
   promoted, N counted, P clustered, and the round timeout from the draw), which every

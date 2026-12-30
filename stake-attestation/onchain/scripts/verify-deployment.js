@@ -136,6 +136,12 @@ async function main() {
     const guide = new Contract(dep.contracts.StakeAttestationGuide, ["function host() view returns (address)"], provider);
     say(eq(await guide.host(), dep.contracts.StakeAttestation), `guide ${dep.contracts.StakeAttestationGuide} is bound to this contract`);
   } else console.log("  (no StakeAttestationGuide in this record: deployed before the guide existed)");
+  // the upkeep (advance, the list of open claims) likewise
+  if (dep.contracts.StakeAttestationUpkeep) {
+    const upkeep = new Contract(dep.contracts.StakeAttestationUpkeep, ["function host() view returns (address)", "function guide() view returns (address)"], provider);
+    say(eq(await upkeep.host(), dep.contracts.StakeAttestation), `upkeep ${dep.contracts.StakeAttestationUpkeep} is bound to this contract`);
+    say(eq(await upkeep.guide(), dep.contracts.StakeAttestationGuide), "the upkeep reads the recorded guide");
+  } else console.log("  (no StakeAttestationUpkeep in this record: deployed before the upkeep existed)");
   say(eq(getAddress(aggregator), dep.contracts.VerdiktaAggregator), "the record's aggregator is the constructor's");
   say((await sa.listingCount()) === 0n, "no listing yet");
   say((await sa.claimCount()) === 0n, "no claim yet");

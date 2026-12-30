@@ -1046,6 +1046,35 @@ for a deployment, with the contract's address as its one constructor argument; t
 record lists the one deployed with the contract. Dry-run its call before sending it: where the
 guide and the contract differ, the contract decides.
 
+One call for whatever is due. A second separate contract, StakeAttestationUpkeep, sends the
+guide's step for you. `advance(claimId)` sends the call that is due on the claim now, to the
+contract or to the claim's listing's aggregator, and reverts with the error NothingDue, carrying
+the guide's wait, when no call is due. Anyone may send it, and it never sends a party's own
+move. Only PROMOTE pays its sender (the aggregator credits one fee): the upkeep withdraws that
+reward in the same call and pays it to you, or to the address you name with
+`advanceTo(claimId, payee)`; a payee that refuses ETH makes the call revert. It does not send a
+CONFIRM within CONFIRM_MARGIN = 300 seconds of the end of its window. `stepOf(claimId)` is the
+dry run: the guide's answer, and `due`, whether advance would send it now. For the gas limit,
+estimate advance itself and add a quarter, and give it no less than the step's own floor
+(above) and a quarter of a million more: the guide's reads come first, and they cost the most
+for a settle. Send the draw of a 50-seat jury directly: it runs close to the cap, and advance
+costs it one more call.
+
+The upkeep also keeps a list of the claims that are not settled or expired, so a keeper needs
+no index and no walk over every claim. `checkUpkeep(checkData)` returns `upkeepNeeded` and
+`performData`, and `performUpkeep(performData)` does what was named: the pair an automation
+network calls. `checkData` is empty, or the ABI encoding of an address and two numbers: the
+payee of a step's reward (zero: whoever sends performUpkeep), and the offset and limit of the
+part of the list to look at. performUpkeep trusts no data: a step is looked up again and sent
+only if it is due. `tidy(take, drop)` takes up to `take` new claims into the list and drops the
+finished ones at the list positions in `drop`, highest first; anyone may call it, claims enter
+in order, and only a settled or expired claim leaves. checkUpkeep asks for a tidy once 8 claims
+wait to be taken in or 8 listed ones are finished, and it finds a step on a claim that is not
+listed yet all the same. `openIds(offset, limit)` reads the list. The upkeep holds no funds
+between calls, has no owner and no role at the contract; anyone may deploy one, with a guide's
+address as its one constructor argument, and the deployment record lists the one deployed with
+the contract.
+
 ## 12. The maker's sign-in
 
 The API does three things for one wallet only: it takes a listing request (M5), gives out the

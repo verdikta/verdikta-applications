@@ -21,7 +21,9 @@
 // Order: the linked libraries first, ClaimLogic then RecordLogic, then StakeAttestation linked
 // to them; its constructor creates the lens and the EvaluationWallet implementation. Last, the
 // StakeAttestationGuide (nextStep: the call due on a claim), a view-only contract of its own that
-// is given the contract's address; nothing depends on it, and anyone can deploy another. Writes
+// is given the contract's address, and the StakeAttestationUpkeep (advance(claimId), the list of
+// open claims, checkUpkeep and performUpkeep), which is given the guide's. Nothing depends on
+// either, neither holds funds or a role, and anyone can deploy another. Writes
 // deployments/<chainId>-<network>.json and deployments/StakeAttestation.abi.json (untracked).
 const { ethers } = require("ethers");
 const { saveDeployment, writeMergedAbi, readWithRetry, DEFAULT_DIR } = require("./helpers");
@@ -139,6 +141,12 @@ async function deployStakeAttestation(hre, cfg, { log = console.log } = {}) {
   const guideAddress = await guide.getAddress();
   transactions.StakeAttestationGuide = guide.deploymentTransaction().hash;
   log(`StakeAttestationGuide: ${guideAddress}`);
+  // The upkeep: advance(claimId) and the list of open claims, bound to the guide (and so to this deployment).
+  const upkeep = await (await hEthers.getContractFactory("StakeAttestationUpkeep")).deploy(guideAddress);
+  await upkeep.waitForDeployment();
+  const upkeepAddress = await upkeep.getAddress();
+  transactions.StakeAttestationUpkeep = upkeep.deploymentTransaction().hash;
+  log(`StakeAttestationUpkeep: ${upkeepAddress}`);
 
   return {
     network: hre.network.name,
@@ -156,6 +164,7 @@ async function deployStakeAttestation(hre, cfg, { log = console.log } = {}) {
       StakeAttestationLens: lens,
       EvaluationWalletImplementation: walletImplementation,
       StakeAttestationGuide: guideAddress,
+      StakeAttestationUpkeep: upkeepAddress,
       VerdiktaAggregator: cfg.aggregator,
     },
   };
@@ -179,6 +188,10 @@ async function verifyDeployment(hre, out, { log = console.log, attempts = 4, del
     {
       name: "StakeAttestationGuide", address: out.contracts.StakeAttestationGuide, contract: "contracts/StakeAttestationGuide.sol:StakeAttestationGuide",
       constructorArguments: [out.contracts.StakeAttestation],
+    },
+    {
+      name: "StakeAttestationUpkeep", address: out.contracts.StakeAttestationUpkeep, contract: "contracts/StakeAttestationUpkeep.sol:StakeAttestationUpkeep",
+      constructorArguments: [out.contracts.StakeAttestationGuide],
     },
   ];
   for (const { name, ...job } of jobs) {

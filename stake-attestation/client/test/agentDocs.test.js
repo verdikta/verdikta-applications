@@ -200,16 +200,27 @@ const GUIDE_FUNCTIONS = [...GUIDE_SOURCE.slice(GUIDE_SOURCE.indexOf('\ncontract 
   type: 'function', name: m[1], inputs: m[2].split(',').map((x) => x.trim()).filter(Boolean).map((x) => ({ type: x.split(/\s+/)[0], name: x.split(/\s+/).pop() })),
 }));
 assert.deepEqual(GUIDE_FUNCTIONS.map((f) => `${f.name}(${f.inputs.map((x) => `${x.type} ${x.name}`).join(', ')})`), ['nextStep(uint256 claimId)']);
+// The upkeep (StakeAttestationUpkeep, with the list it inherits from OpenWork): advance and the automation
+// pair, read from both sources the same way.
+const UPKEEP_FUNCTIONS = ['StakeAttestationUpkeep.sol', 'OpenWork.sol'].flatMap((f) => {
+  const src = read('onchain', 'contracts', f);
+  return [...src.slice(src.indexOf('contract ')).matchAll(/\n    function ([a-z][A-Za-z0-9]*)\(([^()]*)\)\s+(?:external|public)/g)].map((m) => ({
+    type: 'function', name: m[1], inputs: m[2].split(',').map((x) => x.trim()).filter(Boolean).map((x) => ({ type: x.split(/\s+/)[0], name: x.split(/\s+/).pop() })),
+  }));
+});
+assert.deepEqual(UPKEEP_FUNCTIONS.map((f) => f.name).sort(), ['advance', 'advanceTo', 'backlog', 'checkUpkeep', 'openCount', 'openIds', 'performUpkeep', 'stepOf', 'tidy']);
+/** The upkeep's errors, by name: what a call that sends nothing reverts with. */
+const UPKEEP_ERRORS = new Set(['StakeAttestationUpkeep.sol', 'OpenWork.sol'].flatMap((f) => [...read('onchain', 'contracts', f).matchAll(/\n    error ([A-Z][A-Za-z]+)\(/g)].map((m) => m[1])));
 /** The actions nextStep answers with: every word its source returns. */
 const GUIDE_ACTIONS = new Set([...GUIDE_SOURCE.matchAll(/\("([A-Z]+(?:_[A-Z]+)*)"/g)].map((m) => m[1]));
-const ABI = [...JSON.parse(read('tool', 'src', 'abi', 'StakeAttestation.json')).filter((x) => x.type === 'function'), ...GUIDE_FUNCTIONS];
+const ABI = [...JSON.parse(read('tool', 'src', 'abi', 'StakeAttestation.json')).filter((x) => x.type === 'function'), ...GUIDE_FUNCTIONS, ...UPKEEP_FUNCTIONS];
 const EVENTS = new Map(JSON.parse(read('tool', 'src', 'abi', 'StakeAttestation.json')).filter((x) => x.type === 'event').map((x) => [x.name, x]));
 const SOL_TYPE = /^(?:u?int\d*|address|bool|string|bytes\d*)(?:\[\d*\])*$/;
 
 /** The contract's constants, NAME -> expression, and their values with Solidity's time units. */
 function solidity() {
   const raw = new Map();
-  for (const f of ['StakeAttestation.sol', path.join('libraries', 'ClaimRules.sol')]) {
+  for (const f of ['StakeAttestation.sol', path.join('libraries', 'ClaimRules.sol'), 'StakeAttestationUpkeep.sol', 'OpenWork.sol']) {
     for (const m of read('onchain', 'contracts', f).matchAll(/\buint\d+\s+(?:public|internal)\s+constant\s+([A-Z][A-Z0-9_]*)\s*=\s*([^;]+);/g)) raw.set(m[1], m[2].trim());
   }
   const UNITS = { seconds: 1, minutes: 60, hours: 3600, days: 86400, weeks: 604800 };
@@ -596,11 +607,11 @@ test('the outcomes are the contract\'s, in its order, and every claim state name
   const named = [...text.matchAll(/\b(?:the claim is|leaves the claim|it is) ([A-Z][a-z]+(?:[A-Z][a-z]+)*)\b/g)].map((x) => x[1]);
   assert.ok(named.length >= 2, 'the documents name claim states');
   for (const s of named) assert.ok(states.includes(s), `${s} is no ClaimState (${states.join(', ')})`);
-  // a word in CamelCase is a state, a contract, GitHub or, in the maker's part alone, an event of the contract (node
+  // a word in CamelCase is a state, a contract, an error of the upkeep, GitHub or, in the maker's part alone, an event of the contract (node
   // P49): anything else is a name nothing here checks
   const contracts = fs.readdirSync(path.join(APP, 'onchain', 'contracts', 'libraries')).concat(fs.readdirSync(path.join(APP, 'onchain', 'contracts'))).map((f) => f.replace(/\.sol$/, ''));
   for (const [name, t] of docs()) {
-    for (const w of t.matchAll(/\b[A-Z][a-z]+(?:[A-Z][a-z]+)+\b/g)) assert.ok(states.includes(w[0]) || contracts.includes(w[0]) || w[0] === 'GitHub' || (EVENTS.has(w[0]) && inMakerPart(name, t, w.index)), `${name}: ${w[0]}`);
+    for (const w of t.matchAll(/\b[A-Z][a-z]+(?:[A-Z][a-z]+)+\b/g)) assert.ok(states.includes(w[0]) || contracts.includes(w[0]) || UPKEEP_ERRORS.has(w[0]) || w[0] === 'GitHub' || (EVENTS.has(w[0]) && inMakerPart(name, t, w.index)), `${name}: ${w[0]}`);
   }
 });
 

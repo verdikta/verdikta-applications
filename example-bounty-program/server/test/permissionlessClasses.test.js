@@ -215,7 +215,7 @@ describe('checkClassCoverage()', () => {
     mockEligibility.mockResolvedValue({ ...pool({ eligible: 8, active: 8 }), beaconQuorum: 10, beaconsServable: false });
     const r = await checkClassCoverage(717, settings);
     expect(r.refusal).toBeNull();
-    expect(r.warnings.join('\n')).toMatch(/beacon stage needs 10 selectable.*no fee cap/);
+    expect(r.warnings.join('\n')).toMatch(/beacon stage needs 10 selectable arbiter\(s\) in class 717 priced at or below its fee ceiling, but only/);
   });
 
   it('warns on a single operator and creator-operated arbiters', async () => {

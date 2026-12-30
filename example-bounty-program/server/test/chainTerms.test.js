@@ -226,6 +226,18 @@ describe('H5: the classes a creator excluded', () => {
     expect(none.warnings.join('\n')).toMatch(/no jury can be drawn for this bounty/);
   });
 
+  test('beacon candidates pass the fee ceiling, as jurors do, over the whole class', async () => {
+    // pickBeacons applies the juror's test with the round's ceiling (0.0003 ETH here); an exclusion narrows jurors only
+    const dear = (n) => ({ ...arbiter(n, [4242], HONEST_OP), fee: '0.001' });
+    const svc = serviceOver([...registry, dear(10), dear(11), dear(12)], owners);
+    const beacons = { ...ORACLE, withBeacons: true };
+    const whole = await svc.getClassOracleEligibility(4242, beacons, { jury: SMALL_JURY });
+    expect(whole).toMatchObject({ classMemberCount: 11, activeInClass: 11, eligibleCount: 8, pricedOutCount: 3, beaconSelectableCount: 8 });
+    const narrowed = await svc.getClassOracleEligibility(4242, beacons, { jury: SMALL_JURY, excludedClasses: [128] });
+    expect(narrowed).toMatchObject({ eligibleCount: 2, beaconSelectableCount: 8 });
+    expect(narrowed.warnings.join('\n')).toMatch(/beacon quorum could not be read; the beacon stage needs that many selectable arbiters in class 4242 priced at or below its fee ceiling/);
+  });
+
   test('the notice states the fact and what it means for a hunter', () => {
     expect(juryNarrowedNotice({ excludedClasses: [] })).toBeNull();
     expect(juryNarrowedNotice({})).toBeNull();

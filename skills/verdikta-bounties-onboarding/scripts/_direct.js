@@ -201,7 +201,6 @@ const KEEPER_VIEWS = [
   'function isEligible(bytes32 key, uint256 maxFee) view returns (bool)',
   'function getArbiter(bytes32 key) view returns (tuple(address oracle, uint256 quality, uint256 timeliness, uint256 offenses, uint256 flags, uint256 blockedUntil, uint256 fee, uint256 callSentAt, uint256 callAnsweredAt, uint256 stake, uint256 checkpoints, uint256 exitAt))',
 ];
-const NO_FEE_CAP = (1n << 256n) - 1n;
 const KEYS_PAGE = 200;
 /** The most arbiters of one class whose operators are read: past it the operators are not checked, and that is said. */
 export const MAX_OPERATOR_READS = 600;
@@ -214,20 +213,20 @@ const inBatches = async (items, size, fn) => {
 
 /**
  * A beacon bounty's beacon stage, as the site checks it: it needs the beacon contract's quorum of selectable arbiters
- * in the class. Beacons have no fee cap, so the count is eligibleCount at no ceiling. A list longer than one selection
+ * in the class, priced at or below the round's fee ceiling (the keeper's pickBeacons applies the juror's test, over
+ * the whole class). That is the count classCoverage already read, passed in as `eligible`. A list longer than one selection
  * walk is said too: after a beacon stage a draw that finds no arbiter does not refund.
  */
-async function beaconCoverage({ provider, aggregatorAddress, keeper, cls, contract }) {
-  const out = { quorum: null, selectable: null, scansAll: null, warnings: [] };
+async function beaconCoverage({ provider, aggregatorAddress, keeper, cls, eligible, contract }) {
+  const out = { quorum: null, selectable: eligible ?? null, scansAll: null, warnings: [] };
   try {
     const beacons = await contract(aggregatorAddress, ['function beacons() view returns (address)'], provider).beacons();
     if (beacons && !/^0x0{40}$/i.test(beacons)) out.quorum = Number(await contract(beacons, ['function quorum() view returns (uint8)'], provider).quorum());
   } catch { /* unknown */ }
-  try { out.selectable = Number(await keeper.eligibleCount(cls, NO_FEE_CAP)); } catch { /* unknown */ }
   try { out.scansAll = Boolean(await keeper.scansAll(cls)); } catch { /* unknown */ }
-  if (out.quorum === null) out.warnings.push(`This bounty uses beacons, but the beacon quorum could not be read; the beacon stage needs that many selectable arbiters in class ${cls} (any fee).`);
-  else if (out.selectable !== null && out.selectable < out.quorum) out.warnings.push(`This bounty uses beacons: the beacon stage needs ${out.quorum} selectable arbiter(s) in class ${cls} (beacons have no fee cap), but only ${out.selectable} are. A beacon contract with the thin-pool rule (in the source since 2026-12-29) repeats the ones there are to fill the stage, so the draw's seed rests on those alone; an earlier one fails the draw at the beacon stage (refunded).`);
-  else if (out.selectable === null) out.warnings.push(`This bounty uses beacons: the beacon stage needs ${out.quorum} selectable arbiter(s) in class ${cls}, and how many there are could not be read.`);
+  if (out.quorum === null) out.warnings.push(`This bounty uses beacons, but the beacon quorum could not be read; the beacon stage needs that many selectable arbiters in class ${cls} priced at or below its fee ceiling.`);
+  else if (out.selectable !== null && out.selectable < out.quorum) out.warnings.push(`This bounty uses beacons: the beacon stage needs ${out.quorum} selectable arbiter(s) in class ${cls} priced at or below its fee ceiling, but only ${out.selectable} are. A beacon contract with the thin-pool rule (in the source since 2026-12-29) repeats the ones there are to fill the stage, so the draw's seed rests on those alone; an earlier one fails the draw at the beacon stage (refunded).`);
+  else if (out.selectable === null) out.warnings.push(`This bounty uses beacons: the beacon stage needs ${out.quorum} selectable arbiter(s) in class ${cls} priced at or below its fee ceiling, and how many there are could not be read.`);
   if (out.scansAll === false) out.warnings.push(`Class ${cls} is longer than one selection walk covers, so how many eligible arbiters a draw finds depends on the seed. After a beacon stage a draw that finds none sends the unspent prepay to the arbiter pool instead of refunding it.`);
   return out;
 }
@@ -308,7 +307,7 @@ export async function classCoverage({ provider, aggregatorAddress, classId, maxO
     if (out.slots > out.maxScan) out.warnings.push(`Class ${cls}'s list has ${out.slots} slots and a draw visits at most ${out.maxScan} of them: it finds only part of the class's eligible arbiters, and a jury larger than what it finds repeats arbiters.`);
   } catch { /* unknown */ }
   if (withBeacons) {
-    out.beacons = await beaconCoverage({ provider, aggregatorAddress, keeper, cls, contract });
+    out.beacons = await beaconCoverage({ provider, aggregatorAddress, keeper, cls, eligible: out.eligible, contract });
     out.warnings.push(...out.beacons.warnings); delete out.beacons.warnings;
   }
   out.operators = await operatorConcentration({ provider, keeper, cls, maxOracleFee, slots: out.slots, creator, contract });

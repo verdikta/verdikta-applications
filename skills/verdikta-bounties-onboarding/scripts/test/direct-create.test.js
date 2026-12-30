@@ -317,8 +317,7 @@ test('the pin and the read-back over real HTTP: a stand-in IPFS node receives th
 // an operator contract of its own and an owner of its own. `eligible` overrides the keeper's count at the fee ceiling.
 const ARBITER = (n, over = {}) => ({ key: '0x' + String(n).padStart(64, '0'), operator: '0x' + String(n).padStart(40, 'a'), owner: '0x' + String(n).padStart(40, 'b'), eligible: true, ...over });
 const EIGHT = Array.from({ length: 8 }, (_, i) => ARBITER(i + 1));
-const NO_CAP = (1n << 256n) - 1n;
-function keeperWorld({ eligible, arbiters = EIGHT, slots = 10n, listed = 10n, maxScan = 400n, fail = null, quorum = 3, selectable, scansAll = true } = {}) {
+function keeperWorld({ eligible, arbiters = EIGHT, slots = 10n, listed = 10n, maxScan = 400n, fail = null, quorum = 3, scansAll = true } = {}) {
   const asked = [];
   const count = () => eligible ?? BigInt(arbiters.filter((a) => a.eligible).length);
   const contract = (address, abi) => {
@@ -331,7 +330,7 @@ function keeperWorld({ eligible, arbiters = EIGHT, slots = 10n, listed = 10n, ma
       eligibleCount: async (cls, fee) => {
         asked.push([cls, fee]);
         if (fail === 'eligibleCount') throw Object.assign(new Error('long'), { shortMessage: 'execution reverted' });
-        return fee === NO_CAP ? BigInt(selectable ?? arbiters.length) : count();
+        return count();
       },
       classStats: async () => { if (fail === 'classStats') throw new Error('x'); return { slots, listed, ghosts: 0n, 0: slots }; },
       maxScan: async () => maxScan,
@@ -412,17 +411,17 @@ test('operator concentration: one owner with half the eligible pool is a warning
   assert.match(big.warnings[0], new RegExp(`the class lists ${many.length} arbiters, more than the ${MAX_OPERATOR_READS} this reads`));
 });
 
-test('a beacon bounty\'s quorum: enough selectable arbiters at any fee, or a warning; nothing is read for a bounty without beacons', async () => {
+test('a beacon bounty\'s quorum: enough arbiters at the fee ceiling, or a warning; nothing is read for a bounty without beacons', async () => {
   const { classCoverage } = await import('../_direct.js');
   const ask = (world, withBeacons = true) => classCoverage({ provider: {}, aggregatorAddress: '0x' + '66'.repeat(20), classId: 128, maxOracleFee: 100n, K: 6, contract: world.contract, withBeacons });
   const fine = keeperWorld({ quorum: 3 });
   const ok = await ask(fine);
   assert.deepEqual(ok.beacons, { quorum: 3, selectable: 8, scansAll: true });
   assert.deepEqual(ok.warnings, []);
-  assert.deepEqual(fine.asked, [[128n, 100n], [128n, NO_CAP]], 'beacons have no fee cap: counted at no ceiling');
-  const short = await ask(keeperWorld({ quorum: 5, selectable: 4 }));
+  assert.deepEqual(fine.asked, [[128n, 100n]], 'beacons pass the fee test too: the count at the ceiling, read once');
+  const short = await ask(keeperWorld({ quorum: 9 }));
   assert.equal(short.refusal, null, 'a warning only, as on the site');
-  assert.match(short.warnings[0], /the beacon stage needs 5 selectable arbiter\(s\) in class 128 \(beacons have no fee cap\), but only 4 are\. A beacon contract with the thin-pool rule \(in the source since 2026-12-29\) repeats the ones there are to fill the stage, so the draw's seed rests on those alone; an earlier one fails the draw at the beacon stage \(refunded\)\./);
+  assert.match(short.warnings[0], /the beacon stage needs 9 selectable arbiter\(s\) in class 128 priced at or below its fee ceiling, but only 8 are\. A beacon contract with the thin-pool rule \(in the source since 2026-12-29\) repeats the ones there are to fill the stage, so the draw's seed rests on those alone; an earlier one fails the draw at the beacon stage \(refunded\)\./);
   const unread = await ask(keeperWorld({ fail: 'beacons' }));
   assert.equal(unread.beacons.quorum, null);
   assert.match(unread.warnings[0], /uses beacons, but the beacon quorum could not be read/);

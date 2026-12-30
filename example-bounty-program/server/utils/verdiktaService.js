@@ -396,7 +396,8 @@ class VerdiktaService {
    * repeats arbiters (slot k holds pick k mod m), and it fails (refunded) only when none is eligible.
    *
    * A beacon bounty also needs the JuryBeacons quorum from the same class, checked separately:
-   * beacons have no fee cap (ReputationKeeper.pickBeacons: registered and selectable only).
+   * beacons pass the same test as jurors, the fee ceiling included (ReputationKeeper.pickBeacons
+   * calls _eligibleAt with the round's ceiling), over the whole class: an exclusion narrows jurors only.
    *
    * @param {number} classId
    * @param {{maxOracleFee, alpha, estimatedBaseCost, maxFeeBasedScaling, minOracleFee?, withBeacons?}} oracleSettings (wei strings)
@@ -457,15 +458,14 @@ class VerdiktaService {
       ? classMembers.filter(o => !o.classes.some(c => excluded.includes(String(c))))
       : classMembers;
     // Beacons are drawn from the whole class: the exclusion is a juror-selection parameter only.
-    const beaconSelectable = classMembers.filter(o => ['active', 'new'].includes(arbiterStatus(o, { now, start })));
     const feeWei = (o) => {
       try { return ethers.parseEther(String(o.fee)); } catch { return null; }
     };
+    const atCeiling = (o) => { const f = feeWei(o); return f != null && f <= maxFeeWei; };
+    // distinct keys, as the jury's count: the thin-pool rule repeats beacons, so only distinct ones count
+    const beaconSelectable = [...new Set(classMembers.filter(o => ['active', 'new'].includes(arbiterStatus(o, { now, start })) && atCeiling(o)).map(o => o.key))];
     const selectable = inClass.filter(o => ['active', 'new'].includes(arbiterStatus(o, { now, start })));
-    const eligible = selectable.filter(o => {
-      const f = feeWei(o);
-      return f != null && f <= maxFeeWei;
-    });
+    const eligible = selectable.filter(atCeiling);
     const pricedOut = selectable.length - eligible.length;
     const frozen = inClass.filter(o => arbiterStatus(o, { now, start }) === 'frozen').length;
     // distinct keys: with fewer than K the keeper repeats arbiters, so only none is unservable
@@ -517,9 +517,9 @@ class VerdiktaService {
     }
     if (withBeacons) {
       if (beaconQuorum == null) {
-        warnings.push(`This bounty uses beacons, but the beacon quorum could not be read; the beacon stage needs that many selectable arbiters in class ${cls} (any fee).`);
+        warnings.push(`This bounty uses beacons, but the beacon quorum could not be read; the beacon stage needs that many selectable arbiters in class ${cls} priced at or below its fee ceiling.`);
       } else if (!beaconsServable) {
-        warnings.push(`This bounty uses beacons: the beacon stage needs ${beaconQuorum} selectable arbiter(s) in class ${cls} (beacons have no fee cap), but only ${beaconSelectable.length} are. A beacon contract with the thin-pool rule (in the source since 2026-12-29) repeats the ones there are to fill the stage, so the draw's seed rests on those alone; an earlier one fails the draw at the beacon stage (refunded).`);
+        warnings.push(`This bounty uses beacons: the beacon stage needs ${beaconQuorum} selectable arbiter(s) in class ${cls} priced at or below its fee ceiling (${ethers.formatEther(maxFeeWei)} ETH), but only ${beaconSelectable.length} are. A beacon contract with the thin-pool rule (in the source since 2026-12-29) repeats the ones there are to fill the stage, so the draw's seed rests on those alone; an earlier one fails the draw at the beacon stage (refunded).`);
       }
       if (scansAll === false) {
         warnings.push(`Class ${cls} is longer than one selection walk covers, so how many eligible arbiters a draw finds depends on the seed. After a beacon stage a draw that finds none sends the unspent prepay to the arbiter pool, not back to the requester.`);

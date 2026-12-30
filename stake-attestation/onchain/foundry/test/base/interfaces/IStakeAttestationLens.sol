@@ -104,21 +104,36 @@ interface IStakeAttestationLens {
         FlagRecord[] flags;
     }
 
+    function MAX_SCORE_SUM() external view returns (uint256);
+    function VERDIKTA_DELAY() external view returns (uint256);
     function acceptsLateClaims(uint256 listingId) external view returns (bool);
     function appealDeadline(uint256 claimId) external view returns (uint256);
+    function claimRetriggered(uint256 claimId) external view returns (bool used);
     function claimState(uint256 claimId) external view returns (uint8);
     function claimTimes(uint256 claimId) external view returns (uint256 discloseDeadline, uint256 revealableAt, uint256 revealDeadline);
     function commitPrice(uint256 listingId) external view returns (uint256);
     function confirmWindow(uint256 claimId) external view returns (uint256 opensAt, uint256 deadline);
     function disputeDeadline(uint256 claimId) external view returns (uint256);
     function disputeFee(uint256 listingId) external view returns (uint256);
+    function excludedClasses(uint256 listingId) external view returns (uint256 excluded);
+    function feeDue(uint256 listingId) external view returns (uint256);
+    function gasFor(bytes4 selector) external pure returns (uint256 floor, uint256 headroom, uint256 cap);
     function host() external view returns (address);
+    function isLapsed(uint256 listingId) external view returns (bool);
     function judgeVector(uint256 listingId, uint256[] calldata vector) external view returns (bool wellFormed, uint8 outcome, uint256 awardWei, bool narrow);
+    function jurorFees(uint256 listingId) external view returns (uint256 claimRound, uint256 disputeRound);
+    function juryProblem(uint256 listingId) external view returns (string memory);
+    function listingCountByHash(bytes32 artifactHash) external view returns (uint256);
+    function nextVerdikta() external view returns (address);
+    function nextVerdiktaFrom() external view returns (uint256);
+    function openRound(uint256 claimId) external view returns (bytes32 requestId, address wallet, uint8 phase, uint256 deadline);
     function recordByHash(bytes32 artifactHash) external view returns (Record memory);
     function recordPage(bytes32 artifactHash, uint256 listingOffset, uint256 listingLimit, uint256 itemOffset, uint256 itemLimit) external view returns (Record memory);
     function retriggerDeadline(uint256 claimId) external view returns (uint256);
     function retriggerTopUp(uint256 claimId) external view returns (uint256);
     function revealTopUp(uint256 claimId) external view returns (uint256);
     function settleableAt(uint256 claimId) external view returns (uint256);
+    function validFindingOf(uint256 listingId, bytes32 archiveHash) external view returns (uint256 claimId);
     function verdikta() external view returns (address);
+    function version() external view returns (string memory);
 }

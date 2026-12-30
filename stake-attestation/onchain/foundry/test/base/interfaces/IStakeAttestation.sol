@@ -55,6 +55,16 @@ interface IStakeAttestation {
         bytes32 disputeRequestId;
         uint8 disputeKind;
         bool appealRetriggered;
+        bool juryAnswered;
+        bool confirmRetried;
+    }
+
+    struct Jury {
+        uint8 K;
+        uint8 M;
+        uint8 N;
+        uint8 P;
+        uint40 timeout;
     }
 
     struct OracleParams {
@@ -64,6 +74,9 @@ interface IStakeAttestation {
         uint256 estimatedBaseCost;
         uint256 alpha;
         uint256 maxFeeBasedScaling;
+        uint256 minOracleFee;
+        bool withBeacons;
+        Jury jury;
     }
 
     struct Listing {
@@ -164,6 +177,7 @@ interface IStakeAttestation {
     event Disputed(uint256 indexed claimId, uint256 indexed listingId, string statementCid, address wallet, bytes32 requestId, uint256 prepayWei);
     event EvaluationFailed(uint256 indexed claimId, uint256 indexed listingId, bytes32 requestId, bool malformed);
     event EvaluationRequested(uint256 indexed claimId, address wallet, bytes32 requestId, uint256 prepayWei);
+    event ExactDuplicate(uint256 indexed claimId, uint256 indexed listingId, uint256 priorClaimId);
     event Expired(uint256 indexed claimId, uint256 indexed listingId, uint8 reason);
     event FeeRecipientSet(address indexed previousRecipient, address indexed newRecipient);
     event Flagged(uint256 indexed claimId, uint256 indexed listingId);
@@ -173,6 +187,7 @@ interface IStakeAttestation {
     event LateClaim(uint256 indexed claimId, uint256 indexed listingId, address indexed hunter, bytes32 archiveHash, bytes32 ciphertextSha256, uint256 bondWei, uint256 prepayWei);
     event LeftoverRefunded(uint256 indexed claimId, address indexed funder, uint256 amountWei);
     event Listed(uint256 indexed listingId, address indexed maker, bytes32 indexed artifactHash, uint8 kind, string repo, string baseCommit, uint64 chainId, address artifactAddress, string listingCid, string disputeCid);
+    event ListingExcludesClasses(uint256 indexed listingId, uint256 classes);
     event ListingFeeAccrued(uint256 indexed listingId, address indexed recipient, uint256 feeWei);
     event ListingFeeSet(uint256 previousFeeWei, uint256 newFeeWei);
     event NarrowInvalid(uint256 indexed claimId, uint256 indexed listingId, uint256 validMass);
@@ -191,6 +206,7 @@ interface IStakeAttestation {
     event RolledForward(uint256 indexed listingId, uint256 indexed successorListingId, bytes32 indexed successorArtifactHash);
     event Settled(uint256 indexed claimId, uint256 indexed listingId, address indexed hunter, uint8 outcome, uint256 paidWei, uint256 owedWei);
     event SubmissionFailed(uint256 indexed claimId, address wallet, bytes reason);
+    event VerdiktaSet(address indexed current, address indexed next, uint256 from);
     event Withdrawn(address indexed account, uint256 amount);
 
     function DISCLOSE_WINDOW() external view returns (uint256);
@@ -219,6 +235,7 @@ interface IStakeAttestation {
     function acceptOwnership() external;
     function acceptsCommits(uint256 listingId) external view returns (bool);
     function activeListingOf(bytes32, address) external view returns (uint256);
+    function aggregatorOf(uint256 listingId) external view returns (address);
     function appeal(uint256 claimId) external payable;
     function artifactHashOf(Artifact calldata a) external pure returns (bytes32);
     function claimCount() external view returns (uint256);
@@ -228,8 +245,9 @@ interface IStakeAttestation {
     function confirmAboveWei() external view returns (uint256);
     function disclose(uint256 claimId, string calldata ciphertextCid) external;
     function dispute(uint256 claimId, string calldata statementCid) external payable;
+    function drawJury(uint256 claimId) external;
+    function excludeClasses(uint256 listingId, uint256 excluded) external;
     function expire(uint256 claimId) external;
-    function feeDue(uint256 listingId) external view returns (uint256);
     function feeRecipient() external view returns (address);
     function finalize(uint256 claimId) external;
     function flagBadDisclosure(uint256 claimId) external;
@@ -239,13 +257,11 @@ interface IStakeAttestation {
     function heldAt(uint256 listingId) external view returns (uint64);
     function hold(uint256 listingId) external;
     function isAllowed(uint256 listingId, address hunter) external view returns (bool);
-    function isLapsed(uint256 listingId) external view returns (bool);
     function lateClaim(uint256 listingId, bytes32 archiveHash, bytes32 ciphertextSha256) external payable returns (uint256 claimId);
     function lens() external view returns (address);
     function lensDelegate(bytes calldata data) external;
     function list(ListParams calldata p, string calldata listingCid, string calldata disputeCid, bytes32[] calldata knownIssueIds) external returns (uint256 listingId);
     function listingCount() external view returns (uint256);
-    function listingCountByHash(bytes32 artifactHash) external view returns (uint256);
     function listingFeeWei() external view returns (uint256);
     function listingsByHash(bytes32 artifactHash) external view returns (uint256[] memory);
     function listingsByHashPage(bytes32 artifactHash, uint256 offset, uint256 limit) external view returns (uint256[] memory page);
@@ -264,10 +280,10 @@ interface IStakeAttestation {
     function setFeeRecipient(address newRecipient) external;
     function setListingFee(uint256 newFeeWei) external;
     function setNarrowInvalidFloor(uint256 newFloor) external;
+    function setVerdikta(address v) external;
     function settle(uint256 claimId) external;
     function transferOwnership(address newOwner) external;
     function validFindings(uint256 listingId) external view returns (uint256[] memory);
-    function verdikta() external view returns (address);
     function walletCodehash() external view returns (bytes32);
     function walletImplementation() external view returns (address);
     function walletInfo(address) external view returns (address funder, uint64 claimId);

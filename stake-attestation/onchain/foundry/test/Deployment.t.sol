@@ -6,7 +6,8 @@ import {IStakeAttestation, IStakeAttestationLens, StakeAttestationBase} from "./
 /// @notice The deployment's wiring: what the constructor took and made, and what the base leaves untouched.
 contract DeploymentTest is StakeAttestationBase {
     function test_constructorArgumentsAndProgramDefaults() public view {
-        assertEq(sa.verdikta(), address(aggregator));
+        assertEq(lens.verdikta(), address(aggregator));
+        assertEq(lens.nextVerdikta(), address(aggregator), "no change of aggregator is announced");
         assertEq(sa.owner(), owner);
         assertEq(sa.feeRecipient(), feeRecipient);
         assertEq(sa.listingFeeWei(), LISTING_FEE);
@@ -17,8 +18,11 @@ contract DeploymentTest is StakeAttestationBase {
         assertEq(address(sa).balance, 0);
         // The mock aggregator as it deploys: no control has been called.
         assertEq(aggregator.maxOracleFee(), 0.0004 ether);
-        assertEq(aggregator.feeMultiplier(), 3);
-        assertEq(aggregator.responseTimeoutSeconds(), 300);
+        assertEq(aggregator.bonusFactor(), 10);
+        assertEq(aggregator.drawRewardFees(), 2);
+        assertEq(aggregator.promoteRewardFees(), 1);
+        assertEq(aggregator.maxTotalFee(MAX_ORACLE_FEE, 0, false, JURY_K, JURY_P), FEE);
+        assertEq(aggregator.maxTotalFee(DISPUTE_MAX_ORACLE_FEE, 0, false, JURY_K, JURY_P), DISPUTE_FEE);
         assertFalse(aggregator.paused());
     }
 

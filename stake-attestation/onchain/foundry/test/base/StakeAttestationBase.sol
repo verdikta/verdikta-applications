@@ -40,12 +40,29 @@ abstract contract StakeAttestationBase is Test {
     uint32 internal constant DISPUTE_WINDOW = 72 hours;
     uint32 internal constant REVEAL_WINDOW = 7 days;
 
-    /// The default listing's oracle settings, and what the mock's fee multiplier (3) makes of the two fees.
+    /// The default listing's oracle settings: no fee floor, no beacons, and the Small jury (K 6, M 5, N 4, P 3,
+    /// 900 s). A round's prepay is the aggregator's maxTotalFee, which the mock computes as the real one does:
+    /// at its defaults K fees, K x bonusFactor / 10 = K fees of bonuses, and the draw and promote rewards (2 and 1),
+    /// 15 fees in all. A test that moves the aggregator's settings reads the live quote (commitPrice, disputeFee).
     uint64 internal constant ORACLE_CLASS = 133;
     uint256 internal constant MAX_ORACLE_FEE = 0.00012 ether;
     uint256 internal constant DISPUTE_MAX_ORACLE_FEE = 0.0002 ether;
-    uint256 internal constant FEE = 3 * MAX_ORACLE_FEE;
-    uint256 internal constant DISPUTE_FEE = 3 * DISPUTE_MAX_ORACLE_FEE;
+    uint8 internal constant JURY_K = 6;
+    uint8 internal constant JURY_M = 5;
+    uint8 internal constant JURY_N = 4;
+    uint8 internal constant JURY_P = 3;
+    uint40 internal constant JURY_TIMEOUT = 900;
+    uint256 internal constant FEE = 15 * MAX_ORACLE_FEE;
+    uint256 internal constant DISPUTE_FEE = 15 * DISPUTE_MAX_ORACLE_FEE;
+    /// What a round ended by `_answer` spends of its prepay, in fees: K base fees at the draw and the bonuses,
+    /// K x bonusFactor / 10 = K more (nobody earns the promote reward there). The draw reward is spent too, and
+    /// comes back: `_draw` draws through StakeAttestation, so the round's wallet earns it and finalize returns
+    /// it to the round's funder with the rest.
+    uint256 internal constant SPENT_FEES = 12;
+
+    /// The aggregator's round phases (getRoundInfo).
+    uint8 internal constant PHASE_DRAW = 1;
+    uint8 internal constant PHASE_BEACONS = 2;
 
     uint256 internal constant SCALE = 1_000_000;
 
@@ -112,7 +129,10 @@ abstract contract StakeAttestationBase is Test {
             disputeMaxOracleFee: DISPUTE_MAX_ORACLE_FEE,
             estimatedBaseCost: 0.000001 ether,
             alpha: 500,
-            maxFeeBasedScaling: 1
+            maxFeeBasedScaling: 1,
+            minOracleFee: 0,
+            withBeacons: false,
+            jury: IStakeAttestation.Jury({K: JURY_K, M: JURY_M, N: JURY_N, P: JURY_P, timeout: JURY_TIMEOUT})
         });
     }
 
@@ -142,7 +162,7 @@ abstract contract StakeAttestationBase is Test {
     /// @notice The listing's maker funds it with `escrow` on top of the fee due (the listing fee for the
     ///         opening fund, nothing for a top-up).
     function _fund(uint256 listingId, uint256 escrow) internal {
-        uint256 fee = sa.feeDue(listingId);
+        uint256 fee = lens.feeDue(listingId);
         address listingMaker = sa.getListing(listingId).maker;
         vm.prank(listingMaker);
         sa.fund{value: fee + escrow}(listingId, fee);
@@ -195,16 +215,34 @@ abstract contract StakeAttestationBase is Test {
         requestId = _reveal(claimId);
     }
 
-    /// @notice The aggregator's answer to a request: the round finalizes there with `vector`. The
-    ///         aggregator never calls back; finalize reads it.
-    function _answer(bytes32 requestId, uint256[] memory vector) internal {
-        aggregator.scriptResult(requestId, vector, JUSTIFICATION);
+    /// @notice The round a claim has open: its dispute-panel round while Disputed, else its claim round.
+    function _openRequest(uint256 claimId) internal view returns (bytes32) {
+        IStakeAttestation.Claim memory c = sa.getClaim(claimId);
+        return c.state == ClaimState.Disputed ? c.disputeRequestId : c.requestId;
+    }
+
+    /// @notice Draws the jury of a claim's open round through StakeAttestation.drawJury, as anyone may: the
+    ///         aggregator draws from the second block after the request, so the chain moves there first. A
+    ///         round already drawn is left alone.
+    /// @return requestId the round's id at the aggregator
+    function _draw(uint256 claimId) internal returns (bytes32 requestId) {
+        requestId = _openRequest(claimId);
+        (uint8 phase, uint256 requestBlock,,,,,,,,,,) = aggregator.getRoundInfo(requestId);
+        if (phase != PHASE_DRAW && phase != PHASE_BEACONS) return requestId;
+        if (vm.getBlockNumber() < requestBlock + 2) vm.roll(requestBlock + 2);
+        sa.drawJury(claimId);
+    }
+
+    /// @notice The jury's answer to a claim's open round: the jury is drawn, and the round finalizes at the
+    ///         aggregator with `vector`. The aggregator never calls back; finalize reads it.
+    function _answer(uint256 claimId, uint256[] memory vector) internal {
+        aggregator.scriptResult(_draw(claimId), vector, JUSTIFICATION);
     }
 
     /// @notice The jury's `vector` for a revealed claim, and finalize: the claim is Judged (or RoundFailed
     ///         if the vector is no verdict).
     function _judge(uint256 claimId, uint256[] memory vector) internal {
-        _answer(sa.getClaim(claimId).requestId, vector);
+        _answer(claimId, vector);
         sa.finalize(claimId);
     }
 
@@ -213,7 +251,7 @@ abstract contract StakeAttestationBase is Test {
     ///         dispute window (`_afterDisputeWindow`).
     function _confirm(uint256 claimId, uint256[] memory vector) internal {
         sa.confirm(claimId);
-        _answer(sa.getClaim(claimId).disputeRequestId, vector);
+        _answer(claimId, vector);
         sa.finalize(claimId);
     }
 

@@ -43,6 +43,7 @@ library Expiry {
     uint8 internal constant Unrevealed = 2;
     uint8 internal constant RoundsFailed = 3;
     uint8 internal constant SubmissionsRefused = 4;
+    uint8 internal constant RoundsUnanswered = 5;
 }
 
 library DisputeResult {

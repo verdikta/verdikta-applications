@@ -430,15 +430,20 @@ deploys on the in-process network against the mock aggregator, as a test.
 
 ## The Foundry build
 
-> **On the `beacon` branch (v2) this build is not ported yet.** It came in from `main` (merge of
-> 2026-11-30) and was written against the v1 contracts. Here the vendored files and `foundry.toml`
-> still match Hardhat's settings, but the test interfaces (`foundry/test/base/interfaces/`) are the
-> v1 ABIs (v2 adds `drawJury`, moves `feeDue`, `isLapsed` and `listingCountByHash` to the lens, and
-> the mock aggregator's scripting is new), the suite's flows are v1's, and the listing draft names
-> a `main` commit. Before `beacon` merges to `main`: run `forge build`, regenerate the interfaces
-> (`foundry/ci/interfaces.js --write`), port the tests to the v2 round (draw, commits, promote,
-> reveals), and name a new `baseCommit`. `stake-attestation-foundry.yml` runs on pull requests to
-> `main` and will fail until then.
+> **On the `beacon` branch (v2), ported on 2026-12-29.** The build came in from `main` (merge of
+> 2026-11-30) written against the v1 contracts. The test interfaces are now made from the v2 ABIs
+> (`foundry/ci/interfaces.js --write`) and the base and the suite follow the v2 round: a request
+> waits for its jury, `_draw` moves the chain two blocks on and draws through
+> `StakeAttestation.drawJury`, and the mock's `scriptResult` ends the round. `forge test` (25
+> tests), the interface check, the import check and the vendored-source check pass with forge
+> v1.8.5. The bytecode comparison (`compare-bytecode.js`) passes for five of the six contracts
+> and **fails for `ClaimLogic`** on clean builds of 2026-12-30: 24,437 bytes from Hardhat, 24,286
+> from forge. Its via-IR code changes with the set of files compiled beside it (a clean Hardhat
+> build without `OpenWork.sol` and `StakeAttestationUpkeep.sol` gives 24,490 bytes), so the two
+> builds, which compile different sets, no longer agree. Not resolved. Not run here:
+> `time-builds.js` and `seeded-failures.sh`. Still to do before `beacon` merges to `main`:
+> the listing draft names a `main` commit, and needs a new `baseCommit` once this port is pushed
+> (`stake-attestation-foundry.yml` holds the draft to the head's Foundry files).
 
 The contracts also build with Foundry, so that this repository can be listed: a listing is Foundry only in
 this release, and the builder and the arbiters' runner run plain `forge build` and `forge test` from the
@@ -530,9 +535,11 @@ verdict (`_confirm`) or the confirmation deadline; a test that wants the shorter
 (`vm.prank(owner); sa.setConfirmAboveWei(...)`), which applies to listings made after it.
 
 The helpers are the Hardhat suite's `test/helpers/claims.js` in Solidity, with its values: `_params()`,
-`_list`, `_fund`, `_openListing`, `_commit`, `_disclose`, `_reveal`, `_revealedClaim` (the three), `_answer` (the
-aggregator's result), `_judge` (the answer and `finalize`), `_confirm`, `_afterDisputeWindow`, `_oneHot` and
-`_vector`. Two things a proof should know:
+`_list`, `_fund`, `_openListing`, `_commit`, `_disclose`, `_reveal`, `_revealedClaim` (the three), `_draw` (the
+jury of the claim's open round, drawn through `StakeAttestation.drawJury` two blocks after the request),
+`_answer` (the draw and the jury's result), `_judge` (the answer and `finalize`), `_confirm`,
+`_afterDisputeWindow`, `_oneHot` and `_vector`. Blocks move with `vm.roll` and are read with
+`vm.getBlockNumber()`. Two things a proof should know:
 
 - **Read the time with `_now()`**, not `block.timestamp`. With viaIR the optimizer may read `block.timestamp`
   once in a test function and reuse the value after a `vm.warp` or a `skip`.

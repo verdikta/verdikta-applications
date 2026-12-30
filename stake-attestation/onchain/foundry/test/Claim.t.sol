@@ -47,7 +47,7 @@ contract ClaimTest is StakeAttestationBase {
         assertEq(cids.length, 2);
         assertEq(cids[0], LISTING_CID);
         assertEq(cids[1], BCID);
-        (string memory addendum,, uint256 maxFee,,, uint64 requestedClass) = aggregator.requestParams(requestId);
+        (string memory addendum,, uint256 maxFee,,,, uint64 requestedClass, bool withBeacons) = aggregator.requestParams(requestId);
         assertEq(
             addendum,
             string.concat(
@@ -57,7 +57,10 @@ contract ClaimTest is StakeAttestationBase {
         );
         assertEq(maxFee, MAX_ORACLE_FEE);
         assertEq(requestedClass, ORACLE_CLASS);
-        assertEq(aggregator.ethReceived(requestId), FEE, "the whole prepay funds the round");
+        assertFalse(withBeacons);
+        (uint8 phase,,,, uint256 received,,,,,,,) = aggregator.getRoundInfo(requestId);
+        assertEq(phase, PHASE_DRAW, "the round waits for its jury to be drawn");
+        assertEq(received, FEE, "the whole prepay funds the round");
         // The wallet is a clone made for this request, with its funder on record.
         assertEq(c.evalWallet.codehash, sa.walletCodehash());
         (address funder, uint64 walletClaim) = sa.walletInfo(c.evalWallet);
@@ -98,9 +101,13 @@ contract ClaimTest is StakeAttestationBase {
         assertEq(c.state, ClaimState.Settled);
         assertEq(c.paidWei, AWARD_HIGH);
         assertEq(c.owedWei, 0);
-        assertEq(hunter.balance, before - FEE + AWARD_HIGH, "the bond back and the award; the evaluation's fee spent");
+        assertEq(
+            hunter.balance,
+            before - SPENT_FEES * MAX_ORACLE_FEE + AWARD_HIGH,
+            "the bond back and the award; of the prepay, what the round spent is gone and the rest came back"
+        );
         IStakeAttestation.Listing memory l = sa.getListing(id);
-        assertEq(l.escrowWei, TOP - DISPUTE_FEE - AWARD_HIGH);
+        assertEq(l.escrowWei, TOP - SPENT_FEES * DISPUTE_MAX_ORACLE_FEE - AWARD_HIGH, "the confirmation's round, less what it gave back");
         assertEq(l.state, ListingState.Depleted, "below the top award: no new commit until the maker tops up");
         assertEq(l.pendingClaims, 0);
         assertEq(l.outcomeCounts[Outcome.HIGH], 1);

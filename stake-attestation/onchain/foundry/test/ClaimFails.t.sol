@@ -3,7 +3,7 @@ pragma solidity 0.8.23;
 
 import {ClaimState, Expiry, IStakeAttestation, ListingState, Outcome, StakeAttestationBase} from "./base/StakeAttestationBase.sol";
 
-/// @notice The ways a claim fails: judged invalid, a round with no verdict, never disclosed.
+/// @notice The ways a claim fails: judged invalid, a round with no result, an answer that is no verdict, never disclosed.
 contract ClaimFailsTest is StakeAttestationBase {
     function test_invalid_theBondGoesToTheMaker() public {
         uint256 id = _openListing();
@@ -32,14 +32,18 @@ contract ClaimFailsTest is StakeAttestationBase {
         assertEq(sa.validFindings(id).length, 0);
     }
 
-    function test_roundWithNoVerdict_failsAndThenExpires() public {
+    function test_roundWithNoResult_failsAndThenExpires() public {
         uint256 id = _openListing();
         (uint256 claimId, bytes32 requestId) = _revealedClaim(hunter, id);
         vm.expectRevert(bytes("evaluation not ready"));
         sa.finalize(claimId);
 
-        // The arbiters never answer: once the aggregator's timeout has passed, finalize ends the round.
-        skip(aggregator.responseTimeoutSeconds());
+        // The jury is drawn and never answers: once the round's deadline has passed, finalize ends the round.
+        _draw(claimId);
+        vm.expectRevert(bytes("evaluation not ready"));
+        sa.finalize(claimId);
+        (,,,,,,,, uint256 deadline,,,) = aggregator.getRoundInfo(requestId);
+        vm.warp(deadline + 1);
         vm.expectEmit(address(sa));
         emit IStakeAttestation.EvaluationFailed(claimId, id, requestId, false);
         sa.finalize(claimId);
@@ -53,15 +57,37 @@ contract ClaimFailsTest is StakeAttestationBase {
         sa.expire(claimId);
         skip(REVEAL_WINDOW);
         uint256 makerBefore = maker.balance;
+        uint256 hunterBefore = hunter.balance;
         sa.expire(claimId);
 
         c = sa.getClaim(claimId);
         assertEq(c.state, ClaimState.Expired);
-        assertEq(c.expiry, Expiry.RoundsFailed);
-        assertEq(maker.balance, makerBefore + BOND, "a round ran: the bond follows it to the maker");
+        assertEq(c.expiry, Expiry.RoundsUnanswered);
+        assertEq(maker.balance, makerBefore);
+        assertEq(hunter.balance, hunterBefore + BOND, "no jury answered, which is not the hunter's doing: the bond comes back");
         IStakeAttestation.Listing memory l = sa.getListing(id);
         assertEq(l.noVerdictClaims, 1);
         assertEq(l.pendingClaims, 0);
+    }
+
+    function test_answerThatIsNoVerdict_failsAndTheBondGoesToTheMaker() public {
+        uint256 id = _openListing();
+        (uint256 claimId,) = _revealedClaim(hunter, id);
+        // The jury answers with one number where a verdict has six: a result, and no verdict.
+        uint256[] memory oneNumber = new uint256[](1);
+        oneNumber[0] = SCALE;
+        _judge(claimId, oneNumber);
+        assertEq(sa.getClaim(claimId).state, ClaimState.RoundFailed);
+
+        skip(REVEAL_WINDOW);
+        uint256 makerBefore = maker.balance;
+        uint256 hunterBefore = hunter.balance;
+        sa.expire(claimId);
+
+        IStakeAttestation.Claim memory c = sa.getClaim(claimId);
+        assertEq(c.expiry, Expiry.RoundsFailed);
+        assertEq(maker.balance, makerBefore + BOND, "a jury answered: the bond follows the round to the maker");
+        assertEq(hunter.balance, hunterBefore);
     }
 
     function test_undisclosedClaim_expiresAfterTheDiscloseWindow() public {

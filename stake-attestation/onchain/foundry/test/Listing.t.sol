@@ -32,7 +32,7 @@ contract ListingTest is StakeAttestationBase {
         assertEq(l.confirmAboveWei, 0, "the program's confirmation size, copied at listing");
         assertEq(l.escrowWei, 0);
         assertEq(sa.activeListingOf(hash, maker), id);
-        assertEq(sa.feeDue(id), LISTING_FEE);
+        assertEq(lens.feeDue(id), LISTING_FEE);
         assertFalse(sa.acceptsCommits(id), "a listing takes no commit before its opening fund");
     }
 
@@ -53,7 +53,7 @@ contract ListingTest is StakeAttestationBase {
         assertEq(maker.balance, before - TOP - LISTING_FEE);
         assertEq(sa.withdrawable(feeRecipient), LISTING_FEE);
         assertEq(address(sa).balance, TOP + LISTING_FEE);
-        assertEq(sa.feeDue(id), 0, "a top-up pays no fee");
+        assertEq(lens.feeDue(id), 0, "a top-up pays no fee");
         assertTrue(sa.acceptsCommits(id));
     }
 }

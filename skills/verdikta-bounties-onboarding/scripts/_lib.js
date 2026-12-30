@@ -7,7 +7,7 @@ import { JsonRpcProvider, Wallet, Contract, parseEther, formatEther } from 'ethe
 import { defaultSecretsDir } from './_paths.js';
 
 // Generated escrow + lens ABI and reviewed deployment snapshots.
-import { abi, deployments, escrowAddress } from './_transaction-guards.js';
+import { abi, deployments, escrowAddress, chooseEscrow } from './_transaction-guards.js';
 export { reviewedApiOrigin } from './_transaction-guards.js';
 import { walletPassword } from './_secret.js';
 import { execute, loadSpendPolicy } from './_executor.js';
@@ -40,6 +40,12 @@ export function redactApiKey(key) {
 export function getNetwork() {
   const network = process.env.VERDIKTA_NETWORK;
   if (!CHAIN_IDS[network]) throw new Error('Explicit VERDIKTA_NETWORK base or base-sepolia required');
+  // VERDIKTA_ESCROW: work on an earlier reviewed escrow of this network (deployments.json `earlier`). Every script
+  // learns its network here, so the choice is in force before any address, code hash or API origin is read.
+  if (process.env.VERDIKTA_ESCROW) {
+    const chosen = chooseEscrow(network, process.env.VERDIKTA_ESCROW);
+    ESCROW[network] = chosen.address ?? null;
+  }
   return network;
 }
 

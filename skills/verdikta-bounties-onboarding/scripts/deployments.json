@@ -7,7 +7,8 @@
     "codeHash": null,
     "observedAt": null,
     "docsUrl": "https://bounties.verdikta.org/api/docs",
-    "note": "PLACEHOLDER: BountyEscrow v2 is not deployed yet. A maintainer fills in the reviewed v2 address, the keccak256 of its runtime code and observedAt, and removes status; until then every escrow script refuses. The v1 escrow 0xA741eFf41Bcf14793E61CEbB4179E05C9124D3f6 takes the v1 createBounty struct and is not used by this version."
+    "note": "PLACEHOLDER: BountyEscrow v2 is not deployed yet. A maintainer fills in the reviewed v2 address, the keccak256 of its runtime code and observedAt, and removes status; until then every escrow script refuses. The v1 escrow 0xA741eFf41Bcf14793E61CEbB4179E05C9124D3f6 takes the v1 createBounty struct and is not used by this version.",
+    "earlier": []
   },
   "base-sepolia": {
     "chainId": 84532,
@@ -17,6 +18,7 @@
     "codeHash": null,
     "observedAt": null,
     "docsUrl": "https://bounties-testnet.verdikta.org/api/docs",
-    "note": "PLACEHOLDER: BountyEscrow v2 is not deployed yet. A maintainer fills in the reviewed v2 address, the keccak256 of its runtime code and observedAt, and removes status; until then every escrow script refuses. The v1 escrow 0x1B4F0e43256d435DfcD5C0883799F0Eb3943e08f takes the v1 createBounty struct and is not used by this version."
+    "note": "PLACEHOLDER: BountyEscrow v2 is not deployed yet. A maintainer fills in the reviewed v2 address, the keccak256 of its runtime code and observedAt, and removes status; until then every escrow script refuses. The v1 escrow 0x1B4F0e43256d435DfcD5C0883799F0Eb3943e08f takes the v1 createBounty struct and is not used by this version.",
+    "earlier": []
   }
 }

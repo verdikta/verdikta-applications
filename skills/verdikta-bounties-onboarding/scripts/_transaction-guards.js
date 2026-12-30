@@ -22,6 +22,41 @@ export function escrowDeployment(network) {
   }
   return d;
 }
+/**
+ * Work on an EARLIER reviewed escrow of a network. A BountyEscrow's aggregator is immutable, so a new aggregator means a
+ * new escrow beside the old one, with bounty ids from 0 again and a site of its own; bounties and submissions on the old
+ * one still run to their end there. deployments.json may list such escrows under a network's `earlier`, each reviewed
+ * like the main one: { address, codeHash, observedAt, docsUrl, note }. Choosing one (VERDIKTA_ESCROW, read in
+ * _lib.js getNetwork) puts its address, code hash and API origin in the network's record, in place, so every check
+ * (destination, bytecode, API origin, live docs) is made against it. An address that is not listed is refused: this
+ * never makes an unreviewed contract usable. Empty or unset keeps the network's main escrow.
+ */
+export function chooseEscrow(network, address) {
+  const d = deployments[network];
+  if (!d) throw new Error(`Unsupported network ${network}`);
+  if (address === undefined || address === null || String(address).trim() === '') return d;
+  let wanted;
+  try { wanted = getAddress(String(address).trim()); } catch { throw new Error(`VERDIKTA_ESCROW is not an address: ${address}. Nothing was read, signed or sent`); }
+  if (d.address && getAddress(d.address) === wanted) return d;
+  const earlier = Array.isArray(d.earlier) ? d.earlier : [];
+  const e = earlier.find((x) => { try { return getAddress(x.address) === wanted; } catch { return false; } });
+  if (!e) {
+    const reviewed = [d.address, ...earlier.map((x) => x?.address)].filter(Boolean);
+    throw new Error(`VERDIKTA_ESCROW ${wanted} is not a reviewed BountyEscrow on ${network}: scripts/deployments.json lists ${reviewed.length ? reviewed.join(', ') : 'none'}. Nothing was read, signed or sent`);
+  }
+  if (!/^0x[0-9a-f]{64}$/i.test(String(e.codeHash ?? '')) || !/^https:\/\/[^\s]+\/api\/docs$/.test(String(e.docsUrl ?? ''))) {
+    throw new Error(`The earlier escrow ${wanted} on ${network} has no reviewed codeHash or docsUrl in scripts/deployments.json. Nothing was read, signed or sent`);
+  }
+  if (e.escrowVersion !== undefined && e.escrowVersion !== d.escrowVersion) {
+    throw new Error(`The earlier escrow ${wanted} on ${network} is BountyEscrow v${e.escrowVersion}, and this version of the skill carries the v${d.escrowVersion} ABI: use the skill version made for it`);
+  }
+  // In place: every reader holds this object. The main record moves into `earlier`, so it can be chosen back.
+  const main = d.address ? { address: d.address, codeHash: d.codeHash, observedAt: d.observedAt, docsUrl: d.docsUrl, note: d.note } : null;
+  d.earlier = [...earlier.filter((x) => x !== e), ...(main ? [main] : [])];
+  delete d.status;
+  Object.assign(d, { address: e.address, codeHash: e.codeHash, observedAt: e.observedAt ?? null, docsUrl: e.docsUrl, note: e.note ?? null, chosenEarlier: true });
+  return d;
+}
 export const escrowAddress = (network) => getAddress(escrowDeployment(network).address);
 // The bot API key and bounty data go only to the API origin reviewed for each network in deployments.json.
 // An unset URL means that origin; any other URL is refused, so a changed .env cannot redirect the key.

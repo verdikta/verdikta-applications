@@ -2833,3 +2833,39 @@ test('the guide\'s part names its actions as the guide\'s source returns them, c
   assert.match(part, /`nextStep\(claimId\)` returns `action`, `target`, `data`, `value` and `deadline`/);
   assert.match(GUIDE_SOURCE, /returns \(string memory action, address target, bytes memory data, uint256 value, uint256 deadline\)/);
 });
+
+test('2026-12-29, the first claim through the v2 test site: what its hunter\'s agent met and the guide did not say', () => {
+  const text = agents();
+  const flat = (s) => s.replace(/\s+/g, ' ');
+  // the short list: its six steps in order, the reveal among them, before the paragraph on untrusted content
+  const head = text.slice(text.indexOf('\nIn short:\n'), text.indexOf('\n## 1. '));
+  assert.deepEqual([...head.matchAll(/^(\d)\. /gm)].map((m) => m[1]), ['1', '2', '3', '4', '5', '6'], 'six steps, in order');
+  assert.ok(head.indexOf('\n6. ') < head.indexOf('\nUntrusted content:'), 'no step follows that paragraph');
+  // a claim's round that ran has one re-trigger: the contract's rule and the tool's own words for it
+  const s3 = flat(section(3));
+  assert.match(read('onchain', 'contracts', 'libraries', 'ClaimLogic.sol'), /One re-trigger after a round that ran: a second jury, never a third[\s\S]{0,200}A refused submission drew no jury: not counted\./);
+  assert.match(toolSrc('notices.js'), /This is the claim's one re-trigger after a round that ran: if this round fails too, no other can be sent/);
+  assert.ok(s3.includes('A claim\'s round that ran can be re-triggered once: a second jury, never a third (a request the aggregator refused drew no jury, and is not counted).'));
+  assert.ok(s3.includes('It is the claim\'s only retry, and nothing hurries it: its window is the listing\'s whole reveal window.'));
+  assert.ok(s3.includes('When `check` passes on your machine the proof is not shown to be the cause'));
+  // a wallet that cannot pay: commit's balance check comes before its terms, and the refusal names no amount
+  const commit = toolSrc('commit.js');
+  const refusal = commit.indexOf('throw fail(\'INSUFFICIENT_FUNDS\', \'Commit and disclose together need the price and their gas.\');');
+  const preflight = commit.indexOf('const price = await commitPreflight(ctx, listingId, hunter, late);');
+  const terms = commit.indexOf('else ctx.notice(commitNotice(termsForNotice(listing, price)));');
+  assert.ok(refusal > 0 && preflight > 0 && terms > preflight, 'the preflight, with its balance check, runs before the terms are printed');
+  assert.ok(commit.slice(commit.lastIndexOf('\nasync function ', refusal), refusal).includes('async function commitPreflight('), 'the balance check is the preflight\'s');
+  assert.doesNotMatch(ERROR_TEXTS.INSUFFICIENT_FUNDS, /\d|ETH|wei/, 'its text names no amount');
+  assert.ok(flat(section(4)).includes('A `commit` on a wallet that cannot pay yet is refused that way before it prints the terms or the price, and its refusal names no amount: read `commitPrice` with cast, below, to know what the wallet needs.'));
+  // where the commit's two transaction hashes are: the result's fields, which the plain print leaves out
+  assert.match(commit, /commitTx: state\.commitTx\?\.hash \?\? null,\s*discloseTx: state\.discloseTx\?\.hash \?\? null,/);
+  const print = /function printCommit\(out, r\) \{[\s\S]*?\n\}\n/.exec(toolSrc('cli.js'))?.[0];
+  assert.ok(print && print.includes('r.claimId') && print.includes('r.ciphertextCid') && !/commitTx|discloseTx/.test(print), 'the plain print has the id and the pin, and neither hash');
+  assert.ok(flat(section(5)).includes('`commit --yes` prints the claim\'s id and what it pinned, and not the hashes of its two transactions: those are `commitTx` and `discloseTx` in its --json result, and in `.verdikta-claim/state.json` (section 9).'));
+  // a pass of check is no forecast of the arbiters' time; the run limits are the listing's, in its code_review.json
+  const s8 = flat(section(8));
+  assert.ok(s8.includes('A pass is not a forecast of the arbiters\' clock.'));
+  assert.ok(s8.includes('inside the listing\'s run limits (`limits` in code_review.json, section 2)'));
+  assert.ok(flat(section(2)).includes('`limits` (`maxPatchBytes` and the run limits)'), 'section 2 names the limits');
+  assert.ok(s8.includes('If `check` passes and the round still ends with no verdict, read section 3, step 6, before you re-trigger.'));
+});

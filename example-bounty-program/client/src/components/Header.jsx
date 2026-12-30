@@ -4,6 +4,7 @@ import { Target, Wallet, LogOut, Check, Menu, X, AlertTriangle, Loader2 } from '
 import { walletService } from '../services/wallet';
 import { currentNetwork } from '../config';
 import { apiService } from '../services/api';
+import { useEscrowDirectory } from '../hooks/useEscrowDirectory';
 import './Header.css';
 
 // How often to poll the action-required endpoint while the user has a wallet
@@ -20,6 +21,8 @@ function Header({ walletState, onConnect, onDisconnect, onDismissError }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [actionRequiredCount, setActionRequiredCount] = useState(0);
   const location = useLocation();
+  // A retired escrow's site creates no bounty (the /create page says where to go instead).
+  const escrowRetired = Boolean(useEscrowDirectory()?.escrow?.retired);
 
   // Close the mobile menu on route change.
   useEffect(() => { setMenuOpen(false); }, [location.pathname]);
@@ -86,7 +89,7 @@ function Header({ walletState, onConnect, onDisconnect, onDismissError }) {
         >
           <nav className="nav">
             <NavLink to="/" end className={navLinkClass}>Browse</NavLink>
-            <NavLink to="/create" className={navLinkClass}>Create Bounty</NavLink>
+            {!escrowRetired && <NavLink to="/create" className={navLinkClass}>Create Bounty</NavLink>}
             <NavLink to="/agents" className={navLinkClass}>Agents</NavLink>
             <NavLink to="/analytics" className={navLinkClass}>Analytics</NavLink>
             {isConnected && (

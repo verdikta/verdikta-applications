@@ -54,6 +54,7 @@ const { ethers } = require('ethers');
 
 // Use server config for network-aware settings
 const { config: serverConfig } = require('../config');
+const { takeEscrowOption, confirmEscrowSite } = require('./_escrowSite');
 
 // =============================================================================
 // CONFIGURATION
@@ -71,7 +72,8 @@ const buildApiUrl = () => {
 const CONFIG = {
   apiUrl: buildApiUrl(),
   rpcUrl: serverConfig.rpcUrl,
-  contractAddress: serverConfig.bountyEscrowAddress,
+  // --escrow <address> (or BOUNTY_ESCROW) names another escrow of the network: scripts/_escrowSite.js
+  contractAddress: takeEscrowOption() || serverConfig.bountyEscrowAddress,
   privateKey: process.env.PRIVATE_KEY,
   chainId: serverConfig.chainId,
   network: serverConfig.network,
@@ -509,6 +511,8 @@ Options:
   --window <seconds>       Creator approval window in seconds (required when payments differ)
   --dry-run, -d            Simulate without creating bounties
   --help                   Show this help message
+  --escrow <address>       Work on another BountyEscrow of the network (default: the one in .env).
+                           API_URL must be the site that serves it; the script checks (GET /api/escrows)
 
 Size class (v2; presets in shared/classPresets.js, GET /api/classes/presets):
   --bounty-class <key>     ${CLASS_PRESETS.map((c) => c.key).join(' | ')}
@@ -736,6 +740,8 @@ async function main() {
       console.error('And run with: NETWORK=base-sepolia node scripts/createBounties.js ...');
       process.exit(1);
     }
+    // The API job and the on-chain bounty must be on the same escrow.
+    await confirmEscrowSite(CONFIG, { creating: true });
   }
 
   // Validate template

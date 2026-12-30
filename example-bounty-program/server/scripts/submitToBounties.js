@@ -48,6 +48,7 @@ const { ethers } = require('ethers');
 
 // Use server config for network-aware settings
 const { config: serverConfig } = require('../config');
+const { takeEscrowOption, confirmEscrowSite } = require('./_escrowSite');
 
 // =============================================================================
 // CONFIGURATION
@@ -64,7 +65,8 @@ const buildApiUrl = () => {
 const CONFIG = {
   apiUrl: buildApiUrl(),
   rpcUrl: serverConfig.rpcUrl,
-  contractAddress: serverConfig.bountyEscrowAddress,
+  // --escrow <address> (or BOUNTY_ESCROW) names another escrow of the network: scripts/_escrowSite.js
+  contractAddress: takeEscrowOption() || serverConfig.bountyEscrowAddress,
   privateKey: process.env.PRIVATE_KEY,
   chainId: serverConfig.chainId,
   network: serverConfig.network,
@@ -179,6 +181,8 @@ Options:
                         it; use this when the server runs without a keeper.
   --dry-run, -d         Show what would be submitted without actually submitting
   --help, -h            Show this help message
+  --escrow <address>       Work on another BountyEscrow of the network (default: the one in .env).
+                           API_URL must be the site that serves it; the script checks (GET /api/escrows)
 
 The start attaches startValue(bountyId), read live: the round's prepay (the
 unspent part is refunded) plus the bounty's hunter bond (returned unless a hard
@@ -918,6 +922,8 @@ async function main() {
     console.error('Error: ANTHROPIC_API_KEY not set in environment');
     process.exit(1);
   }
+  // Bounty ids come from the API and go to the chain: both must be the same escrow.
+  await confirmEscrowSite(CONFIG);
 
   // Get wallet
   let wallet, hunterAddress;

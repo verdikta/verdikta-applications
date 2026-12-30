@@ -3,6 +3,8 @@
  * Network-specific values are selected based on NETWORK env var.
  * Contract addresses must be set in .env file via the network-specific
  * variables BOUNTY_ESCROW_ADDRESS_BASE_SEPOLIA and BOUNTY_ESCROW_ADDRESS_BASE.
+ * One server serves one BountyEscrow. Other escrows of the network have their own sites, named in
+ * BOUNTY_ESCROW_OTHERS_<NETWORK> (utils/escrowSites.js).
  */
 
 // Network definitions
@@ -61,6 +63,16 @@ const bountyEscrowAddresses = {
   'base': process.env.BOUNTY_ESCROW_ADDRESS_BASE || '',
 };
 
+// The other BountyEscrow deployments of this network and their sites (utils/escrowSites.js), and
+// whether this site's own escrow is retired: its bounties run to their end here, new ones are
+// created on the escrow marked "current" in that list.
+const networkEnvSuffix = networkKey === 'base' ? 'BASE' : 'BASE_SEPOLIA';
+const { parseOtherEscrows } = require('./utils/escrowSites');
+const otherEscrows = parseOtherEscrows(process.env[`BOUNTY_ESCROW_OTHERS_${networkEnvSuffix}`], bountyEscrowAddresses[networkKey]);
+if (otherEscrows.problems.length) {
+  console.warn(`[config] BOUNTY_ESCROW_OTHERS_${networkEnvSuffix}: ${otherEscrows.problems.length} entr${otherEscrows.problems.length === 1 ? 'y' : 'ies'} left out`, otherEscrows.problems);
+}
+
 // Export configuration with env overrides
 // "a, b/" or a list -> trimmed, slash-stripped, de-duplicated gateway URLs.
 function readGateways(env, fallback) {
@@ -81,6 +93,8 @@ const config = {
   // Contract addresses
   // BountyEscrow address selected based on NETWORK
   bountyEscrowAddress: bountyEscrowAddresses[networkKey] || '',
+  otherEscrows: otherEscrows.entries,
+  escrowRetired: process.env[`BOUNTY_ESCROW_RETIRED_${networkEnvSuffix}`] === 'true',
   // The v2 aggregator, when set for this network; otherwise server.js reads escrow.aggregator().
   // Deploy block: the lower bound for analytics event scans.
   verdiktaAggregator: String(process.env[networkDefaults.verdiktaAggregatorEnv] || '').trim(),
@@ -202,6 +216,9 @@ const deploymentBlocks = {
   'base':         51_224_966,  // ETH BountyEscrow v0.5.0 0xA741…D3f6 (lens + wallet clones), 2026-09-12
 };
 
-config.deploymentBlock = deploymentBlocks[networkKey] || 0;
+// BOUNTY_ESCROW_DEPLOY_BLOCK_<NETWORK> names the block for another escrow: the site of an earlier
+// (or later) BountyEscrow runs this code against its own address and replays from its own block.
+const deployBlockEnv = process.env[`BOUNTY_ESCROW_DEPLOY_BLOCK_${networkEnvSuffix}`];
+config.deploymentBlock = /^\d+$/.test(deployBlockEnv || '') ? parseInt(deployBlockEnv, 10) : (deploymentBlocks[networkKey] || 0);
 
 module.exports = { config, networks };

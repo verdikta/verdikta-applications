@@ -774,9 +774,31 @@ function roundUsdCents(value) {
  *  - rubricTemplate: string (a GET /api/templates key; the server fills in its rubric)
  * Uses ipfsClient.uploadToIPFS for the Primary archive.
  */
+/**
+ * A site whose escrow is retired (BOUNTY_ESCROW_RETIRED_<NETWORK>) creates no bounty: its escrow's
+ * bounties and submissions run to their end here, and new ones belong on the escrow marked
+ * "current" in BOUNTY_ESCROW_OTHERS_<NETWORK>. The contract itself still accepts createBounty;
+ * this stops the site from sending creators to an escrow that is being drained.
+ */
+function refuseCreateOnRetiredEscrow(res) {
+  if (!config.escrowRetired) return false;
+  const current = (config.otherEscrows || []).find((e) => e.current) || null;
+  sendError(res, 409, {
+    code: ErrorCodes.ESCROW_RETIRED,
+    message: 'This site serves an earlier BountyEscrow, which takes no new bounties here',
+    details: `Escrow ${config.bountyEscrowAddress} is retired on this site: its bounties and submissions are served until they end.`,
+    fix: current
+      ? `Create the bounty on the current escrow's site: ${current.siteUrl} (escrow ${current.address}).`
+      : 'Create the bounty on the current escrow\'s site: GET /api/escrows lists the sites this one knows.',
+    extra: { createAt: current ? { address: current.address, siteUrl: current.siteUrl } : null }
+  });
+  return true;
+}
+
 router.post('/create', limitPins, async (req, res) => {
   const keys = Object.keys(req.body || {});
   logger.info('[jobs/create] incoming keys', { keys });
+  if (refuseCreateOnRetiredEscrow(res)) return;
 
   try {
     // A rubric named by template key becomes that template's exact rubricJson, with its

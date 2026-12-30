@@ -35,6 +35,7 @@ const PUBLIC_PATHS = [
   '/api/jobs.txt',        // Plain text bounty list
   '/api/market-summary',  // Aggregate market context (counts, medians); public, no task content
   '/api/abi',             // Merged contract ABI + addresses/verification links (also /api/abi/BountyEscrow.json)
+  '/api/escrows',         // This site's escrow and the sites of the network's other escrows
   '/api/jobs/eth-price',  // ETH price proxy (public utility, no sensitive data)
   '/api/wagers/template', // Mutual-wager rubric template (static, the same JSON the create page uses)
   '/api/templates',       // Rubric templates for agents (the create page's, ready for /jobs/create)

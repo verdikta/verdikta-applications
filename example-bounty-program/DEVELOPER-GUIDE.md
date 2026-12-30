@@ -289,6 +289,23 @@ npm run build              # produces dist/
 
 The production hosts behind nginx are `bounties.verdikta.org` (mainnet) and `bounties-testnet.verdikta.org` (testnet).
 
+### More than one BountyEscrow on a network
+
+A BountyEscrow's aggregator is immutable, so a new aggregator means a new BountyEscrow beside the old one. Bounty ids start at 0 again on it, and the bounties and submissions on the old one still have to run to their end. The site does not mix the two: **one site serves one escrow**, and the sites name each other.
+
+- **What a site is.** Its own checkout (or at least its own `server/data/`), server process and port, client build, and host name, the way `ops/test-sites/` runs a second deployment. Every bounty id on a site is that escrow's on-chain id. An earlier escrow keeps the code that matches its ABI: when the contract changed between the two, leave the earlier site on the commit it ran.
+- **Joining the sites.** In each server's `.env`, `BOUNTY_ESCROW_OTHERS_<NETWORK>` lists the other escrows as `<address>|<site URL>|<label>|current`, separated by `;` (label and `current` optional; `current` marks the escrow that takes new bounties). `GET /api/escrows` serves the list, `agents.txt` prints it, and the website's footer shows it as a menu, "Contract (advanced)", which opens the chosen escrow's site. With no list there is no menu.
+- **Retiring the earlier escrow's site.** `BOUNTY_ESCROW_RETIRED_<NETWORK>=true` on that site: `POST /api/jobs/create` answers `409 ESCROW_RETIRED` with `createAt`, the page says the site serves an earlier contract, the header drops Create Bounty, and `/create` points to the current site. Everything else (submit, start, finalize, re-run, close, the keeper) works as before. The contract itself still accepts `createBounty`; this only stops the site from sending creators there.
+- **Fielding a new escrow, step by step.**
+  1. Stand up the new escrow's site first, under a new host name or on the main one. For the server: `BOUNTY_ESCROW_ADDRESS_<NETWORK>`, `BOUNTY_ESCROW_DEPLOY_BLOCK_<NETWORK>` (the event replay starts there; `config.js` records one block per network, which is only right for one escrow), and its own `PUBLIC_SITE_URL`. For the client: `VITE_BOUNTY_ESCROW_ADDRESS_<NETWORK>` and a build.
+  2. If the main host name moves to the new escrow, the earlier site needs a host name of its own, set as its `PUBLIC_SITE_URL`. An old link such as `/bounty/17` on the main host then shows the new escrow's bounty 17, so say so where such links were published.
+  3. Give each server its own keeper key (`KEEPER_PRIVATE_KEY`). Two servers sending from one account collide on its nonce.
+  4. Put each escrow in the other's `BOUNTY_ESCROW_OTHERS_<NETWORK>`, mark the new one `current` in the earlier site's list, set `BOUNTY_ESCROW_RETIRED_<NETWORK>=true` there, and restart both servers.
+  5. Check `GET /api/escrows` on both, and that the client of each site was built for the escrow its server serves (the page shows an error banner when they differ).
+  6. The earlier site can be switched off once every bounty on it is Awarded or Closed and nothing is withdrawable; `onchain/scripts/chain-keeper.js --escrow <address>` keeps its rounds moving without a site.
+- **Scripts.** `createBounties.js`, `createAIBounty.js`, `submitToBounties.js` and `claimResults.js` take `--escrow <address>` (or `BOUNTY_ESCROW`) in place of the address in `.env`, with `API_URL` pointing at the site that serves it. With or without the option they ask the API which escrow it serves and stop when it is another one: a bounty id read from one site and sent to another escrow is another bounty.
+- **The agents' skill.** `skills/verdikta-bounties-onboarding/scripts/deployments.json` holds one reviewed escrow per network and, under `earlier`, reviewed earlier ones (address, code hash, API origin). `VERDIKTA_ESCROW=<address>` works on a listed earlier one; any other address is refused. Adding an entry is a reviewed release of the skill, like changing the main address.
+
 ---
 
 ## Common Tasks

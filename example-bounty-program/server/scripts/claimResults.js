@@ -37,6 +37,7 @@ const { ethers } = require('ethers');
 
 // Use server config for network-aware settings
 const { config: serverConfig } = require('../config');
+const { takeEscrowOption, confirmEscrowSite } = require('./_escrowSite');
 
 // =============================================================================
 // CONFIGURATION
@@ -53,7 +54,8 @@ const buildApiUrl = () => {
 const CONFIG = {
   apiUrl: buildApiUrl(),
   rpcUrl: serverConfig.rpcUrl,
-  contractAddress: serverConfig.bountyEscrowAddress,
+  // --escrow <address> (or BOUNTY_ESCROW) names another escrow of the network: scripts/_escrowSite.js
+  contractAddress: takeEscrowOption() || serverConfig.bountyEscrowAddress,
   privateKey: process.env.PRIVATE_KEY,
   network: serverConfig.network,
   botApiKey: process.env.BOT_API_KEY,
@@ -207,6 +209,8 @@ Options:
   --approve              Mode: bulk-approve as creator (window must be open)
   --start-expired        Mode: bulk-start expired creator-approval windows
   --help, -h             Show this help message
+  --escrow <address>       Work on another BountyEscrow of the network (default: the one in .env).
+                           API_URL must be the site that serves it; the script checks (GET /api/escrows)
 
 Examples:
   node scripts/claimResults.js                      # finalize / close / expire what is due
@@ -732,6 +736,8 @@ async function main() {
     console.error('Set BOUNTY_ESCROW_ADDRESS_BASE or BOUNTY_ESCROW_ADDRESS_BASE_SEPOLIA in .env');
     process.exit(1);
   }
+  // Bounty ids come from the API and go to the chain: both must be the same escrow.
+  await confirmEscrowSite(CONFIG);
 
   // Setup
   const wallet = await getWallet();

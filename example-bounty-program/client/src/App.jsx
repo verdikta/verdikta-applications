@@ -20,6 +20,8 @@ import AggHistory from './pages/AggHistory';
 import EvaluationDetails from './pages/EvaluationDetails';
 import ClassDetails from './pages/ClassDetails';
 import ScrollToTop from './components/ScrollToTop';
+import { EscrowSwitcher, EscrowNotice, RetiredCreate } from './components/EscrowSwitcher';
+import { useEscrowDirectory } from './hooks/useEscrowDirectory';
 import './App.css';
 
 function NotFound() {
@@ -35,6 +37,8 @@ function NotFound() {
 
 function AppContent() {
   const toast = useToast();
+  // More than one escrow on the network: this site serves one, and a retired one creates nothing.
+  const escrowRetired = Boolean(useEscrowDirectory()?.escrow?.retired);
 
   useEffect(() => {
     // Initialize contract service
@@ -111,10 +115,11 @@ function AppContent() {
       />
 
       <main className="main-content">
+        <EscrowNotice />
         <ErrorBoundary>
         <Routes>
           <Route path="/" element={<Home walletState={walletState} />} />
-          <Route path="/create" element={<CreateBounty walletState={walletState} />} />
+          <Route path="/create" element={escrowRetired ? <RetiredCreate /> : <CreateBounty walletState={walletState} />} />
           <Route path="/bounty/:bountyId" element={<BountyDetails walletState={walletState} />} />
           <Route path="/bounty/:bountyId/submit" element={<SubmitWork walletState={walletState} />} />
           <Route path="/my-bounties" element={<MyBounties walletState={walletState} onConnect={handleConnect} />} />
@@ -145,6 +150,7 @@ function AppContent() {
                 Escrow <code>{walletService.formatAddress(config.bountyEscrowAddress)}</code>
               </a>
             )}
+            <EscrowSwitcher />
             <span>
               <Link to="/#guarantees">On-chain escrow, judged by the Verdikta arbiter network</Link>
               {' '}· Use at your own risk

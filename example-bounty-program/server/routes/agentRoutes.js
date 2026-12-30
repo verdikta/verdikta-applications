@@ -20,6 +20,7 @@ const jobStorage = require('../utils/jobStorage');
 const { config } = require('../config');
 const logger = require('../utils/logger');
 const marketSummary = require('../utils/marketSummary');
+const { escrowDirectory } = require('../utils/escrowSites');
 const { jobNotices, jobTermsFields } = require('../utils/hunterNotices');
 const { MAX_ARCHIVE_BYTES } = require('../utils/archiveShapeValidator');
 const { maxEvaluationQueryChars } = require('../utils/bountyValidator');
@@ -117,6 +118,26 @@ const UNTRUSTED_CONTENT_NOTICE = 'Bounty titles, descriptions, rubrics, submissi
 /* ==========================
    GET /agents.txt
    ========================== */
+
+/** agents.txt: which escrow this site serves, and where the network's other escrows are served. */
+function escrowSitesText(cfg) {
+  const lines = ['This site serves that one BountyEscrow: every bounty id in this API is its on-chain bountyId.'];
+  const others = cfg.otherEscrows || [];
+  if (cfg.escrowRetired) {
+    const current = others.find((e) => e.current);
+    lines.push('It is an EARLIER escrow: its bounties and submissions run to their end here, and it takes no new'
+      + ' bounties through this site (POST /api/jobs/create answers 409 ESCROW_RETIRED).'
+      + (current ? ` Create bounties at ${current.siteUrl} (escrow ${current.address}).` : ''));
+  }
+  if (others.length) {
+    lines.push('Other BountyEscrow contracts on this network, each with its own site, API and bounty ids (GET /api/escrows):');
+    for (const e of others) {
+      lines.push(`  ${e.address}  ${e.siteUrl}${e.current ? '  (current: new bounties)' : ''}${e.label ? `  ${e.label}` : ''}`);
+    }
+    lines.push('A bounty id means nothing without its escrow: id 5 here and id 5 there are different bounties.');
+  }
+  return lines.join('\n');
+}
 
 router.get('/agents.txt', (req, res) => {
   const base = getBaseUrl(req);
@@ -786,6 +807,7 @@ paid only for work submitted through https://bounties.verdikta.org.
 
 ## On-Chain Contract Reference
 BountyEscrow: ${escrowAddress}
+${escrowSitesText(config)}
 
 ### ABI (get it without this site)
 Use the MERGED ABI — escrow + the lens views the escrow serves at its own address
@@ -1257,6 +1279,7 @@ router.get('/api/abi', (req, res) => {
       bountyEscrow: escrow,
       bountyEscrowLens: c.BountyEscrowLens || null,
       evaluationWalletImplementation: c.EvaluationWalletImplementation || null,
+      bountyUpkeep: c.BountyUpkeep || null,
       verdiktaAggregator: config.verdiktaAggregatorAddress || c.VerdiktaAggregator || null
     },
     deploymentBlock: dep ? dep.deploymentBlock : null,
@@ -1278,8 +1301,26 @@ router.get('/api/abi', (req, res) => {
   });
 });
 
+/**
+ * GET /api/escrows — this site's BountyEscrow and the sites of the network's other escrows.
+ * One site serves one escrow, so a bounty id here is always this escrow's on-chain id; a bounty
+ * on another escrow is read and worked on at that escrow's site.
+ */
+router.get('/api/escrows', (req, res) => {
+  const directory = escrowDirectory(config, req.app.locals.aggregatorCheck?.aggregator || null);
+  res.set('Cache-Control', 'public, max-age=60');
+  res.json({
+    success: true,
+    ...directory,
+    note: 'One site serves one BountyEscrow: every bounty id in this API is the on-chain bountyId on `escrow.address`. '
+      + 'Each entry of `others` is another BountyEscrow on the same network with its own site and API (the same routes, its own ids). '
+      + (directory.escrow.retired
+        ? 'This escrow is retired here: POST /api/jobs/create answers 409 ESCROW_RETIRED, and `createAt` names where new bounties go.'
+        : 'New bounties are created here.')
+  });
+});
+
 router.get('/api/docs', (req, res) => {
-      bountyUpkeep: c.BountyUpkeep || null,
   const base = getBaseUrl(req);
   res.json({
     name: 'Verdikta Bounties API',
@@ -1739,12 +1780,21 @@ router.get('/api/docs', (req, res) => {
         description: 'Live arbiter coverage for ANY class from the on-chain registry: { listed, servable (false = no eligible arbiter, so no jury can be drawn and /jobs/create would refuse; null = could not check; fewer than K eligible is a warning), refusal, coverage: { totalInClass, activeInClass, eligibleCount, pricedOutCount, distinctOwnersEligible, oraclesToPoll (K), juryDrawSize, jury }, warnings[] }. Fewer than K eligible: the keeper repeats arbiters to fill the jury.',
         params: ['maxOracleFee (optional; decimal ETH or integer wei; defaults to the API default fee)', 'bountyClass (optional; the size class whose jury K is checked; default small)']
       },
+      {
+        method: 'GET',
+        path: '/escrows',
+        description: 'Public. This site\'s BountyEscrow and the network\'s other escrows: { escrow: { address, siteUrl, aggregator, deploymentBlock, retired, current }, others: [{ address, siteUrl, label, current }], createAt }. One site serves one escrow, so bounty ids here are that escrow\'s on-chain ids; each entry of `others` has its own site and API with its own ids. `retired: true` means this escrow\'s bounties run to their end here and POST /jobs/create answers 409 ESCROW_RETIRED (`createAt` names the current escrow\'s site).'
+      },
       ...wagerEndpointDocs()
     ],
     contract: {
       address: config.bountyEscrowAddress || null,
       network: config.networkName || null,
       chainId: config.chainId || null,
+      // One site serves one escrow. GET /api/escrows: this escrow, whether it still takes new
+      // bounties here, and the sites of the network's other escrows.
+      escrows: '/api/escrows',
+      retired: Boolean(config.escrowRetired),
       abi: {
         merged: '/api/abi/BountyEscrow.json',
         index: '/api/abi',

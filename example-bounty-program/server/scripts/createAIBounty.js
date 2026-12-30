@@ -38,6 +38,7 @@ if (fs.existsSync(secretsPath)) {
 
 const { ethers } = require('ethers');
 const { config: serverConfig } = require('../config');
+const { takeEscrowOption, confirmEscrowSite } = require('./_escrowSite');
 
 // =============================================================================
 // CONFIG
@@ -53,7 +54,8 @@ const buildApiUrl = () => {
 const CONFIG = {
   apiUrl: buildApiUrl(),
   rpcUrl: serverConfig.rpcUrl,
-  contractAddress: serverConfig.bountyEscrowAddress,
+  // --escrow <address> (or BOUNTY_ESCROW) names another escrow of the network: scripts/_escrowSite.js
+  contractAddress: takeEscrowOption() || serverConfig.bountyEscrowAddress,
   privateKey: process.env.PRIVATE_KEY,
   chainId: serverConfig.chainId,
   network: serverConfig.network,
@@ -265,6 +267,8 @@ Options:
                        (default claude-sonnet-4-5-20250929; the JURY model is separate)
   --dry-run            Don't submit; print what would be created
   --help               Show this help
+  --escrow <address>       Work on another BountyEscrow of the network (default: the one in .env).
+                           API_URL must be the site that serves it; the script checks (GET /api/escrows)
 
 Size class (v2; presets in shared/classPresets.js, GET /api/classes/presets):
   --bounty-class <key>     ${CLASS_PRESETS.map((c) => c.key).join(' | ')}
@@ -475,6 +479,8 @@ async function main() {
       console.error(`Error: no contract address for network "${CONFIG.network}"`);
       process.exit(1);
     }
+    // The API job and the on-chain bounty must be on the same escrow.
+    await confirmEscrowSite(CONFIG, { creating: true });
   }
 
   console.log('='.repeat(60));

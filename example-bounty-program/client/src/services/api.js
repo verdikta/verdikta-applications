@@ -114,6 +114,15 @@ export const apiService = {
   },
 
   /**
+   * This site's BountyEscrow and the sites of the network's other escrows.
+   * Server route: GET /api/escrows
+   */
+  async getEscrows() {
+    const { data } = await api.get('/api/escrows');
+    return data;
+  },
+
+  /**
    * Get the list of expired bounties owned by `creator` that still need
    * action (close, or resolve-then-close). Safe to poll.
    * Server route: GET /api/jobs/mine/action-required?creator=0x...

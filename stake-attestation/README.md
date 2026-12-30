@@ -437,10 +437,10 @@ deploys on the in-process network against the mock aggregator, as a test.
 > `StakeAttestation.drawJury`, and the mock's `scriptResult` ends the round. `forge test` (25
 > tests), the interface check, the import check and the vendored-source check pass with forge
 > v1.8.5. The bytecode comparison (`compare-bytecode.js`) passes for five of the six contracts
-> and **fails for `ClaimLogic`** on clean builds of 2026-12-30: 24,437 bytes from Hardhat, 24,286
-> from forge. Its via-IR code changes with the set of files compiled beside it (a clean Hardhat
-> build without `OpenWork.sol` and `StakeAttestationUpkeep.sol` gives 24,490 bytes), so the two
-> builds, which compile different sets, no longer agree. Not resolved. Not run here:
+> and **fails for `ClaimLogic`** on clean builds of 2026-12-30: 24,437 bytes of code from Hardhat
+> and 24,286 from forge, before the 53-byte metadata trailer, differing from byte 2,055; the
+> link positions are the same. The cause is not known and the difference is not resolved; the
+> Hardhat build is the one that is deployed and tested. Not run here:
 > `time-builds.js` and `seeded-failures.sh`. Still to do before `beacon` merges to `main`:
 > the listing draft names a `main` commit, and needs a new `baseCommit` once this port is pushed
 > (`stake-attestation-foundry.yml` holds the draft to the head's Foundry files).

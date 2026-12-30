@@ -439,8 +439,18 @@ deploys on the in-process network against the mock aggregator, as a test.
 > v1.8.5. The bytecode comparison (`compare-bytecode.js`) passes for five of the six contracts
 > and **fails for `ClaimLogic`** on clean builds of 2026-12-30: 24,437 bytes of code from Hardhat
 > and 24,286 from forge, before the 53-byte metadata trailer, differing from byte 2,055; the
-> link positions are the same. The cause is not known and the difference is not resolved; the
-> Hardhat build is the one that is deployed and tested. Not run here:
+> link positions are the same. The cause is the order in which solc reads the OpenZeppelin files.
+> Hardhat supplies them under the names the contracts import, so solc reads them before the
+> contracts. forge supplies them under their folder path, which no import names; solc then loads
+> them again through the include path, after every supplied file, and with `viaIR` that order
+> changes `ClaimLogic`'s code (Hardhat's own compiler input, with only the OpenZeppelin files read
+> last, gives forge's code byte for byte). Both are compilations of the same source with the same
+> settings. The difference has been there since the 2026-11-30 merge; the v1 `ClaimLogic` on
+> `main` matches. Two layouts were tried and not adopted: a remapping makes the builds match, but
+> forge then recompiles everything when the built tree is moved; `@openzeppelin/` and `forge-std/`
+> at the repository root match and can be moved, but put folders outside `stake-attestation/`.
+> So the difference stays, the comparison still fails for `ClaimLogic`, and the Hardhat build is
+> the one that is deployed and tested. Not run here:
 > `time-builds.js` and `seeded-failures.sh`. Still to do before `beacon` merges to `main`:
 > the listing draft names a `main` commit, and needs a new `baseCommit` once this port is pushed
 > (`stake-attestation-foundry.yml` holds the draft to the head's Foundry files).

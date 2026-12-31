@@ -113,11 +113,11 @@ const AGGREGATOR_ABI = [
   "function maxJury() view returns (uint8)",
   "function maxTimeout() view returns (uint40)",
   "function getJury(bytes32 aggId) view returns (uint8 K, uint8 M, uint8 N, uint8 P, uint40 timeout)",
-  // bonusFactor() (tenths; bonus = fee x bonusFactor / 10 x K / P) and T_PLUS_DIVISOR() are the
+  // bonusFactor() (tenths; bonus = fee x bonusFactor / 10 x K / P) and tPlusDivisor() are the
   // current source's; bonusMultiplier() (bonus = fee x it) is the earlier deployments'. Both are
   // tried, so either contract is read.
   "function bonusFactor() view returns (uint8)",
-  "function T_PLUS_DIVISOR() view returns (uint40)",
+  "function tPlusDivisor() view returns (uint8)",
   "function bonusMultiplier() view returns (uint8)",
   "function tPlus() view returns (uint40)",
   "function revealWindow() view returns (uint40)",
@@ -442,11 +442,11 @@ class VerdiktaService {
         tPlus, revealWindow, drawRewardFees, promoteRewardFees, requesterDrawPriority,
         settlePerRequest, dispatchGas, spreadFloor, roundCount, poolWei, beacons, paused,
       ] = await Promise.all([
-        // the current source has bonusFactor() and T_PLUS_DIVISOR(); an earlier deployment has
+        // the current source has bonusFactor() and tPlusDivisor(); an earlier deployment has
         // bonusMultiplier() instead, and its rounds' T+ is tPlus() alone
         num(() => agg.bonusFactor()),
         num(() => agg.bonusMultiplier()),
-        num(() => agg.T_PLUS_DIVISOR()),
+        num(() => agg.tPlusDivisor()),
         num(() => agg.tPlus()),
         num(() => agg.revealWindow()),
         num(() => agg.drawRewardFees()),
@@ -1283,7 +1283,7 @@ class VerdiktaService {
 
   /**
    * Whether the aggregator is a deployment from before M+ = K - max(1, floor((K - M) / 2)),
-   * the bonus factor and timeout / 6 as T+: it has no T_PLUS_DIVISOR() and still answers
+   * the bonus factor and timeout / 6 as T+: it has no tPlusDivisor() and still answers
    * bonusMultiplier(). Cached once known; if neither getter answers (an RPC failure) the
    * current rules are assumed for this call and nothing is cached.
    */
@@ -1291,7 +1291,7 @@ class VerdiktaService {
     if (this._legacy != null) return this._legacy;
     const agg = this._agg();
     try {
-      await agg.T_PLUS_DIVISOR();
+      await agg.tPlusDivisor();
       this._legacy = false;
     } catch {
       try {

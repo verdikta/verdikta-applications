@@ -51,7 +51,7 @@ function decodeSlotFlags(flags) {
  * Aggregator M+ (the commit count that closes the window early):
  * K - max(1, floor((K - M) / 2)), never below M (6/5: 5, 8/5: 7, 21/16: 19, 50/38: 44).
  * `legacy`: the rule of the contracts deployed before that change, M + ceil((K - M) / 2)
- * (6/5: 6), for an aggregator without T_PLUS_DIVISOR().
+ * (6/5: 6), for an aggregator without tPlusDivisor().
  */
 function mPlus(K, M, legacy = false) {
   if (legacy) return M + Math.ceil((K - M) / 2);

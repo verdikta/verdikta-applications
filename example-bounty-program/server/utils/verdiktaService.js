@@ -208,7 +208,7 @@ class VerdiktaService {
    *
    * Two generations of the contract answer here until the next deployment. The 2026-12-24 source has
    * bonusFactor() (tenths: a clustered reveal earns its fee x bonusFactor / 10 x K / P) and
-   * T_PLUS_DIVISOR() (a round's own T+ is tPlus or timeout / 6, the longer; getRoundInfo's windowEnd
+   * tPlusDivisor() (a round's own T+ is tPlus or timeout / it, the longer; 6 by default; getRoundInfo's windowEnd
    * holds it); the contracts deployed before it have bonusMultiplier() (fee x it per clustered reveal)
    * and every round's T+ is tPlus. The one a contract lacks is reported as null.
    */
@@ -221,7 +221,7 @@ class VerdiktaService {
     // Newer reads: optional, so an older deployment still answers the core config.
     const opt = async (fn) => { try { return await this._withRetry(fn, 'aggregator-config-opt', 2); } catch { return null; } };
     // the bonus getter and the T+ divisor differ by generation (see above): each contract has one bonus getter
-    const [bonusFactor, tPlusDivisor] = await Promise.all([opt(() => agg.bonusFactor()), opt(() => agg.T_PLUS_DIVISOR())]);
+    const [bonusFactor, tPlusDivisor] = await Promise.all([opt(() => agg.bonusFactor()), opt(() => agg.tPlusDivisor())]);
     const bonusMultiplier = bonusFactor == null ? await opt(() => agg.bonusMultiplier()) : null;
     // the arbiter pool is the ledger entry ethOwed(address(0)): forfeits in, an eighth out per draw
     const [drawRewardFees, promoteRewardFees, spreadFloor, beaconsAddr, poolWei] = await Promise.all([

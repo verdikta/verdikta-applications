@@ -72,15 +72,15 @@ test('_getJury reads a round\'s own jury, caches it, and returns null for an unk
 
 test('_getJury gives M+ by the rule of the aggregator it reads', async () => {
   const small = { K: 6n, M: 5n, N: 4n, P: 3n, timeout: 900n };
-  // the current source: T_PLUS_DIVISOR() answers, so M+ = K - max(1, floor((K - M) / 2)) = 5
+  // the current source: tPlusDivisor() answers, so M+ = K - max(1, floor((K - M) / 2)) = 5
   const now = new VerdiktaService('http://127.0.0.1:1', AGG);
-  now._agg = () => ({ getJury: async () => small, T_PLUS_DIVISOR: async () => 6n });
+  now._agg = () => ({ getJury: async () => small, tPlusDivisor: async () => 6n });
   assert.equal((await now._getJury(id(7))).mPlus, 5);
-  // a deployment from before it: no T_PLUS_DIVISOR(), bonusMultiplier() answers, M+ = M + ceil((K - M) / 2) = 6
+  // a deployment from before it: no tPlusDivisor(), bonusMultiplier() answers, M+ = M + ceil((K - M) / 2) = 6
   const old = new VerdiktaService('http://127.0.0.1:1', AGG);
   old._agg = () => ({
     getJury: async () => small,
-    T_PLUS_DIVISOR: async () => { throw new Error('execution reverted'); },
+    tPlusDivisor: async () => { throw new Error('execution reverted'); },
     bonusMultiplier: async () => 3n,
   });
   assert.equal((await old._getJury(id(7))).mPlus, 6);

@@ -20,7 +20,7 @@ test('decodeSlotFlags and mPlus', () => {
   assert.equal(mPlus(12, 9), 11);
   assert.equal(mPlus(9, 8), 8);
   assert.equal(mPlus(5, 5), 5);
-  // an aggregator deployed before that rule (no T_PLUS_DIVISOR()): M + ceil((K - M) / 2)
+  // an aggregator deployed before that rule (no tPlusDivisor()): M + ceil((K - M) / 2)
   assert.equal(mPlus(6, 5, true), 6);
   assert.equal(mPlus(9, 8, true), 9);
   assert.equal(mPlus(21, 16, true), 19);

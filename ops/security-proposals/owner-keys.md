@@ -39,10 +39,12 @@ aggregator's `setContracts`, which emits no event.
    JuryBeacons and StakeAttestation. Use `transferOwnership`; StakeAttestation is `Ownable2Step`, so
    the Safe accepts. This costs 4 txs and needs no redeploy.
 3. **Put a TimelockController in front of the Safe** (min delay 48 h, the Safe as proposer and
-   canceller, executor open), and make the Timelock the owner. 48 h is under the keeper's 2-day
-   minimum unbonding, so an arbiter that sees a hostile `setPenalties` queued cannot get out in time.
-   Either raise `MIN_UNBONDING` above the delay at the next keeper deploy, or set the delay to 24 h and
-   keep unbonding at 2 days or more. `pause()` should stay instant: keep a guardian role, which is the
+   canceller, executor open), and make the Timelock the owner. 48 h is not under the keeper's
+   unbonding period (2 days by default), so an arbiter that sees a hostile `setPenalties` queued
+   cannot get out in time. The keeper has no fixed `MIN_UNBONDING` since 2026-12-31: the owner sets
+   unbonding, never below one day plus the keeper's `maxRound` (26 h with 2-hour rounds), and a
+   timelocked owner could also queue a longer unbonding. So set the delay above the unbonding
+   period in force, whatever it is. `pause()` should stay instant: keep a guardian role, which is the
    Safe directly, for `pause` only.
 4. **Remove or narrow these owner powers at the next deploy:**
    - Aggregator `setContracts`: make the keeper immutable, or let it change only through the

@@ -20,7 +20,7 @@ export const TERM_FLAGS = Object.freeze({
   JURY_NARROWED_BY_CREATOR: 'accept-narrowed-jury',
 });
 
-/** The class IDs packed in excludedClasses(bountyId): 64 bits each, at most four. */
+/** The class IDs packed in excludedClasses(bountyId): 64 bits each, at most three. */
 export function unpackExcludedClasses(packed) {
   let v = BigInt(packed ?? 0n);
   if (v < 0n) throw new Error('excludedClasses is negative');

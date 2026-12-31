@@ -574,7 +574,7 @@ class ContractService {
 
   /**
    * The classes a bounty's juries leave out: the escrow's excludedClasses(bountyId), set once by
-   * createBountyExcluding (up to four class ids packed 64 bits each; 0 = none), as an array of
+   * createBountyExcluding (up to three class ids packed 64 bits each; 0 = none), as an array of
    * class ids in the order the creator gave them. An arbiter registered in any of them is never
    * drawn for the bounty, so the pool is the bounty's class less those arbiters.
    */

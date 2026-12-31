@@ -3,7 +3,7 @@
  * (security review 2026-12-09, H5 and H6; owner decision: no contract change, because the terms are
  * public on chain, so every client shows them):
  *
- *  - NARROWED JURY. `createBountyExcluding` fixes up to four arbiter classes at creation
+ *  - NARROWED JURY. `createBountyExcluding` fixes up to three arbiter classes at creation
  *    (`excludedClasses(bountyId)` on the escrow: 64 bits per class ID, 0 = none). No arbiter that is
  *    also registered in an excluded class can be drawn. A creator can use this to leave only its own
  *    arbiters eligible; seats are then filled by repetition, every submission hard-fails and the
@@ -50,7 +50,7 @@ export const JURY_ALL_SEATS = Object.freeze({
 
 const MASK64 = (1n << 64n) - 1n;
 
-/** The class IDs packed in `excludedClasses(bountyId)` (64 bits each, at most four), as decimal strings. */
+/** The class IDs packed in `excludedClasses(bountyId)` (64 bits each, at most three), as decimal strings. */
 export function unpackExcludedClasses(packed) {
   let v;
   try { v = BigInt(packed ?? 0); } catch { return []; }

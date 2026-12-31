@@ -6,7 +6,7 @@
  *       POST /jobs/create (applyChainBountyFields never set decisionSettings; the heal dropped
  *       minOracleFee and withBeacons; a stale non-null targetHunter was never corrected). Reviewer
  *       PoCs: decision_drift.js and poc_notice_stale.js.
- *  H5   createBountyExcluding narrows a bounty's jury to the arbiters in none of up to four classes,
+ *  H5   createBountyExcluding narrows a bounty's jury to the arbiters in none of up to three classes,
  *       and nothing read excludedClasses; coverage counted the whole class.
  *  H6   an M = K jury fails a round on one missing commit.
  *

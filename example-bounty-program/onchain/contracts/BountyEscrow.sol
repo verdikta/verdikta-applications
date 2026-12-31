@@ -517,12 +517,12 @@ contract BountyEscrow {
         );
     }
 
-    /// @notice The classes each bounty excludes: up to four class ids, 64 bits each from the low end
+    /// @notice The classes each bounty excludes: up to three class ids, 64 bits each from the low end
     ///         (0 = none). Set once, by createBountyExcluding; a term of the bounty like its jury.
     mapping(uint256 => uint256) public excludedClasses;
 
     /// @notice createBounty, for a bounty whose juries leave out every arbiter that is also registered
-    ///         in one of `excluded` (one to four class ids, none 0): each round's wallet sets them at
+    ///         in one of `excluded` (one to three class ids, none 0): each round's wallet sets them at
     ///         the aggregator (setExcludedClasses) before it requests. A creator uses it to leave out
     ///         arbiters of a class it does not trust, for example one where scores were raised by an
     ///         arbiter's own requests. The list is fixed here and hunters can read it before they
@@ -531,7 +531,7 @@ contract BountyEscrow {
         external payable returns (uint256 bountyId)
     {
         uint256 n = excluded.length;
-        require(n != 0 && n <= 4, "bad excluded classes");
+        require(n != 0 && n <= 3, "bad excluded classes");
         uint256 ex;
         for (uint256 i = 0; i < n; i++) {
             require(excluded[i] != 0, "bad excluded classes");

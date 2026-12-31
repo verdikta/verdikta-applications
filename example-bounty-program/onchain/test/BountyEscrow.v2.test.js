@@ -768,7 +768,7 @@ describe("BountyEscrow v2 (draw, Q-of-N, bond, re-runs, juries)", function () {
 
     it("createBountyExcluding: the bounty's excluded classes are fixed at creation and set by each wallet before its requests, re-runs included", async function () {
       const f = await loadFixture(fixture);
-      for (const bad of [[], [1, 2, 3, 4, 5], [555, 0]]) {
+      for (const bad of [[], [1, 2, 3, 4], [555, 0]]) {
         await expect(createBounty(f, { excluded: bad })).to.be.revertedWith("bad excluded classes");
       }
       const packed = (555n << 64n) | 777n;

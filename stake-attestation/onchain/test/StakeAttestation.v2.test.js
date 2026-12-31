@@ -134,6 +134,9 @@ describe("StakeAttestation: the v2 aggregator", function () {
       const early = await listAs(sa, maker, withOracle({ jury: SMALL }));
       await expect(sa.connect(other).excludeClasses(early, packed)).to.be.revertedWith(REFUSED);
       await expect(sa.connect(maker).excludeClasses(999, packed)).to.be.revertedWith(REFUSED);
+      // at most three ids, as the aggregator takes: four non-empty fields are refused
+      await expect(sa.connect(maker).excludeClasses(early, (1n << 192n) | (2n << 128n) | (3n << 64n) | 4n)).to.be.revertedWith("too many excluded classes");
+      await sa.connect(maker).excludeClasses(early, (1n << 192n) | (3n << 64n) | 4n);     // three, with an empty field
       await sa.connect(maker).excludeClasses(early, packed);
       await sa.connect(maker).excludeClasses(early, 0n);                   // cleared again before funding
       expect(await sa.excludedClasses(early)).to.equal(0n);

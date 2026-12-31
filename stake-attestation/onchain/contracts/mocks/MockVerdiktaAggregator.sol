@@ -272,7 +272,7 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
     mapping(bytes32 => uint256) public override excludedClasses;
 
     function setExcludedClasses(uint64[] calldata classes) external override {
-        if (classes.length > 4) revert BadInput();
+        if (classes.length > 3) revert BadInput();
         uint256 ex;
         for (uint256 i = 0; i < classes.length; i++) {
             if (classes[i] == 0) revert BadInput();

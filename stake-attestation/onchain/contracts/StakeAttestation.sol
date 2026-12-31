@@ -904,7 +904,7 @@ contract StakeAttestation is Ownable2Step {
     // ------------------------------------------------------------------
 
     /// @notice Set the classes every round of the caller's listing excludes, claim rounds and panels
-    ///         alike: `excluded` packs one to four class ids, 64 bits each (zero fields are skipped;
+    ///         alike: `excluded` packs one to three class ids, 64 bits each (zero fields are skipped;
     ///         0 clears). An arbiter also registered in one of them is never drawn: each round's
     ///         wallet sets them at the aggregator (setExcludedClasses) before it requests. Only
     ///         while the listing is Listed, before its opening fund: a listing takes no claim until

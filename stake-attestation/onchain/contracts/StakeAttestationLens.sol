@@ -65,7 +65,7 @@ contract StakeAttestationLens {
     }
 
     /// @notice The classes every round of the listing excludes (StakeAttestation.excludeClasses):
-    ///         up to four class ids, 64 bits each, 0 = none. Reads a namespaced slot of the host's
+    ///         up to three class ids, 64 bits each, 0 = none. Reads a namespaced slot of the host's
     ///         storage, so it answers only at the StakeAttestation address, as validFindingOf does.
     function excludedClasses(uint256 listingId) external view returns (uint256 excluded) {
         require(address(this) == address(host), "call at the StakeAttestation address");

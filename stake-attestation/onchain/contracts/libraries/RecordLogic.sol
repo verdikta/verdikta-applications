@@ -31,6 +31,10 @@ library RecordLogic {
     ///      are within a few hundred bytes of the size limit).
     function excludeClasses(StakeAttestation.Listing storage l, uint256 listingId, uint256 excluded) external {
         require(l.maker == msg.sender && l.state == StakeAttestation.ListingState.Listed, "not maker of an unfunded listing");
+        // the aggregator takes at most three ids: a fourth would make every round's request revert
+        uint256 n;
+        for (uint256 e = excluded; e != 0; e >>= 64) if (uint64(e) != 0) n++;
+        require(n <= 3, "too many excluded classes");
         bytes32 slot = ClaimRules.excludedClassesSlot(listingId);
         assembly ("memory-safe") { sstore(slot, excluded) }
         emit StakeAttestation.ListingExcludesClasses(listingId, excluded);

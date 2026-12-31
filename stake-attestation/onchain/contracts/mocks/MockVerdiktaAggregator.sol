@@ -90,8 +90,9 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
     /// @notice The real bonusFactor, in tenths (10 = 1.0): a clustered reveal's bonus is its paid fee x
     ///         bonusFactor / 10 x K / P, so a round's P bonuses total bonusFactor / 10 x its K base fees.
     uint8 public bonusFactor = 10;
-    /// @notice The real T_PLUS_DIVISOR: a round's T+ is tPlus or timeout / 6, whichever is longer.
-    uint40 public constant T_PLUS_DIVISOR = 6;
+    /// @notice The real tPlusDivisor, an owner setting: a round's T+ is tPlus or timeout / tPlusDivisor,
+    ///         whichever is longer.
+    uint8 public tPlusDivisor = 6;
     uint8 public drawRewardFees = 2;
     uint8 public promoteRewardFees = 1;
     uint40 public requesterDrawPriority = 30;
@@ -169,6 +170,11 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
     function setLimits(uint8 maxJury_, uint40 maxTimeout_) external {
         if (maxJury_ == 0 || maxTimeout_ <= tPlus || maxTimeout_ < 900) revert BadInput();
         (maxJury, maxTimeout) = (maxJury_, maxTimeout_);
+    }
+    /// @notice The real setTPlusDivisor: at least 2, so that a round's T+ stays under its timeout.
+    function setTPlusDivisor(uint8 divisor) external {
+        if (divisor < 2) revert BadInput();
+        tPlusDivisor = divisor;
     }
     function setTimeouts(uint40 tPlus_, uint40 revealWindow_) external {
         (tPlus, revealWindow) = (tPlus_, revealWindow_);
@@ -389,7 +395,7 @@ contract MockVerdiktaAggregator is IVerdiktaAggregator, ReentrancyGuard, Pausabl
         uint256 posted = arbiterFee != 0 && arbiterFee < r.eff ? arbiterFee : r.eff;
         uint256 juror = posted < r.minFee ? r.minFee : posted;
         r.phase = PH_COMMIT;
-        uint40 own = r.timeout / T_PLUS_DIVISOR;
+        uint40 own = r.timeout / tPlusDivisor;
         r.windowEnd = uint40(block.timestamp) + (own > tPlus ? own : tPlus);
         r.deadline = uint40(block.timestamp) + r.timeout;
         for (uint256 i = 0; i < r.k; i++) emit BasePayment(aggId, i, ARBITERS, juror);

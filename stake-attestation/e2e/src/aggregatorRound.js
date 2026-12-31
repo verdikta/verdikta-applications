@@ -27,7 +27,7 @@ export const REAL_CONFIG = Object.freeze({
   drawFees: 2, // drawRewardFees: the drawer's reward, in fees of the clamped ceiling
   promoteFees: 1, // promoteRewardFees: promote()'s caller's reward
   tPlus: 155, // the commit window's T+, from the draw: a round's own is this or timeout / tPlusDivisor, the longer
-  tPlusDivisor: 6, // T_PLUS_DIVISOR
+  tPlusDivisor: 6, // tPlusDivisor
   revealWindow: 120, // reveal time guaranteed after promote()
   requesterDrawPriority: 30, // seconds in which only the requester earns the draw reward
   maxJury: 50, // setLimits: the largest K a request may ask for
@@ -48,7 +48,7 @@ export const SMALL_JURY = Object.freeze({ K: 6, M: 5, N: 4, P: 3, timeout: 900 }
 /** M+ = K - max(1, floor((K - M) / 2)), never below M (K = M keeps M+ = K): the commit that closes the window early. */
 export const mPlusOf = (jury = SMALL_JURY) => jury.K - (jury.K > jury.M ? Math.max(1, Math.floor((jury.K - jury.M) / 2)) : 0);
 
-/** A round's own T+, in seconds from the draw: tPlus or timeout / T_PLUS_DIVISOR, whichever is longer. */
+/** A round's own T+, in seconds from the draw: tPlus or timeout / tPlusDivisor, whichever is longer. */
 export const tPlusOf = (jury = SMALL_JURY, config = REAL_CONFIG) => Math.max(config.tPlus, Math.floor(jury.timeout / config.tPlusDivisor));
 
 const coder = AbiCoder.defaultAbiCoder();

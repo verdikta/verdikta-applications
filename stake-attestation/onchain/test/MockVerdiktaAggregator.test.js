@@ -282,7 +282,7 @@ describe("MockVerdiktaAggregator (v2)", function () {
     it("prices maxTotalFee as max(eff, minFee) x (K + K x bonusFactor / 10 [+ quorum]) + eff x (draw + promote), whatever P is", async function () {
       const { aggregator } = await deploy();
       const fee = CEILING / 4n;
-      expect([await aggregator.bonusFactor(), await aggregator.T_PLUS_DIVISOR()]).to.deep.equal([10n, 6n]);
+      expect([await aggregator.bonusFactor(), await aggregator.tPlusDivisor()]).to.deep.equal([10n, 6n]);
       expect(await aggregator.maxTotalFee(fee, 0, false, 6, 3)).to.equal(fee * 12n + fee * 3n);   // 6 base + 6 bonus
       expect(await aggregator.maxTotalFee(fee, 0, false, 6, 1)).to.equal(fee * 12n + fee * 3n);   // P is ignored
       expect(await aggregator.maxTotalFee(CEILING * 2n, 0, false, 6, 3)).to.equal(CEILING * 15n); // clamped
@@ -337,12 +337,18 @@ describe("MockVerdiktaAggregator (v2)", function () {
       expect(r.deadline).to.equal(at + 900n);   // the request's jury timeout (Small)
       expect(r.windowEnd).to.equal(at + (await aggregator.tPlus()));   // T+ = max(tPlus, timeout / 6): 155 for 900 s
       await expect(aggregator.drawJury(id)).to.be.revertedWithCustomError(aggregator, "WrongPhase");
-      // a longer round has a longer T+ of its own: timeout / T_PLUS_DIVISOR
+      // a longer round has a longer T+ of its own: timeout / tPlusDivisor
       for (const [timeout, own] of [[1800, 300n], [3600, 600n], [7200, 1200n]]) {
         const long = await request(aggregator, hunter, args({ jury: { ...SMALL, timeout } }));
         await draw(aggregator, long, hunter);
         expect((await info(aggregator, long)).windowEnd).to.equal(BigInt(await time.latest()) + own);
       }
+      // the divisor is a setting, as the real one's: at least 2
+      await expect(aggregator.setTPlusDivisor(1)).to.be.revertedWithCustomError(aggregator, "BadInput");
+      await aggregator.setTPlusDivisor(4);
+      const quarter = await request(aggregator, hunter, args({ jury: { ...SMALL, timeout: 3600 } }));
+      await draw(aggregator, quarter, hunter);
+      expect((await info(aggregator, quarter)).windowEnd).to.equal(BigInt(await time.latest()) + 900n);
     });
 
     it("the reward: the requester's alone within 30 s (another drawer earns nothing), anyone's after", async function () {

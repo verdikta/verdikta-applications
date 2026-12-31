@@ -65,7 +65,6 @@ interface IMockVerdiktaAggregator {
     function POOL() external view returns (address);
     function POOL_SHARE() external view returns (uint256);
     function PROMOTE_GRACE() external view returns (uint40);
-    function T_PLUS_DIVISOR() external view returns (uint40);
     function arbiterFee() external view returns (uint256);
     function beaconQuorum() external view returns (uint8);
     function beacons() external view returns (address);
@@ -118,11 +117,13 @@ interface IMockVerdiktaAggregator {
     function setPoolShortage(bool v) external;
     function setRequestGasCost(uint256 gasAmount) external;
     function setRewards(uint8 drawFees_, uint8 promoteFees_) external;
+    function setTPlusDivisor(uint8 divisor) external;
     function setTimeouts(uint40 tPlus_, uint40 revealWindow_) external;
     function setWithdrawBroken(bool v) external;
     function setWithdrawBurnsGas(bool v) external;
     function settle(bytes32 aggId) external;
     function tPlus() external view returns (uint40);
+    function tPlusDivisor() external view returns (uint8);
     function withdrawBroken() external view returns (bool);
     function withdrawBurnsGas() external view returns (bool);
     function withdrawEth() external;

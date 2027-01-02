@@ -242,6 +242,14 @@ async function createJob(jobData) {
   }
 }
 
+/** The job with this id, preferring the one on the current contract when there are duplicates. */
+function findJob(jobs, jobId) {
+  const id = parseInt(jobId);
+  const currentContract = getCurrentContractAddress();
+  return jobs.find(j => j.jobId === id && (j.contractAddress || '').toLowerCase() === currentContract)
+      || jobs.find(j => j.jobId === id);
+}
+
 /**
  * Get a job by ID
  * NOTE: Status is synced from blockchain - no auto-updates here
@@ -256,11 +264,7 @@ async function getJob(jobId) {
     if (normalizeJobs(storage.jobs)) {
       await withStorage((s) => { normalizeJobs(s.jobs); });
     }
-    const id = parseInt(jobId);
-    const currentContract = getCurrentContractAddress();
-    // Prefer the job on the current contract when there are duplicates
-    const job = storage.jobs.find(j => j.jobId === id && (j.contractAddress || '').toLowerCase() === currentContract)
-             || storage.jobs.find(j => j.jobId === id);
+    const job = findJob(storage.jobs, jobId);
 
     if (!job) {
       throw new Error(`Job ${jobId} not found`);
@@ -481,12 +485,16 @@ async function addSubmission(jobId, submissionData) {
 }
 
 /**
- * Cancel/remove a submission (only for Prepared status)
+ * Cancel/remove a submission (only for Prepared status).
+ *
+ * `signer` is the wallet whose signature the caller has verified. It is compared with the
+ * record's hunter here, on the same fresh copy the record is removed from; the signature itself
+ * is checked before the lock, because a smart wallet's takes an RPC call.
  */
-async function cancelSubmission(jobId, submissionId) {
+async function cancelSubmission(jobId, submissionId, signer) {
   try {
     return await withStorage((storage) => {
-      const job = storage.jobs.find(j => j.jobId === parseInt(jobId));
+      const job = findJob(storage.jobs, jobId);
 
       if (!job) {
         throw new Error(`Job ${jobId} not found`);
@@ -502,6 +510,10 @@ async function cancelSubmission(jobId, submissionId) {
       // Only allow canceling Prepared submissions (not on-chain yet)
       if (submission.status !== 'Prepared' && submission.status !== 'PREPARED') {
         throw new Error(`Cannot cancel submission with status ${submission.status}. Only Prepared submissions can be cancelled.`);
+      }
+
+      if (!signer || !submission.hunter || String(submission.hunter).toLowerCase() !== String(signer).toLowerCase()) {
+        throw new Error('Not authorized: only the submission\'s hunter can cancel it');
       }
 
       // Remove the submission

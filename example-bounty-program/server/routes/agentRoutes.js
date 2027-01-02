@@ -1349,6 +1349,25 @@ router.get('/api/docs', (req, res) => {
         returns: 'Updated submission data with current on-chain status'
       },
       {
+        method: 'DELETE',
+        path: '/jobs/:id/submissions/:subId',
+        description: 'Cancel a Prepared submission: removes this server\'s record of a submission that was never started. Nothing changes on-chain. Needs X-Bot-API-Key like every write, and a message signed by the submission\'s hunter: the key alone does not authorize it. Call it without a body to get the message to sign in signPayload.message of the 401 response.',
+        contentType: 'application/json',
+        fields: [
+          'message: string (required) — the canonical signed text (see signedMessageFormat)',
+          'signature: string (required) — 0x-prefixed hex: the hunter\'s personal_sign signature, or its smart wallet\'s EIP-1271 signature. 5-min validity window.'
+        ],
+        returns: '{ success: true, message, job } on success. 401 with signPayload if the signature is missing, expired, for something else or not the hunter\'s; 400 if the submission is no longer Prepared.',
+        signedMessageFormat: [
+          'Verdikta Bounty: cancel prepared submission',
+          'Bounty ID: <numeric jobId>',
+          'Submission ID: <numeric submissionId>',
+          'Chain ID: <numeric chain id>',
+          'Escrow: <0x escrow address of the bounty (job.contractAddress)>',
+          'Timestamp: <ISO-8601 UTC>'
+        ]
+      },
+      {
         method: 'POST',
         path: '/jobs/:id/close',
         description: 'Get encoded closeExpiredBounty calldata (returns escrowed ETH to creator). Gated endpoint — returns canClose flag. Requires deadline passed, status still Open, and all pending submissions already finalized or timed out.',

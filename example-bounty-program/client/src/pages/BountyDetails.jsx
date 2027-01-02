@@ -46,6 +46,7 @@ import {
 } from '../utils/statusDisplay';
 import JustificationDisplay from '../components/JustificationDisplay';
 import { formatUsd, fetchEthUsdPrice } from '../utils/usd';
+import { cancelSubmissionMessage } from '../utils/cancelSubmissionMessage';
 import './BountyDetails.css';
 
 // ============================================================================
@@ -1410,11 +1411,24 @@ function BountyDetails({ walletState }) {
     }
   };
 
+  // The server removes the record only for its hunter, who proves it by signing a message
+  // (no transaction).
   const handleCancelSubmission = async (submissionId) => {
+    if (!walletState.isConnected) {
+      toast.warning('Please connect your wallet first');
+      return;
+    }
+    const hunter = submissionsRef.current?.find(s => s.submissionId === submissionId)?.hunter;
+    if (hunter && hunter.toLowerCase() !== walletState.address?.toLowerCase()) {
+      toast.error('Only the original submitter can cancel this submission. Please connect with the hunter wallet.');
+      return;
+    }
+
     const confirmed = window.confirm(
       `Cancel submission #${submissionId}?\n\n` +
       'This will remove the submission from the system.\n' +
-      'Only Prepared (not started) submissions can be cancelled.'
+      'Only Prepared (not started) submissions can be cancelled.\n\n' +
+      'Your wallet will ask you to sign a message. It is not a transaction and costs nothing.'
     );
     if (!confirmed) return;
 
@@ -1423,7 +1437,17 @@ function BountyDetails({ walletState }) {
       setError(null);
 
       const currentJobId = jobRef.current?.jobId || job?.jobId;
-      await apiService.cancelSubmission(currentJobId, submissionId);
+      const signer = walletService.getSigner();
+      if (!signer) throw new Error('Wallet signer unavailable');
+      const message = cancelSubmissionMessage({
+        bountyId: currentJobId,
+        submissionId,
+        chainId: currentNetwork.chainId,
+        escrow: currentNetwork.bountyEscrowAddress,
+        timestamp: new Date().toISOString(),
+      });
+      const signature = await signer.signMessage(message);
+      await apiService.cancelSubmission(currentJobId, submissionId, { message, signature });
 
       toast.success(`Submission #${submissionId} has been cancelled.`);
 
@@ -1431,8 +1455,13 @@ function BountyDetails({ walletState }) {
       await loadJobDetails();
     } catch (err) {
       console.error('Error cancelling submission:', err);
-      setError(err.message || 'Failed to cancel submission');
-      toast.error(`Failed to cancel submission: ${err.message}`);
+      if (err.code === 'ACTION_REJECTED') {
+        toast.info('Signature declined. The submission was not cancelled.');
+        return;
+      }
+      const msg = err.response?.data?.error || err.message || 'Unknown error';
+      setError(msg);
+      toast.error(`Failed to cancel submission: ${msg}`);
     } finally {
       setCancelingSubmissions(prev => {
         const next = new Set(prev);

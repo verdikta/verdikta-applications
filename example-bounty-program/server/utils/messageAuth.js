@@ -1,5 +1,7 @@
 /**
- * Signed-message auth for creator-only off-chain mutations.
+ * Signed-message auth for off-chain mutations that belong to one wallet: the creator's
+ * publicSubmissions toggle (described here) and the hunter's cancel of a prepared submission
+ * (buildCancelSubmissionMessage below). Both verify signatures the same way.
  *
  * The canonical message is a plain-text block the wallet signs via
  * personal_sign (ethers `signer.signMessage`). Format:
@@ -106,6 +108,14 @@ function parsePublicSubmissionsMessage(message) {
   };
 }
 
+function checkAge(timestampMs, maxAgeMs) {
+  const age = Date.now() - timestampMs;
+  // Written so that NaN (an unreadable timestamp) is refused too.
+  if (!(age >= -60_000 && age <= maxAgeMs)) {
+    throw new Error('Signature expired or from the future; request a fresh one');
+  }
+}
+
 /**
  * Verify a creator-signed publicSubmissions action. Async because smart-wallet
  * (EIP-1271) creators require an RPC call; every caller must await it.
@@ -126,11 +136,16 @@ async function verifyPublicSubmissionsAction({
     throw new Error('Message Bounty ID does not match path');
   }
 
-  const age = Date.now() - parsed.timestampMs;
-  if (age < -60_000 || age > maxAgeMs) {
-    throw new Error('Signature expired or from the future; request a fresh one');
-  }
+  checkAge(parsed.timestampMs, maxAgeMs);
+  await assertSignedBy({ message, signature, expectedSigner, provider });
+  return parsed;
+}
 
+/**
+ * Was `message` signed by `expectedSigner`? ecrecover first (EOA, no RPC), then EIP-1271 on the
+ * signer's contract. Throws when it was not.
+ */
+async function assertSignedBy({ message, signature, expectedSigner, provider }) {
   const expected = String(expectedSigner || '').toLowerCase();
   if (!ethers.isAddress(expected)) {
     throw new Error('Expected signer is not a valid address');
@@ -147,10 +162,10 @@ async function verifyPublicSubmissionsAction({
     recoverError = err;
   }
   if (recovered && recovered.toLowerCase() === expected) {
-    return parsed;
+    return;
   }
 
-  // 2. Smart-wallet path: EIP-1271 isValidSignature on the creator contract.
+  // 2. Smart-wallet path: EIP-1271 isValidSignature on the signer's contract.
   let rpc = provider;
   if (!rpc) {
     try {
@@ -166,7 +181,7 @@ async function verifyPublicSubmissionsAction({
     signature,
   });
   if (contractOk) {
-    return parsed;
+    return;
   }
 
   if (recoverError && !recovered) {
@@ -175,7 +190,69 @@ async function verifyPublicSubmissionsAction({
   throw new Error('Signature does not match expected signer');
 }
 
+/**
+ * "I, the hunter, cancel my prepared submission" (DELETE /api/jobs/:jobId/submissions/:submissionId).
+ * Signed by the hunter on the submission record, and bound to one submission of one deployment:
+ *
+ *   Verdikta Bounty: cancel prepared submission
+ *   Bounty ID: <jobId>
+ *   Submission ID: <submissionId>
+ *   Chain ID: <chain id>
+ *   Escrow: <escrow address>
+ *   Timestamp: <ISO-8601 UTC>
+ *
+ * The website builds the same text in client/src/utils/cancelSubmissionMessage.js.
+ */
+function buildCancelSubmissionMessage({ bountyId, submissionId, chainId, escrow, timestamp }) {
+  return [
+    'Verdikta Bounty: cancel prepared submission',
+    `Bounty ID: ${bountyId}`,
+    `Submission ID: ${submissionId}`,
+    `Chain ID: ${chainId}`,
+    `Escrow: ${escrow}`,
+    `Timestamp: ${timestamp || new Date().toISOString()}`,
+  ].join('\n');
+}
+
+/**
+ * Throws unless `message` is exactly the cancel message for this submission (letter case
+ * aside, for the escrow's checksum), fresh, and signed by `expectedSigner`.
+ */
+async function verifyCancelSubmissionAction({
+  message,
+  signature,
+  expectedSigner,
+  expectedBountyId,
+  expectedSubmissionId,
+  expectedChainId,
+  expectedEscrow,
+  maxAgeMs = DEFAULT_MAX_AGE_MS,
+  provider,
+}) {
+  if (typeof message !== 'string' || typeof signature !== 'string') {
+    throw new Error('message and signature (both strings) are required, signed by the submission\'s hunter');
+  }
+  if (!ethers.isAddress(String(expectedEscrow || '').toLowerCase())) {
+    throw new Error('Escrow address not configured on the server');
+  }
+  const timestamp = /\nTimestamp: (\S+)$/.exec(message)?.[1];
+  const expected = buildCancelSubmissionMessage({
+    bountyId: expectedBountyId,
+    submissionId: expectedSubmissionId,
+    chainId: expectedChainId,
+    escrow: expectedEscrow,
+    timestamp,
+  });
+  if (!timestamp || message.toLowerCase() !== expected.toLowerCase()) {
+    throw new Error('Message is not a cancel request for this submission');
+  }
+  checkAge(Date.parse(timestamp), maxAgeMs);
+  await assertSignedBy({ message, signature, expectedSigner, provider });
+}
+
 module.exports = {
+  buildCancelSubmissionMessage,
+  verifyCancelSubmissionAction,
   buildPublicSubmissionsMessage,
   parsePublicSubmissionsMessage,
   verifyPublicSubmissionsAction,

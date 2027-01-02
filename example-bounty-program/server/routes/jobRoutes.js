@@ -15,6 +15,7 @@ const AdmZip = require('adm-zip');
 const logger = require('../utils/logger');
 const { getEthPriceUsd } = require('../utils/ethPrice');
 const jobStorage = require('../utils/jobStorage');
+const { buildCancelSubmissionMessage, verifyCancelSubmissionAction } = require('../utils/messageAuth');
 const { packageRubricHash } = require('../utils/rubricSource');
 const { extractTaskDescription } = require('../utils/taskDescription');
 const { config } = require('../config');
@@ -6665,6 +6666,8 @@ router.patch('/:id/bountyId/resolve', async (req, res) => {
    CANCEL SUBMISSION
    - Only works for Prepared (not on-chain) submissions
    - Removes the submission from local storage
+   - Needs the hunter's signature: body { message, signature }, the message from
+     utils/messageAuth.js buildCancelSubmissionMessage (a 401 carries it ready to sign)
    ======================= */
 
 router.delete('/:jobId/submissions/:submissionId', async (req, res) => {
@@ -6673,7 +6676,45 @@ router.delete('/:jobId/submissions/:submissionId', async (req, res) => {
   logger.info('[cancel] Request received', { jobId, submissionId });
 
   try {
-    const job = await jobStorage.cancelSubmission(jobId, submissionId);
+    const found = await jobStorage.getJob(jobId);
+    const record = (found.submissions || []).find(s => s.submissionId === parseInt(submissionId));
+    if (!record) return res.status(404).json({ error: `Submission ${submissionId} not found` });
+    if (!record.hunter) {
+      return res.status(403).json({ error: 'Submission has no hunter on record, so nobody can be authorized to cancel it' });
+    }
+
+    // The record's own escrow: an id that only an earlier escrow has still finds that job.
+    const target = {
+      bountyId: found.jobId,
+      submissionId: record.submissionId,
+      chainId: config.chainId,
+      escrow: found.contractAddress || config.bountyEscrowAddress,
+    };
+    try {
+      await verifyCancelSubmissionAction({
+        message: req.body?.message,
+        signature: req.body?.signature,
+        expectedSigner: record.hunter,
+        expectedBountyId: target.bountyId,
+        expectedSubmissionId: target.submissionId,
+        expectedChainId: target.chainId,
+        expectedEscrow: target.escrow,
+      });
+    } catch (err) {
+      logger.warn('[cancel] signature rejected', { jobId, submissionId, msg: err.message });
+      return res.status(401).json({
+        success: false,
+        error: err.message,
+        hunter: record.hunter,
+        signPayload: {
+          message: buildCancelSubmissionMessage(target),
+          validForSeconds: 300,
+          sign: 'Sign `message` verbatim with the hunter wallet (personal_sign / signer.signMessage) and repeat the DELETE with JSON body { message, signature }.',
+        },
+      });
+    }
+
+    const job = await jobStorage.cancelSubmission(jobId, submissionId, record.hunter);
 
     return res.json({
       success: true,
@@ -6688,6 +6729,9 @@ router.delete('/:jobId/submissions/:submissionId', async (req, res) => {
     }
     if (error.message.includes('Cannot cancel')) {
       return res.status(400).json({ error: error.message });
+    }
+    if (error.message.includes('Not authorized')) {
+      return res.status(403).json({ error: error.message });
     }
     return res.status(500).json({ error: 'Failed to cancel submission', details: error.message });
   }

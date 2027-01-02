@@ -160,10 +160,12 @@ export const apiService = {
   },
 
   /**
-   * Cancel a Prepared submission (not yet on-chain)
+   * Cancel a Prepared submission (never started).
+   * Requires a personal_sign message from the submission's hunter.
+   * payload: { message, signature }
    */
-  async cancelSubmission(jobId, submissionId) {
-    const response = await api.delete(`/api/jobs/${jobId}/submissions/${submissionId}`);
+  async cancelSubmission(jobId, submissionId, payload) {
+    const response = await api.delete(`/api/jobs/${jobId}/submissions/${submissionId}`, { data: payload });
     return response.data;
   },
 
